@@ -485,6 +485,16 @@ public sealed class AuditHardeningTests
         Assert.False(httpOk);
     }
 
+    [Fact]
+    public void AddonInstallerService_ShouldOverwriteInstalledExe_PreventsDowngrade()
+    {
+        Assert.False(AddonInstallerService.ShouldOverwriteInstalledExe("1.9.6.0", "1.9.10.0"));
+        Assert.False(AddonInstallerService.ShouldOverwriteInstalledExe("1.9.6", "1.9.10+abc123"));
+        Assert.True(AddonInstallerService.ShouldOverwriteInstalledExe("1.9.10", "1.9.6"));
+        Assert.True(AddonInstallerService.ShouldOverwriteInstalledExe("1.9.10", "1.9.10"));
+        Assert.True(AddonInstallerService.ShouldOverwriteInstalledExe("1.9.10", null));
+    }
+
     // ── FileWatcherService TTC Removal, Privacy & Async Disposal ────────────
 
     [Fact]

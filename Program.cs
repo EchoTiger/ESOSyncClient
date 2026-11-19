@@ -25,6 +25,15 @@ namespace RedfurSync
             TraceLog("Main started. Args: " + string.Join(" ", args));
 
             // ── DPI & Visual Styles (must precede any WinForms handle or dialog) ──
+            // Preload CodePages encoding assembly before any single-file self-update renames RedfurSync.exe on disk
+            // (prevents FileNotFoundException in RichTextBox.OnHandleDestroyed during update handover exit).
+            try
+            {
+                System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+                _ = System.Text.Encoding.GetEncoding(1252);
+            }
+            catch { }
+
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             FissalTheme.EnableDarkModeSupport();
             Application.EnableVisualStyles();

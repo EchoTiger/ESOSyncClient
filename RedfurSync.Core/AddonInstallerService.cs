@@ -696,6 +696,28 @@ namespace RedfurSync
             InstallOrUpdateAddon(esoLiveDir, out _);
         }
 
+        internal static bool ShouldOverwriteInstalledExe(string? currentVersion, string? installedVersion)
+        {
+            if (string.IsNullOrWhiteSpace(installedVersion)) return true;
+            if (string.IsNullOrWhiteSpace(currentVersion)) return false;
+
+            static Version? ParseClean(string v)
+            {
+                var clean = v.Trim().TrimStart('v', 'V');
+                int plus = clean.IndexOf('+');
+                if (plus > 0) clean = clean[..plus];
+                int dash = clean.IndexOf('-');
+                if (dash > 0) clean = clean[..dash];
+                return Version.TryParse(clean, out var parsed) ? parsed : null;
+            }
+
+            var cur = ParseClean(currentVersion);
+            var inst = ParseClean(installedVersion);
+            if (cur == null || inst == null) return true;
+            // Never downgrade a newer installed Relay executable when an older copy is accidentally launched
+            return cur >= inst;
+        }
+
         public static void RelocateSelfAndCreateShortcut(string? esoLiveDir, string targetExePath)
         {
             var targetDir = Path.GetDirectoryName(targetExePath);
@@ -707,14 +729,36 @@ namespace RedfurSync
             var currentExe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
             if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe)) return;
 
-            // Install or ensure addon files when ESO live directory is present
+            // Install addon files ONLY if missing or older — never downgrade a newer installed addon
             if (!string.IsNullOrWhiteSpace(esoLiveDir) && Directory.Exists(esoLiveDir))
             {
-                InstallAddonFiles(esoLiveDir);
+                var status = CheckAddonInstallStatus(esoLiveDir);
+                if (status.State == AddonInstallState.NotInstalled || status.NeedsUpdate)
+                {
+                    InstallAddonFiles(esoLiveDir);
+                }
             }
 
-            // Copy executable
-            File.Copy(currentExe, targetExePath, overwrite: true);
+            // Anti-downgrade guard: never overwrite a newer installed RedfurSync.exe with an older copy
+            bool shouldCopyExe = true;
+            if (File.Exists(targetExePath))
+            {
+                try
+                {
+                    var installedInfo = FileVersionInfo.GetVersionInfo(targetExePath);
+                    var currentInfo = FileVersionInfo.GetVersionInfo(currentExe);
+                    var instVer = !string.IsNullOrWhiteSpace(installedInfo.ProductVersion) ? installedInfo.ProductVersion : installedInfo.FileVersion;
+                    var curVer = !string.IsNullOrWhiteSpace(currentInfo.ProductVersion) ? currentInfo.ProductVersion : currentInfo.FileVersion;
+                    if (string.IsNullOrWhiteSpace(curVer)) curVer = RelayVersion.Current;
+                    shouldCopyExe = ShouldOverwriteInstalledExe(curVer, instVer);
+                }
+                catch { }
+            }
+
+            if (shouldCopyExe)
+            {
+                File.Copy(currentExe, targetExePath, overwrite: true);
+            }
 
             // Copy app.ico if in the same folder
             var currentDir = Path.GetDirectoryName(currentExe);
