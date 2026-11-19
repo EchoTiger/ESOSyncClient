@@ -24,15 +24,39 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
-local ROWS_PER_PAGE = 12
-
 FR.autoRankResults = {}
 FR.autoRankFilteredResults = {}
-FR.autoRankCurrentPage = 1
 FR.autoRankTasks = {}
 FR.autoRankBatchRunning = false
 FR.autoRankFilter = "all" -- "all", "changes", "promote", "demote", "exempt"
 FR.autoRankLookbackDays = 10
+FR._autoRankEvaluatedScope = nil
+
+local function StripRankNoteColors(note)
+    if not note or note == "" then return "" end
+    local s = string.lower(tostring(note))
+    s = string.gsub(s, "|c%x%x%x%x%x%x", "")
+    s = string.gsub(s, "|r", "")
+    return s
+end
+
+local function CheckProtectedRankNote(note, protectDNR)
+    local plain = StripRankNoteColors(note)
+    if plain == "" then return false, nil end
+    if protectDNR and string.find(plain, "%f[%w]dnr%f[%W]") ~= nil then
+        return true, "DNR Shield"
+    end
+    if string.find(plain, "%f[%w]loa%f[%W]") ~= nil then
+        return true, "LOA (Leave of Absence)"
+    end
+    if string.find(plain, "%f[%w]perm%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]founder%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]vip%f[%W]") ~= nil
+    then
+        return true, "Permanent Member"
+    end
+    return false, nil
+end
 
 -- Standard preset stepper values
 local SALES_STEPS = { 0, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000 }
@@ -188,30 +212,41 @@ function FR:ReconcileOfficialStaffConfig()
             end
         end
 
-        -- Build fast in-memory lookup for official welcomed handles without cloning 1,600+ keys into SavedVariables
-        self._officialWelcomedByGuild = {}
+        -- Build fast in-memory lookup for official welcomed handles ONCE per session without cloning 1,600+ keys into SavedVariables
         if official.autoWelcome.welcomed then
-            for gk, handleMap in pairs(official.autoWelcome.welcomed) do
-                local targetGuildId = canonicalIds[gk]
-                if targetGuildId and type(handleMap) == "table" then
-                    local memMap = {}
-                    for handle, ts in pairs(handleMap) do
-                        local lower = string.lower(tostring(handle))
-                        memMap[lower] = tonumber(ts) or true
-                        local bare = string.gsub(lower, "^@", "")
-                        memMap[bare] = tonumber(ts) or true
-                        memMap["@" .. bare] = tonumber(ts) or true
-                        if aw.pending and aw.pending[targetGuildId] then
-                            for pKey, pDisp in pairs(aw.pending[targetGuildId]) do
-                                local pBare = string.gsub(string.lower(tostring(pDisp or pKey)), "^@", "")
-                                local pHash = self.HashWelcomeHandle and self:HashWelcomeHandle(pBare) or ""
-                                if memMap[pHash] or memMap[pBare] or memMap["@" .. pBare] then
-                                    aw.pending[targetGuildId][pKey] = nil
-                                end
+            if not self._officialWelcomedByGuild or self._officialWelcomedSourceRef ~= official then
+                self._officialWelcomedByGuild = {}
+                for gk, handleMap in pairs(official.autoWelcome.welcomed) do
+                    local targetGuildId = canonicalIds[gk]
+                    if targetGuildId and type(handleMap) == "table" then
+                        local memMap = {}
+                        for handle, ts in pairs(handleMap) do
+                            local lower = string.lower(tostring(handle))
+                            local val = tonumber(ts) or true
+                            memMap[lower] = val
+                            local bare = string.gsub(lower, "^@", "")
+                            memMap[bare] = val
+                            memMap["@" .. bare] = val
+                        end
+                        self._officialWelcomedByGuild[targetGuildId] = memMap
+                    end
+                end
+                self._officialWelcomedSourceRef = official
+            end
+
+            -- Clean already-welcomed entries from aw.pending in O(P) AFTER memMap is built
+            if aw.pending then
+                for targetGuildId, memMap in pairs(self._officialWelcomedByGuild) do
+                    local pendMap = aw.pending[targetGuildId]
+                    if pendMap then
+                        for pKey, pDisp in pairs(pendMap) do
+                            local pBare = string.gsub(string.lower(tostring(pDisp or pKey)), "^@", "")
+                            local pHash = self.HashWelcomeHandle and self:HashWelcomeHandle(pBare) or ""
+                            if memMap[pHash] or memMap[pBare] or memMap["@" .. pBare] then
+                                pendMap[pKey] = nil
                             end
                         end
                     end
-                    self._officialWelcomedByGuild[targetGuildId] = memMap
                 end
             end
         end
@@ -426,8 +461,9 @@ function FR:IsOfficerCapableRank(guildId, rankIndex)
             { perm = GUILD_PERMISSION_REMOVE, name = "Remove / Kick" },
             { perm = GUILD_PERMISSION_SET_MOTD, name = "Set MotD" },
         }
-        if GUILD_PERMISSION_CLAIM_KIOSK then
-            table.insert(officerPerms, { perm = GUILD_PERMISSION_CLAIM_KIOSK, name = "Claim Kiosk" })
+        local kioskBidPerm = GUILD_PERMISSION_GUILD_KIOSK_BID or GUILD_PERMISSION_CLAIM_KIOSK
+        if kioskBidPerm then
+            table.insert(officerPerms, { perm = kioskBidPerm, name = "Bid on Kiosk" })
         end
         if GUILD_PERMISSION_DESCRIPTION_EDIT then
             table.insert(officerPerms, { perm = GUILD_PERMISSION_DESCRIPTION_EDIT, name = "Edit Description" })
@@ -462,11 +498,12 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
     local arSettings = self.savedVars.autoRanks
     local gConfig = self:GetGuildRankConfig(guildId)
 
-    -- Permission Pre-flight: verify Note Read authority
+    -- Permission Pre-flight: verify Note Read authority (use local restrictDemotions — NEVER mutate global savedVars!)
+    local restrictDemotions = (arSettings.restrictDemotions == true)
     local canReadNotes = DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_READ)
     if canReadNotes == false and arSettings.protectDNR then
-        self.PrintChat(string.format("|cFF5555[Security Guard]|r You lack Note Read permission in %s! Automatically restricting to promotions-only to protect DNR members.", guildName))
-        arSettings.restrictDemotions = true
+        self.PrintChat(string.format("|cFF5555[Security Guard]|r You lack Note Read permission in %s! Automatically restricting this guild evaluation to promotions-only to protect DNR members.", guildName))
+        restrictDemotions = true
     end
 
     -- Query sales & bank deposits (using O(G) per-guild bucket)
@@ -537,8 +574,8 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
         local isDNR = string.find(plainNote, "%f[%w]dnr%f[%W]") ~= nil
         local isLOA = string.find(plainNote, "%f[%w]loa%f[%W]") ~= nil
         local isPerm = string.find(plainNote, "%f[%w]perm%f[%W]") ~= nil
-            or string.find(plainNote, "founder") ~= nil
-            or string.find(plainNote, "vip") ~= nil
+            or string.find(plainNote, "%f[%w]founder%f[%W]") ~= nil
+            or string.find(plainNote, "%f[%w]vip%f[%W]") ~= nil
 
         local aw = self.savedVars and self.savedVars.autoWelcome
         local firstSeenMap = aw and aw.firstSeen and aw.firstSeen[guildId]
@@ -548,8 +585,11 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
             local probWindowSecs = arSettings.probationDays * 86400
             if firstSeenTs then
                 isProbation = (nowTs - firstSeenTs) < probWindowSecs
-            else
-                isProbation = (rankIndex == numRanks or rankIndex == baseRankIndex) and ((secsSinceLogoff or 0) < probWindowSecs)
+            elseif aw and aw.pending and aw.pending[guildId]
+                and (aw.pending[guildId][rawName] or aw.pending[guildId]["@" .. rawName])
+            then
+                -- Newly detected recruit awaiting welcome; never treat active base-rank veterans without firstSeenTs as probation
+                isProbation = true
             end
         end
 
@@ -667,19 +707,29 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 end
             end
 
-            -- Apply Restrict Demotions safety option
-            if arSettings.restrictDemotions and action == "DEMOTE" then
+            -- Apply Restrict Demotions safety option (per-guild local flag)
+            if restrictDemotions and action == "DEMOTE" then
                 action = "KEEP"
                 targetRankIndex = rankIndex
                 statusReason = "Demotion Restricted"
             end
 
-            -- Apply Demote Step Cap (e.g. max 1 tier drop per evaluation)
+            -- Apply Demote Step Cap over active non-officer/non-ignored ranks ONLY (never land on a VIP/ignored rank!)
             if action == "DEMOTE" and arSettings.demoteCap and arSettings.demoteCap > 0 then
-                local maxDrop = rankIndex + arSettings.demoteCap
-                if targetRankIndex > maxDrop then
-                    targetRankIndex = maxDrop
+                local stepsTaken = 0
+                local cappedRank = rankIndex
+                for r = rankIndex + 1, targetRankIndex do
+                    local rCfg = gConfig.ranks[r]
+                    local isEligibleDest = rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not self:IsOfficerCapableRank(guildId, r)
+                    if isEligibleDest then
+                        stepsTaken = stepsTaken + 1
+                        cappedRank = r
+                        if stepsTaken >= arSettings.demoteCap then
+                            break
+                        end
+                    end
                 end
+                targetRankIndex = cappedRank
                 if targetRankIndex == rankIndex then
                     action = "KEEP"
                     statusReason = "Demotion Capped"
@@ -722,6 +772,7 @@ function FR:EvaluateAutoRanks(guildId)
 
     local isAllRedfur = (guildId == 0) or (guildId == "ALL_REDFUR") or (guildId == nil and self.selectedGuildIndex == 0)
     local results = {}
+    local evalScope = "ALL_REDFUR"
 
     if isAllRedfur then
         local rfGuilds = (self.GetRedfurGuilds and self:GetRedfurGuilds()) or {}
@@ -734,6 +785,7 @@ function FR:EvaluateAutoRanks(guildId)
     else
         local targetGuildId = self:ResolveGuildId(guildId or self.selectedGuildIndex or 1)
         if not targetGuildId or targetGuildId == 0 then return {} end
+        evalScope = tostring(targetGuildId)
         results = self:EvaluateSingleGuildAutoRanks(targetGuildId)
     end
 
@@ -753,7 +805,7 @@ function FR:EvaluateAutoRanks(guildId)
     end)
 
     self.autoRankResults = results
-    self.autoRankCurrentPage = 1
+    self._autoRankEvaluatedScope = evalScope
     return results
 end
 
@@ -786,12 +838,22 @@ function FR:PromptAndStartAutoRankBatch(guildId)
     end
     local isAllRedfur = (guildId == 0) or (guildId == "ALL_REDFUR") or (guildId == nil and self.selectedGuildIndex == 0)
     local resolvedGuildId = isAllRedfur and 0 or self:ResolveGuildId(guildId or self.selectedGuildIndex or 1)
+    local expectedScope = isAllRedfur and "ALL_REDFUR" or tostring(resolvedGuildId)
+    if self._autoRankEvaluatedScope ~= expectedScope then
+        self:EvaluateAutoRanks(isAllRedfur and 0 or resolvedGuildId)
+        self:RefreshAutoRanksGrid(false)
+    end
+
     local guildLabel = isAllRedfur and "★ All Redfur Guilds (Post • Dealers • Caravan)" or (GetGuildName(resolvedGuildId) or "Guild")
+    local sourceList = self.autoRankFilteredResults or self.autoRankResults or {}
 
     local pCount, dCount = 0, 0
     local perGuildCounts = {}
-    for _, item in ipairs(self.autoRankResults or {}) do
-        if item.selected and item.action ~= "KEEP" and item.targetRankIndex ~= item.currentRankIndex then
+    for _, item in ipairs(sourceList) do
+        if (isAllRedfur or item.guildId == resolvedGuildId)
+            and item.selected and item.action ~= "KEEP"
+            and item.targetRankIndex ~= item.currentRankIndex
+        then
             if item.action == "PROMOTE" then pCount = pCount + 1
             elseif item.action == "DEMOTE" then dCount = dCount + 1 end
             local tag = item.guildShortTag or "Guild"
@@ -800,7 +862,7 @@ function FR:PromptAndStartAutoRankBatch(guildId)
     end
     local total = pCount + dCount
     if total == 0 then
-        self.PrintChat("|cFF9900[Fissal Ranks]|r No rank changes selected to apply.")
+        self.PrintChat("|cFF9900[Fissal Ranks]|r No visible rank changes selected to apply.")
         return
     end
 
@@ -827,7 +889,7 @@ function FR:PromptAndStartAutoRankBatch(guildId)
                 "%s" ..
                 "|cE6C387Selected Changes:|r |c59E08A%d Promote(s)|r  •  |cFF6666%d Demote(s)|r  (|c00FFCC%d total|r)\n" ..
                 "|cE6C387Server Pacing:|r Polite |cFFD7001.85s|r per rank step + |cFFD7004.2s|r breather every 8 steps (~%ds)\n\n" ..
-                "|cAAAAAAAll rank packets are ACK-gated and rate-guarded so you can safely step AFK.|r",
+                "|cAAAAAAAll rank packets are ACK-gated, live-revalidated, and rate-guarded.|r",
                 guildLabel, breakdownLine, pCount, dCount, total, estSec
             ),
             confirmText = string.format("Start Batch (%d)", total),
@@ -857,31 +919,42 @@ function FR:StartAutoRankBatch(guildId)
         return
     end
 
+    -- Per-action permission check so promote-only officers can cleanly run promote-only batches
     local permCache = {}
-    local deniedGuilds = {}
-    local function HasGuildRankAuthority(gId)
+    local deniedActions = {}
+    local function HasGuildActionAuthority(gId, action)
         if not gId or gId == 0 then return false end
-        if permCache[gId] ~= nil then return permCache[gId] end
-        local hasPromote = DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_PROMOTE)
-        local hasDemote = DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_DEMOTE)
+        local pKey = tostring(gId) .. "|" .. tostring(action)
+        if permCache[pKey] ~= nil then return permCache[pKey] end
         local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(gId)
-        local ok = (isGM or (hasPromote and hasDemote)) == true
-        permCache[gId] = ok
-        if not ok and not deniedGuilds[gId] then
-            deniedGuilds[gId] = true
-            self.PrintChat(string.format("|cFF5555Permission Denied:|r You need both Promote and Demote permissions in %s to apply rank changes.", GetGuildName(gId) or tostring(gId)))
+        local ok = false
+        if action == "PROMOTE" then
+            ok = (isGM or (DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_PROMOTE))) == true
+        elseif action == "DEMOTE" then
+            ok = (isGM or (DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_DEMOTE))) == true
+        end
+        permCache[pKey] = ok
+        if not ok and not deniedActions[pKey] then
+            deniedActions[pKey] = true
+            local permLabel = (action == "PROMOTE") and "Promote" or "Demote"
+            self.PrintChat(string.format("|cFF5555Permission Denied:|r Missing %s permission in %s.", permLabel, GetGuildName(gId) or tostring(gId)))
         end
         return ok
     end
 
+    local sourceList = self.autoRankFilteredResults or self.autoRankResults or {}
     local tasks = {}
     local activeGuildSet = {}
-    for _, item in ipairs(self.autoRankResults or {}) do
-        if item.selected and item.action ~= "KEEP" and item.targetRankIndex ~= item.currentRankIndex then
+    for _, item in ipairs(sourceList) do
+        if (isAllRedfur or item.guildId == defaultGuildId)
+            and item.selected and item.action ~= "KEEP"
+            and item.targetRankIndex ~= item.currentRankIndex
+        then
             local itemGuildId = item.guildId or defaultGuildId
-            if HasGuildRankAuthority(itemGuildId) then
+            if (isAllRedfur or itemGuildId == defaultGuildId) and HasGuildActionAuthority(itemGuildId, item.action) then
                 item.guildId = itemGuildId
                 item._stepsSent = 0
+                item._maxSteps = math.min(math.abs((item.currentRankIndex or 1) - (item.targetRankIndex or 1)) + 2, 10)
                 item._lastRankBeforeStep = nil
                 activeGuildSet[itemGuildId] = true
                 table.insert(tasks, item)
@@ -890,7 +963,7 @@ function FR:StartAutoRankBatch(guildId)
     end
 
     if #tasks == 0 then
-        self.PrintChat("|cFF9900[Fissal Ranks]|r No authorized rank changes selected to apply.")
+        self.PrintChat("|cFF9900[Fissal Ranks]|r No authorized visible rank changes selected to apply.")
         return
     end
 
@@ -913,6 +986,7 @@ function FR:StartAutoRankBatch(guildId)
     self.PrintChat(string.format("⚡ |c00FFCC[Fissal Ranks]|r Starting polite paced batch for %s (%d changes @ 1.85s spacing)...", batchLabel, #tasks))
 
     local taskIdx = 1
+    local myAccount = string.lower(string.gsub(GetDisplayName() or "", "^@", ""))
 
     local function ComputeNextAllowedTime(nowMs)
         local sent = FR.autoRankPacketsSent or 0
@@ -1031,13 +1105,64 @@ function FR:StartAutoRankBatch(guildId)
                 return
             end
 
-            local _, _, currentRank = GetGuildMemberInfo(itemGuildId, memberIdx)
+            local liveName, liveNote, currentRank = GetGuildMemberInfo(itemGuildId, memberIdx)
+            if not currentRank or currentRank <= 0 then
+                FR.autoRankSkipped = (FR.autoRankSkipped or 0) + 1
+                FR.autoRankProcessedCount = (FR.autoRankProcessedCount or 0) + 1
+                taskIdx = taskIdx + 1
+                FR.autoRankNextAllowedAt = now + 150
+                return
+            end
+
             if currentRank == item.targetRankIndex then
                 if (item._stepsSent or 0) > 0 then
                     FR.autoRankSucceeded = (FR.autoRankSucceeded or 0) + 1
                 else
                     FR.autoRankSkipped = (FR.autoRankSkipped or 0) + 1
                 end
+                FR.autoRankProcessedCount = (FR.autoRankProcessedCount or 0) + 1
+                taskIdx = taskIdx + 1
+                FR.autoRankNextAllowedAt = now + 150
+                return
+            end
+
+            -- Live pre-step safety re-validation (officer immunity, rank hierarchy, ignored/VIP, live DNR/LOA/PERM note, target safety)
+            local arSettings = FR.savedVars and FR.savedVars.autoRanks or {}
+            local gConfig = FR:GetGuildRankConfig(itemGuildId)
+            local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(itemGuildId)
+            local myIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(itemGuildId, GetDisplayName())
+            local myRankIndex = (myIdx and myIdx > 0) and select(3, GetGuildMemberInfo(itemGuildId, myIdx)) or nil
+            local cleanLive = string.lower(string.gsub(tostring(liveName or item.displayName or ""), "^@", ""))
+
+            local liveSkipReason = nil
+            if cleanLive == myAccount then
+                liveSkipReason = "Self protection"
+            elseif not isGM and (not myRankIndex or myRankIndex <= 0 or currentRank <= myRankIndex or item.targetRankIndex <= myRankIndex) then
+                liveSkipReason = "Target at/above your guild rank"
+            elseif (arSettings.officerImmunity ~= false) and FR:IsOfficerCapableRank(itemGuildId, currentRank) then
+                liveSkipReason = "Live officer immunity"
+            elseif FR:IsOfficerCapableRank(itemGuildId, item.targetRankIndex) then
+                liveSkipReason = "Target rank is officer-capable"
+            elseif gConfig and gConfig.ranks and gConfig.ranks[currentRank] and gConfig.ranks[currentRank].isIgnored then
+                liveSkipReason = "Live ignored/VIP rank"
+            elseif gConfig and gConfig.ranks and gConfig.ranks[item.targetRankIndex] and gConfig.ranks[item.targetRankIndex].isIgnored then
+                liveSkipReason = "Target rank is ignored/VIP"
+            else
+                local isNoteShielded, noteReason = CheckProtectedRankNote(liveNote, arSettings.protectDNR ~= false)
+                if isNoteShielded then
+                    liveSkipReason = "Live note shield (" .. tostring(noteReason) .. ")"
+                else
+                    local stepAction = (currentRank > item.targetRankIndex) and "PROMOTE" or "DEMOTE"
+                    if not HasGuildActionAuthority(itemGuildId, stepAction) then
+                        liveSkipReason = "Missing " .. stepAction .. " permission"
+                    end
+                end
+            end
+
+            if liveSkipReason then
+                FR.PrintChat(string.format("|cFFCC00[Safety Skip]|r Skipped %s (%s): %s.",
+                    tostring(item.displayName), GetGuildName(itemGuildId) or tostring(itemGuildId), liveSkipReason))
+                FR.autoRankSkipped = (FR.autoRankSkipped or 0) + 1
                 FR.autoRankProcessedCount = (FR.autoRankProcessedCount or 0) + 1
                 taskIdx = taskIdx + 1
                 FR.autoRankNextAllowedAt = now + 150
@@ -1053,9 +1178,10 @@ function FR:StartAutoRankBatch(guildId)
                 return
             end
 
-            local maxNeededSteps = math.abs((currentRank or 1) - (item.targetRankIndex or 1)) + 1
+            -- Fixed per-item step budget computed once when queued (fixes 4+ rank jump deterministic abort)
             item._stepsSent = (item._stepsSent or 0) + 1
-            if item._stepsSent > math.min(maxNeededSteps + 1, 8) then
+            local maxSteps = item._maxSteps or 10
+            if item._stepsSent > maxSteps then
                 FR.autoRankTimedOut = (FR.autoRankTimedOut or 0) + 1
                 FR.autoRankProcessedCount = (FR.autoRankProcessedCount or 0) + 1
                 taskIdx = taskIdx + 1
@@ -1157,7 +1283,6 @@ function FR:BuildAutoRanksUI(parent)
         })
         btn:SetHandler("OnClicked", function()
             self.autoRankFilter = f.id
-            self.autoRankCurrentPage = 1
             self:UpdateAutoRanksFilterButtons()
             self:RefreshAutoRanksGrid()
         end)
@@ -1338,6 +1463,7 @@ function FR:BuildAutoRanksUI(parent)
         end
         self:RefreshAutoRanksGrid(true)
     end)
+    self.autoRanksMasterCheck = masterCheck
 
     local function MakeHdrLbl(name, anchorCtrl, anchorPoint, toPoint, x, width, text)
         local l = wm:CreateControl("$(parent)_" .. name, headerRow, CT_LABEL)
@@ -1581,6 +1707,9 @@ function FR:BuildRankConfigDrawer(parent)
             tooltipText = "Switch the Rank Dues editor to this Redfur guild. Changes synchronize across all Redfur staff via the Fissal Relay.",
         })
         pBtn:SetHandler("OnClicked", function()
+            if self.rankDrawerGuildId then
+                self:CommitRankConfigEditBoxes(self.rankDrawerGuildId)
+            end
             self.rankDrawerGuildId = spec.id
             self:RefreshRankConfigDrawer()
         end)
@@ -1804,6 +1933,7 @@ function FR:BuildRankConfigDrawer(parent)
     })
     saveBtn:SetHandler("OnClicked", function()
         local gId = self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+        self:CommitRankConfigEditBoxes(gId)
         self:StampGuildRankConfigUpdated(gId)
         self:CloseRankConfigDrawer()
         local evalTarget = (self.selectedGuildIndex == 0) and 0 or gId
@@ -1817,21 +1947,49 @@ function FR:BuildRankConfigDrawer(parent)
     end
 end
 
+function FR:CommitRankConfigEditBoxes(guildId)
+    if not self.rankDrawerRows then return end
+    local gId = guildId or self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+    if not gId or gId == 0 then return end
+    local numRanks = (GetNumGuildRanks and GetNumGuildRanks(gId)) or 0
+    if numRanks <= 0 then return end
+    local gConfig = self:GetGuildRankConfig(gId)
+    if not gConfig or not gConfig.ranks then return end
+
+    for r = 1, math.min(#self.rankDrawerRows, numRanks) do
+        local rCtrl = self.rankDrawerRows[r]
+        local rCfg = gConfig.ranks[r]
+        if rCtrl and rCfg and not rCtrl:IsHidden() and not rCfg.isOfficer and not rCfg.isIgnored then
+            if rCtrl.sEdit and not rCtrl.sEditBg:IsHidden() then
+                local v = math.max(0, math.floor(tonumber(rCtrl.sEdit:GetText()) or 0))
+                rCfg.minSales = v
+                rCtrl.sEdit:SetText(tostring(v))
+                if rCtrl.sEdit.LoseFocus then rCtrl.sEdit:LoseFocus() end
+            end
+            if rCtrl.cEdit and not rCtrl.cEditBg:IsHidden() then
+                local v = math.max(0, math.floor(tonumber(rCtrl.cEdit:GetText()) or 0))
+                rCfg.minSalesCount = v
+                rCtrl.cEdit:SetText(tostring(v))
+                if rCtrl.cEdit.LoseFocus then rCtrl.cEdit:LoseFocus() end
+            end
+            if rCtrl.dEdit and not rCtrl.dEditBg:IsHidden() then
+                local v = math.max(0, math.floor(tonumber(rCtrl.dEdit:GetText()) or 0))
+                rCfg.minDues = v
+                rCtrl.dEdit:SetText(tostring(v))
+                if rCtrl.dEdit.LoseFocus then rCtrl.dEdit:LoseFocus() end
+            end
+        end
+    end
+end
+
 function FR:SetAutoRanksTableHidden(hidden)
     if self.autoRanksTitleLbl then self.autoRanksTitleLbl:SetHidden(hidden) end
     if self.autoRanksSummaryLbl then self.autoRanksSummaryLbl:SetHidden(hidden) end
     if self.autoRanksControlRow then self.autoRanksControlRow:SetHidden(hidden) end
     if self.autoRanksHeaderRow then self.autoRanksHeaderRow:SetHidden(hidden) end
     if self.autoRanksScrollList then self.autoRanksScrollList:SetHidden(hidden) end
-    if self.autoRanksGridRows then
-        for _, r in ipairs(self.autoRanksGridRows) do
-            if r.row then r.row:SetHidden(hidden) end
-        end
-    end
     if self.autoRanksFooterLbl then self.autoRanksFooterLbl:SetHidden(hidden) end
     if self.autoRanksPageLbl then self.autoRanksPageLbl:SetHidden(hidden) end
-    if self.autoRanksPrevBtn then self.autoRanksPrevBtn:SetHidden(hidden) end
-    if self.autoRanksNextBtn then self.autoRanksNextBtn:SetHidden(hidden) end
 end
 
 function FR:OpenRankConfigDrawer()
@@ -1872,13 +2030,25 @@ end
 
 function FR:RefreshRankConfigDrawer()
     local gId = self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+    local numRanks = (gId and GetNumGuildRanks and GetNumGuildRanks(gId)) or 0
+    if numRanks <= 0 then
+        -- Fall back to an active guild the player actually belongs to so phantom rows never render
+        local fallbackId = self:ResolveGuildId(self.lastSingleGuildIndex or 1)
+        if fallbackId and fallbackId > 0 and GetNumGuildRanks and (GetNumGuildRanks(fallbackId) or 0) > 0 then
+            gId = fallbackId
+            numRanks = GetNumGuildRanks(gId) or 0
+        else
+            numRanks = 0
+        end
+    end
     self.rankDrawerGuildId = gId
-    local gConfig = self:GetGuildRankConfig(gId)
-    local gName = GetGuildName(gId) or (gConfig and gConfig.guildName) or ("Guild " .. tostring(gId))
-    local numRanks = (gId and GetNumGuildRanks and GetNumGuildRanks(gId)) or 10
-    if not numRanks or numRanks < 1 then numRanks = 10 end
+    local gConfig = (numRanks > 0) and self:GetGuildRankConfig(gId) or { ranks = {} }
+    local gName = (gId and GetGuildName and GetGuildName(gId)) or ""
+    if gName == "" then
+        gName = (gConfig and gConfig.guildName and gConfig.guildName ~= "") and gConfig.guildName or ("Guild " .. tostring(gId or 0))
+    end
 
-    if not gConfig or not gConfig.ranks then
+    if numRanks > 0 and (not gConfig or not gConfig.ranks) then
         gConfig = self:GetDefaultRankConfig(gId)
     end
 
@@ -1895,13 +2065,18 @@ function FR:RefreshRankConfigDrawer()
 
     if self.rankDrawerGuildBtns then
         for pillGuildId, pBtn in pairs(self.rankDrawerGuildBtns) do
-            local isSel = (pillGuildId == gId)
-            self:UpdateTactileTheme(pBtn, {
-                normalBg = isSel and { 0.22, 0.16, 0.04, 0.95 } or { 0.08, 0.08, 0.12, 0.85 },
-                hoverBg = { 0.28, 0.20, 0.06, 1.00 },
-                normalEdge = isSel and { 0.95, 0.75, 0.20, 1.00 } or { 0.30, 0.30, 0.35, 0.65 },
-                normalTextColor = isSel and { 1, 0.85, 0.20, 1 } or { 0.7, 0.75, 0.8, 1 },
-            })
+            local isMember = (GetGuildName and (GetGuildName(pillGuildId) or "") ~= "")
+                and (GetNumGuildRanks and (GetNumGuildRanks(pillGuildId) or 0) > 0)
+            pBtn:SetHidden(not isMember)
+            if isMember then
+                local isSel = (pillGuildId == gId)
+                self:UpdateTactileTheme(pBtn, {
+                    normalBg = isSel and { 0.22, 0.16, 0.04, 0.95 } or { 0.08, 0.08, 0.12, 0.85 },
+                    hoverBg = { 0.28, 0.20, 0.06, 1.00 },
+                    normalEdge = isSel and { 0.95, 0.75, 0.20, 1.00 } or { 0.30, 0.30, 0.35, 0.65 },
+                    normalTextColor = isSel and { 1, 0.85, 0.20, 1 } or { 0.7, 0.75, 0.8, 1 },
+                })
+            end
         end
     end
 
@@ -2234,19 +2409,30 @@ function FR:RefreshAutoRanksGrid(keepScrollPos)
             #self.autoRankResults, pCount, dCount, kCount, xCount))
     end
 
-    if self.autoRanksApplyBtn then
+    if self.autoRanksApplyBtn or self.autoRanksMasterCheck then
         local pending = 0
-        for _, item in ipairs(self.autoRankResults or {}) do
-            if item.selected and item.action ~= "KEEP" then
-                pending = pending + 1
+        local actionableVisible = 0
+        for _, item in ipairs(self.autoRankFilteredResults or {}) do
+            if item.action ~= "KEEP" and item.targetRankIndex ~= item.currentRankIndex then
+                actionableVisible = actionableVisible + 1
+                if item.selected then
+                    pending = pending + 1
+                end
             end
         end
-        if self.selectedGuildIndex == 0 then
-            self.autoRanksApplyBtn:SetText(string.format("Apply All (%d)", pending))
-        else
-            self.autoRanksApplyBtn:SetText(string.format("Apply Changes (%d)", pending))
+        if self.autoRanksMasterCheck then
+            local allSel = (actionableVisible > 0 and pending == actionableVisible)
+            self.autoRanksMasterCheck.allSelected = allSel
+            self.autoRanksMasterCheck:SetText(allSel and "[X]" or "[ ]")
         end
-        self.autoRanksApplyBtn:SetEnabled(pending > 0)
+        if self.autoRanksApplyBtn then
+            if self.selectedGuildIndex == 0 then
+                self.autoRanksApplyBtn:SetText(string.format("Apply All (%d)", pending))
+            else
+                self.autoRanksApplyBtn:SetText(string.format("Apply Changes (%d)", pending))
+            end
+            self.autoRanksApplyBtn:SetEnabled(pending > 0)
+        end
     end
 
     self:RenderAutoRanksRows(keepScrollPos)
@@ -2338,8 +2524,10 @@ function FR:UpdateAutoRanksUI()
        (self.autoWelcomeDrawer and not self.autoWelcomeDrawer:IsHidden()) then
         return
     end
-    local gId = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
-    if not self.autoRankResults or #self.autoRankResults == 0 then
+    local isAllRedfur = (self.selectedGuildIndex == 0)
+    local gId = isAllRedfur and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
+    local desiredScope = isAllRedfur and "ALL_REDFUR" or tostring(gId)
+    if not self.autoRankResults or #self.autoRankResults == 0 or self._autoRankEvaluatedScope ~= desiredScope then
         self:EvaluateAutoRanks(gId)
     end
     if self.autoRanksWindowBtn then
@@ -2381,7 +2569,7 @@ function FR:EnsureAutoWelcomeState()
             guildSettings = {},
             autoSendWhenMailOpen = false,
             initialized = false,
-            mailDelay = 2500,
+            mailDelay = 3200,
         }
     end
     local aw = self.savedVars.autoWelcome
@@ -2389,7 +2577,7 @@ function FR:EnsureAutoWelcomeState()
     if aw.pending == nil then aw.pending = {} end
     if aw.guildSettings == nil then aw.guildSettings = {} end
     if aw.autoSendWhenMailOpen == nil then aw.autoSendWhenMailOpen = false end
-    if aw.mailDelay == nil then aw.mailDelay = 2500 end
+    if aw.mailDelay == nil or (tonumber(aw.mailDelay) or 0) < 3200 then aw.mailDelay = 3200 end
 end
 
 function FR:GetAutoWelcomePendingCount(guildId)
@@ -2465,16 +2653,26 @@ function FR:InterpolateWelcomeLetter(template, guildId, memberName)
     if not template or template == "" then return "" end
     local guildName = GetGuildName(guildId) or "our guild"
     local kiosk = "Guild Kiosk"
-    local kName = (GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(guildId)) or (GetGuildKiosk and GetGuildKiosk(guildId))
+    local kName = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(guildId) or nil
     if kName and kName ~= "" then
         kiosk = kName
     end
 
-    local rafflePot = "Active"
-    if self.CalculateRaffleMetrics then
-        local metrics = self:CalculateRaffleMetrics(guildId, 7, 1000)
-        if metrics and (tonumber(metrics.totalGold) or 0) > 0 then
-            rafflePot = ZO_LocalizeDecimalNumber(metrics.totalGold)
+    local rafflePot = "N/A"
+    local isRaffleGuild = true
+    if self.IsRaffleGuild then
+        isRaffleGuild = self:IsRaffleGuild(guildId)
+    elseif self.GetGuildKey then
+        local gk = self:GetGuildKey(guildId)
+        isRaffleGuild = (gk == "post" or gk == "dealers")
+    end
+    if isRaffleGuild then
+        rafflePot = "Active"
+        if self.CalculateRaffleMetrics then
+            local metrics = self:CalculateRaffleMetrics(guildId, 7, 1000)
+            if metrics and (tonumber(metrics.totalGold) or 0) > 0 then
+                rafflePot = ZO_LocalizeDecimalNumber(metrics.totalGold)
+            end
         end
     end
 
@@ -2483,13 +2681,18 @@ function FR:InterpolateWelcomeLetter(template, guildId, memberName)
         discord = self.savedVars.settings.discordLink
     end
 
+    local function SafeSub(str, pat, val)
+        local rep = tostring(val or "")
+        return string.gsub(str, pat, function() return rep end)
+    end
+
     local text = template
-    text = string.gsub(text, "{name}", memberName or "@Recruit")
-    text = string.gsub(text, "{guild_name}", guildName)
-    text = string.gsub(text, "{kiosk}", kiosk)
-    text = string.gsub(text, "{kiosk_location}", kiosk)
-    text = string.gsub(text, "{raffle_pot}", rafflePot)
-    text = string.gsub(text, "{discord}", discord)
+    text = SafeSub(text, "{name}", memberName or "@Recruit")
+    text = SafeSub(text, "{guild_name}", guildName)
+    text = SafeSub(text, "{kiosk}", kiosk)
+    text = SafeSub(text, "{kiosk_location}", kiosk)
+    text = SafeSub(text, "{raffle_pot}", rafflePot)
+    text = SafeSub(text, "{discord}", discord)
     return text
 end
 
@@ -2565,6 +2768,37 @@ function FR:BuildAutoWelcomeDrawer(parent)
     pendingHdr:SetText("Pending Recruits (0)")
     self.autoWelcomePendingHdr = pendingHdr
 
+    local pendNextBtn = wm:CreateControl("$(parent)_PendNext", leftCol, CT_BUTTON)
+    pendNextBtn:SetAnchor(TOPRIGHT, leftCol, TOPRIGHT, 0, -2)
+    pendNextBtn:SetDimensions(22, 20)
+    pendNextBtn:SetFont("ZoFontGameBold")
+    pendNextBtn:SetText(">")
+    self:StyleTactileButton(pendNextBtn, { normalBg = { 0.08, 0.08, 0.12, 0.85 } })
+    pendNextBtn:SetHandler("OnClicked", function()
+        self.autoWelcomePendingPage = (self.autoWelcomePendingPage or 1) + 1
+        self:RefreshAutoWelcomeDrawer()
+    end)
+    self.autoWelcomePendNextBtn = pendNextBtn
+
+    local pendPageLbl = wm:CreateControl("$(parent)_PendPageLbl", leftCol, CT_LABEL)
+    pendPageLbl:SetAnchor(RIGHT, pendNextBtn, LEFT, -4, 0)
+    pendPageLbl:SetFont("ZoFontGameSmall")
+    pendPageLbl:SetColor(0.7, 0.7, 0.7, 1)
+    pendPageLbl:SetText("1/1")
+    self.autoWelcomePendPageLbl = pendPageLbl
+
+    local pendPrevBtn = wm:CreateControl("$(parent)_PendPrev", leftCol, CT_BUTTON)
+    pendPrevBtn:SetAnchor(RIGHT, pendPageLbl, LEFT, -4, 0)
+    pendPrevBtn:SetDimensions(22, 20)
+    pendPrevBtn:SetFont("ZoFontGameBold")
+    pendPrevBtn:SetText("<")
+    self:StyleTactileButton(pendPrevBtn, { normalBg = { 0.08, 0.08, 0.12, 0.85 } })
+    pendPrevBtn:SetHandler("OnClicked", function()
+        self.autoWelcomePendingPage = math.max(1, (self.autoWelcomePendingPage or 1) - 1)
+        self:RefreshAutoWelcomeDrawer()
+    end)
+    self.autoWelcomePendPrevBtn = pendPrevBtn
+
     -- Recruits List Box
     local listCard = wm:CreateControl("$(parent)_ListCard", leftCol, CT_BACKDROP)
     listCard:SetAnchor(TOPLEFT, pendingHdr, BOTTOMLEFT, 0, 6)
@@ -2619,7 +2853,7 @@ function FR:BuildAutoWelcomeDrawer(parent)
         self.autoWelcomeRecruitRows[i] = r
     end
 
-    -- Left Column Bottom Buttons: Dispatch & Mark All Welcomed
+    -- Left Column Bottom Buttons: Dispatch / Abort & Mark All Welcomed
     local dispatchBtn = wm:CreateControl("$(parent)_DispatchBtn", leftCol, CT_BUTTON)
     dispatchBtn:SetAnchor(TOPLEFT, listCard, BOTTOMLEFT, 0, 10)
     dispatchBtn:SetDimensions(175, 26)
@@ -2633,13 +2867,34 @@ function FR:BuildAutoWelcomeDrawer(parent)
         normalTextColor = { 1, 0.85, 0.20, 1 },
         hoverTextColor = { 1, 0.95, 0.50, 1 },
         tooltipTitle = "Dispatch Welcomes",
-        tooltipText = "Sequentially send personalized welcome mails to all pending recruits with safe 2.5s pacing.",
+        tooltipText = "Sequentially send personalized welcome mails to pending recruits with safe >=3.2s pacing & breather pauses.",
     })
     dispatchBtn:SetHandler("OnClicked", function()
         local gId = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
-        self:DispatchWelcomeMails(gId)
+        self:DispatchWelcomeMails(gId, false)
     end)
     self.autoWelcomeDispatchBtn = dispatchBtn
+
+    local abortWelcomeBtn = wm:CreateControl("$(parent)_AbortBtn", leftCol, CT_BUTTON)
+    abortWelcomeBtn:SetAnchor(TOPLEFT, listCard, BOTTOMLEFT, 0, 10)
+    abortWelcomeBtn:SetDimensions(175, 26)
+    abortWelcomeBtn:SetFont("ZoFontGameBold")
+    abortWelcomeBtn:SetText("|cFF5555[STOP / ABORT]|r")
+    abortWelcomeBtn:SetHidden(true)
+    self:StyleTactileButton(abortWelcomeBtn, {
+        normalBg = { 0.25, 0.05, 0.05, 0.95 },
+        hoverBg = { 0.38, 0.08, 0.08, 1.00 },
+        normalEdge = { 0.95, 0.25, 0.25, 1.00 },
+        hoverEdge = { 1.00, 0.40, 0.40, 1.00 },
+        normalTextColor = { 1, 0.4, 0.4, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Abort Welcome Dispatch",
+        tooltipText = "Immediately halt active welcome mail dispatching. Remaining recruits stay queued.",
+    })
+    abortWelcomeBtn:SetHandler("OnClicked", function()
+        self:AbortWelcomeDispatch()
+    end)
+    self.autoWelcomeAbortBtn = abortWelcomeBtn
 
     local markAllBtn = wm:CreateControl("$(parent)_MarkAllBtn", leftCol, CT_BUTTON)
     markAllBtn:SetAnchor(TOPLEFT, dispatchBtn, TOPRIGHT, 10, 0)
@@ -2925,8 +3180,12 @@ end
 function FR:RefreshAutoWelcomeDrawer()
     if not self.autoWelcomeDrawer then return end
     local editorGId = self.welcomeDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+    if not editorGId or editorGId == 0 or (GetGuildName and (GetGuildName(editorGId) or "") == "") then
+        editorGId = self:ResolveGuildId(self.lastSingleGuildIndex or 1)
+    end
     self.welcomeDrawerGuildId = editorGId
-    local gName = GetGuildName(editorGId) or "Guild"
+    local gName = (editorGId and GetGuildName and GetGuildName(editorGId)) or ""
+    if gName == "" then gName = "Guild" end
     local aw = self.savedVars and self.savedVars.autoWelcome
 
     if self.autoWelcomeEditorHdr then
@@ -2935,13 +3194,17 @@ function FR:RefreshAutoWelcomeDrawer()
 
     if self.autoWelcomeGuildBtns then
         for pillGuildId, pBtn in pairs(self.autoWelcomeGuildBtns) do
-            local isSel = (pillGuildId == editorGId)
-            self:UpdateTactileTheme(pBtn, {
-                normalBg = isSel and { 0.06, 0.22, 0.20, 0.95 } or { 0.08, 0.08, 0.12, 0.85 },
-                hoverBg = { 0.10, 0.26, 0.24, 1.00 },
-                normalEdge = isSel and { 0, 0.95, 0.85, 1.00 } or { 0.30, 0.30, 0.35, 0.65 },
-                normalTextColor = isSel and { 0, 1, 0.9, 1 } or { 0.7, 0.75, 0.8, 1 },
-            })
+            local isMember = (GetGuildName and (GetGuildName(pillGuildId) or "") ~= "")
+            pBtn:SetHidden(not isMember)
+            if isMember then
+                local isSel = (pillGuildId == editorGId)
+                self:UpdateTactileTheme(pBtn, {
+                    normalBg = isSel and { 0.06, 0.22, 0.20, 0.95 } or { 0.08, 0.08, 0.12, 0.85 },
+                    hoverBg = { 0.10, 0.26, 0.24, 1.00 },
+                    normalEdge = isSel and { 0, 0.95, 0.85, 1.00 } or { 0.30, 0.30, 0.35, 0.65 },
+                    normalTextColor = isSel and { 0, 1, 0.9, 1 } or { 0.7, 0.75, 0.8, 1 },
+                })
+            end
         end
     end
 
@@ -2993,6 +3256,11 @@ function FR:RefreshAutoWelcomeDrawer()
     end
     table.sort(recList, function(a, b) return a.display < b.display end)
 
+    local RECRUIT_ROWS = 9
+    local totalPages = math.max(1, math.ceil(#recList / RECRUIT_ROWS))
+    self.autoWelcomePendingPage = math.max(1, math.min(self.autoWelcomePendingPage or 1, totalPages))
+    local startOffset = (self.autoWelcomePendingPage - 1) * RECRUIT_ROWS
+
     if self.autoWelcomePendingHdr then
         if self.selectedGuildIndex == 0 then
             self.autoWelcomePendingHdr:SetText(string.format("★ All Redfur Pending (|c00FFCC%d|r)", #recList))
@@ -3000,13 +3268,25 @@ function FR:RefreshAutoWelcomeDrawer()
             self.autoWelcomePendingHdr:SetText(string.format("Pending Recruits (|c00FFCC%d|r)", #recList))
         end
     end
+    if self.autoWelcomePendPageLbl then
+        self.autoWelcomePendPageLbl:SetText(string.format("%d/%d", self.autoWelcomePendingPage, totalPages))
+        self.autoWelcomePendPageLbl:SetHidden(totalPages <= 1)
+    end
+    if self.autoWelcomePendPrevBtn then
+        self.autoWelcomePendPrevBtn:SetHidden(totalPages <= 1)
+        self.autoWelcomePendPrevBtn:SetEnabled(self.autoWelcomePendingPage > 1)
+    end
+    if self.autoWelcomePendNextBtn then
+        self.autoWelcomePendNextBtn:SetHidden(totalPages <= 1)
+        self.autoWelcomePendNextBtn:SetEnabled(self.autoWelcomePendingPage < totalPages)
+    end
 
-    local RECRUIT_ROWS = 9
     for i = 1, RECRUIT_ROWS do
         local r = self.autoWelcomeRecruitRows and self.autoWelcomeRecruitRows[i]
+        local recIdx = startOffset + i
         if r then
-            if i <= #recList then
-                local rec = recList[i]
+            if recIdx <= #recList then
+                local rec = recList[recIdx]
                 r:SetHidden(false)
                 if self.selectedGuildIndex == 0 and rec.guildShortTag then
                     r.nameLbl:SetText(string.format("|c%s[%s]|r %s", rec.guildBadgeColor or "FFD700", rec.guildShortTag, rec.display))
@@ -3018,7 +3298,9 @@ function FR:RefreshAutoWelcomeDrawer()
                     if aw and aw.pending and aw.pending[targetGId] then
                         aw.pending[targetGId][rec.lower] = nil
                         aw.welcomed[targetGId] = aw.welcomed[targetGId] or {}
-                        aw.welcomed[targetGId][rec.lower] = GetTimeStamp()
+                        if not self:IsOfficialWelcomed(targetGId, rec.lower) then
+                            aw.welcomed[targetGId][rec.lower] = GetTimeStamp()
+                        end
                         aw.updatedAt = GetTimeStamp()
                         aw.updatedBy = GetDisplayName() or "@Staff"
                         if self.MarkSavedVarsDirty then
@@ -3034,9 +3316,14 @@ function FR:RefreshAutoWelcomeDrawer()
         end
     end
 
+    local inFlight = self._welcomeDispatchInFlight == true
     if self.autoWelcomeDispatchBtn then
         self.autoWelcomeDispatchBtn:SetText(self.selectedGuildIndex == 0 and "Dispatch All Redfur" or "Dispatch Welcomes")
         self.autoWelcomeDispatchBtn:SetEnabled(#recList > 0)
+        self.autoWelcomeDispatchBtn:SetHidden(inFlight)
+    end
+    if self.autoWelcomeAbortBtn then
+        self.autoWelcomeAbortBtn:SetHidden(not inFlight)
     end
     if self.autoWelcomeMarkAllBtn then
         self.autoWelcomeMarkAllBtn:SetText(self.selectedGuildIndex == 0 and "Mark All Redfur" or "Mark All Welcomed")
@@ -3045,7 +3332,43 @@ function FR:RefreshAutoWelcomeDrawer()
     self:UpdateAutoWelcomeButtonBadge()
 end
 
-function FR:DispatchWelcomeMails(guildId)
+function FR:IsMailComposeOccupied()
+    if self.stagedRaffleWinner then return true end
+    if GetQueuedMoneyAttachment and (tonumber(GetQueuedMoneyAttachment()) or 0) > 0 then return true end
+    if GetQueuedCOD and (tonumber(GetQueuedCOD()) or 0) > 0 then return true end
+    if GetQueuedItemAttachmentInfo then
+        local maxSlots = MAIL_MAX_ATTACHED_ITEMS or 6
+        for slot = 1, maxSlots do
+            local icon = GetQueuedItemAttachmentInfo(slot)
+            if icon and icon ~= "" then return true end
+        end
+    end
+    local toTxt = (ZO_MailSendToField and ZO_MailSendToField.GetText and ZO_MailSendToField:GetText()) or ""
+    local subTxt = (ZO_MailSendSubjectField and ZO_MailSendSubjectField.GetText and ZO_MailSendSubjectField:GetText()) or ""
+    local bodyTxt = (ZO_MailSendBodyField and ZO_MailSendBodyField.GetText and ZO_MailSendBodyField:GetText()) or ""
+    if toTxt ~= "" or subTxt ~= "" or bodyTxt ~= "" then return true end
+    return false
+end
+
+function FR:AbortWelcomeDispatch()
+    if self._abortWelcomeDispatchFn then
+        self._abortWelcomeDispatchFn()
+    else
+        self._welcomeDispatchInFlight = false
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AutoWelcome_MailTimeout")
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AutoWelcome_NextStep")
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AutoWelcome_WaitOpen")
+        EVENT_MANAGER:UnregisterForEvent("FissalRelay_AutoWelcome_MailSuccess", EVENT_MAIL_SEND_SUCCESS)
+        EVENT_MANAGER:UnregisterForEvent("FissalRelay_AutoWelcome_MailFailed", EVENT_MAIL_SEND_FAILED)
+        if EVENT_MAIL_OPEN_MAILBOX then
+            EVENT_MANAGER:UnregisterForEvent("FissalRelay_AutoWelcome_MailboxOpen", EVENT_MAIL_OPEN_MAILBOX)
+        end
+        if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(false) end
+        if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(true) end
+    end
+end
+
+function FR:DispatchWelcomeMails(guildId, confirmed)
     if self._welcomeDispatchInFlight then return end
     if not self.savedVars or not self.savedVars.autoWelcome then return end
     local aw = self.savedVars.autoWelcome
@@ -3062,7 +3385,12 @@ function FR:DispatchWelcomeMails(guildId)
     else
         local resolvedId = self:ResolveGuildId(guildId or self.selectedGuildIndex or 1)
         if resolvedId and resolvedId > 0 then
-            table.insert(targetGuildIds, resolvedId)
+            if self:CanAutoWelcomeInGuild(resolvedId) then
+                table.insert(targetGuildIds, resolvedId)
+            else
+                self.PrintChat(string.format("|cFFCC00AutoWelcome:|r Disabled or missing officer permission in %s.", GetGuildName(resolvedId) or tostring(resolvedId)))
+                return
+            end
         end
     end
 
@@ -3091,43 +3419,117 @@ function FR:DispatchWelcomeMails(guildId)
         return
     end
 
-    self._welcomeDispatchInFlight = true
+    local scopeLabel = isAllGuilds and "ALL Redfur guilds" or (GetGuildName(targetGuildIds[1]) or "guild")
+    local mailDelay = math.max(3200, tonumber(aw.mailDelay) or 3200)
+    local BREATHER_EVERY = 6
+    local BREATHER_MS = math.max(mailDelay + 3000, 6500)
 
-    if not SCENE_MANAGER:IsShowing("mailSend") then
+    -- Require explicit confirmation modal before clearing mail compose and transmitting letters
+    if not confirmed then
+        if self.ShowConfirmModal then
+            local estSec = math.ceil(#queue * (mailDelay / 1000) + math.floor(#queue / BREATHER_EVERY) * (BREATHER_MS / 1000))
+            self:ShowConfirmModal({
+                title = "CONFIRM AUTO-WELCOME MAIL DISPATCH",
+                titleColor = "00FFCC",
+                body = string.format(
+                    "|cE6C387Scope:|r |cFFFFFF%s|r\n" ..
+                    "|cE6C387Pending Recruits:|r |c00FFCC%d letter(s)|r\n" ..
+                    "|cE6C387Pacing:|r |cFFD700%.1fs|r per mail + breather every %d mails (~%ds)\n\n" ..
+                    "|cAAAAAARequires an open Mail window/mailbox. You may click [STOP / ABORT] at any time.|r",
+                    scopeLabel, #queue, mailDelay / 1000, BREATHER_EVERY, estSec
+                ),
+                warning = "Clears any unsent mail compose draft before sending welcome letters.",
+                confirmText = string.format("Dispatch (%d)", #queue),
+                cancelText = "Cancel",
+                onConfirm = function()
+                    self:DispatchWelcomeMails(guildId, true)
+                end,
+            })
+            return
+        end
+    end
+
+    self._welcomeDispatchInFlight = true
+    if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(true) end
+    if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(false) end
+
+    if SCENE_MANAGER and not SCENE_MANAGER:IsShowing("mailSend") then
         SCENE_MANAGER:Show("mailSend")
     end
 
-    local mailDelay = math.max(1500, tonumber(aw.mailDelay) or 2500)
     local total = #queue
     local sentCount = 0
+    local dismissedCount = 0
     local currentIdx = 0
     local awaitingMailEvent = false
+    local startedDispatch = false
     local evSuccess = "FissalRelay_AutoWelcome_MailSuccess"
     local evFailed = "FissalRelay_AutoWelcome_MailFailed"
     local evTimeout = "FissalRelay_AutoWelcome_MailTimeout"
+    local evNextStep = "FissalRelay_AutoWelcome_NextStep"
+    local evWaitOpen = "FissalRelay_AutoWelcome_WaitOpen"
+    local evMailboxOpen = "FissalRelay_AutoWelcome_MailboxOpen"
 
-    local scopeLabel = isAllGuilds and "ALL Redfur guilds" or (GetGuildName(targetGuildIds[1]) or "guild")
-    self.PrintChat(string.format("✉ |c00FFCCAutoWelcome:|r Dispatching welcome letters to %d recruit(s) across %s with %dms pacing...", total, scopeLabel, mailDelay))
+    self.PrintChat(string.format("✉ |c00FFCCAutoWelcome:|r Dispatching welcome letters to %d recruit(s) across %s (%.1fs pacing)...", total, scopeLabel, mailDelay / 1000))
 
     local SendNext
 
     local function CleanupDispatch(statusText, chatMsg)
         awaitingMailEvent = false
         self._welcomeDispatchInFlight = false
+        self._abortWelcomeDispatchFn = nil
         EVENT_MANAGER:UnregisterForEvent(evSuccess, EVENT_MAIL_SEND_SUCCESS)
         EVENT_MANAGER:UnregisterForEvent(evFailed, EVENT_MAIL_SEND_FAILED)
+        if EVENT_MAIL_OPEN_MAILBOX then
+            EVENT_MANAGER:UnregisterForEvent(evMailboxOpen, EVENT_MAIL_OPEN_MAILBOX)
+        end
         EVENT_MANAGER:UnregisterForUpdate(evTimeout)
+        EVENT_MANAGER:UnregisterForUpdate(evNextStep)
+        EVENT_MANAGER:UnregisterForUpdate(evWaitOpen)
+        if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(false) end
+        if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(true) end
         if chatMsg then
             self.PrintChat(chatMsg)
         end
         if self.autoWelcomeStatusLbl and statusText then
             self.autoWelcomeStatusLbl:SetText(statusText)
         end
-        if sentCount > 0 and self.MarkSavedVarsDirty then
+        if (sentCount > 0 or dismissedCount > 0) and self.MarkSavedVarsDirty then
             self:MarkSavedVarsDirty("auto_welcome")
         end
         self:RefreshAutoWelcomeDrawer()
         self:UpdateAutoWelcomeButtonBadge()
+    end
+
+    self._abortWelcomeDispatchFn = function()
+        CleanupDispatch(
+            string.format("Aborted (%d / %d sent)", sentCount, total),
+            string.format("|cFF5555AutoWelcome ABORTED by staff|r (%d sent; remaining recruits stay queued).", sentCount)
+        )
+    end
+
+    local function ScheduleNextStep(nextIdx, useBreather)
+        local delay = useBreather and BREATHER_MS or mailDelay
+        EVENT_MANAGER:UnregisterForUpdate(evNextStep)
+        EVENT_MANAGER:RegisterForUpdate(evNextStep, delay, function()
+            EVENT_MANAGER:UnregisterForUpdate(evNextStep)
+            if self._welcomeDispatchInFlight then
+                SendNext(nextIdx)
+            end
+        end)
+    end
+
+    local function IsPermanentUnmailable(r)
+        if r == nil then return false end
+        return (MAIL_SEND_RESULT_CANT_SEND_TO_SELF ~= nil and r == MAIL_SEND_RESULT_CANT_SEND_TO_SELF)
+            or (MAIL_SEND_RESULT_FAIL_INVALID_NAME ~= nil and r == MAIL_SEND_RESULT_FAIL_INVALID_NAME)
+            or (MAIL_SEND_RESULT_RECIPIENT_NOT_FOUND ~= nil and r == MAIL_SEND_RESULT_RECIPIENT_NOT_FOUND)
+            or (MAIL_SEND_RESULT_FAIL_IGNORED ~= nil and r == MAIL_SEND_RESULT_FAIL_IGNORED)
+    end
+
+    local function IsTempSkipFailure(r)
+        if r == nil then return false end
+        return (MAIL_SEND_RESULT_FAIL_MAILBOX_FULL ~= nil and r == MAIL_SEND_RESULT_FAIL_MAILBOX_FULL)
     end
 
     EVENT_MANAGER:RegisterForEvent(evSuccess, EVENT_MAIL_SEND_SUCCESS, function()
@@ -3139,7 +3541,9 @@ function FR:DispatchWelcomeMails(guildId)
         if item then
             local nowTs = GetTimeStamp()
             aw.welcomed[item.guildId] = aw.welcomed[item.guildId] or {}
-            aw.welcomed[item.guildId][item.lower] = nowTs
+            if not self:IsOfficialWelcomed(item.guildId, item.lower) then
+                aw.welcomed[item.guildId][item.lower] = nowTs
+            end
             if aw.pending[item.guildId] then
                 aw.pending[item.guildId][item.lower] = nil
             end
@@ -3148,11 +3552,11 @@ function FR:DispatchWelcomeMails(guildId)
             sentCount = sentCount + 1
         end
 
-        zo_callLater(function()
-            if self._welcomeDispatchInFlight then
-                SendNext(currentIdx + 1)
-            end
-        end, mailDelay)
+        local needsBreather = (sentCount > 0) and (sentCount % BREATHER_EVERY == 0) and (currentIdx < total)
+        if needsBreather and self.autoWelcomeStatusLbl then
+            self.autoWelcomeStatusLbl:SetText(string.format("Breather pause (%d/%d sent)...", sentCount, total))
+        end
+        ScheduleNextStep(currentIdx + 1, needsBreather)
     end)
 
     EVENT_MANAGER:RegisterForEvent(evFailed, EVENT_MAIL_SEND_FAILED, function(_, reason)
@@ -3162,20 +3566,25 @@ function FR:DispatchWelcomeMails(guildId)
 
         local item = queue[currentIdx]
         local targetLabel = item and item.display or "recruit"
-        -- Skip permanently unmailable recipients (unknown player / full inbox / ignored) without losing queue progress,
-        -- or pause if mailbox closed / not enough gold for postage.
-        if reason == MAIL_SEND_RESULT_CANT_SEND_TO_SELF
-            or reason == MAIL_SEND_RESULT_FAIL_INVALID_NAME
-            or reason == MAIL_SEND_RESULT_RECIPIENT_NOT_FOUND
-            or reason == MAIL_SEND_RESULT_FAIL_MAILBOX_FULL
-            or reason == MAIL_SEND_RESULT_FAIL_IGNORED
-        then
-            self.PrintChat(string.format("|cFFCC00AutoWelcome:|r Could not deliver to %s (ESO result %s); skipping for now.", targetLabel, tostring(reason)))
-            zo_callLater(function()
-                if self._welcomeDispatchInFlight then
-                    SendNext(currentIdx + 1)
+
+        if IsPermanentUnmailable(reason) then
+            -- Dismiss permanently unmailable recipients from aw.pending so they never loop forever
+            if item then
+                local nowTs = GetTimeStamp()
+                if aw.pending[item.guildId] then
+                    aw.pending[item.guildId][item.lower] = nil
                 end
-            end, mailDelay)
+                aw.welcomed[item.guildId] = aw.welcomed[item.guildId] or {}
+                if not self:IsOfficialWelcomed(item.guildId, item.lower) then
+                    aw.welcomed[item.guildId][item.lower] = nowTs
+                end
+                dismissedCount = dismissedCount + 1
+            end
+            self.PrintChat(string.format("|cFFCC00AutoWelcome:|r Dismissed unmailable recipient %s (ESO result %s).", targetLabel, tostring(reason)))
+            ScheduleNextStep(currentIdx + 1, false)
+        elseif IsTempSkipFailure(reason) then
+            self.PrintChat(string.format("|cFFCC00AutoWelcome:|r %s has a full mailbox (ESO result %s); skipping for now.", targetLabel, tostring(reason)))
+            ScheduleNextStep(currentIdx + 1, false)
         else
             CleanupDispatch(
                 string.format("Paused (%d / %d sent)", sentCount, total),
@@ -3185,86 +3594,125 @@ function FR:DispatchWelcomeMails(guildId)
     end)
 
     SendNext = function(idx)
-        if not self._welcomeDispatchInFlight then return end
-        if idx > total then
-            CleanupDispatch(
-                string.format("Dispatched %d / %d", sentCount, total),
-                string.format("✓ |c59E08AAutoWelcome Complete:|r Dispatched %d welcome letter(s).", sentCount)
-            )
-            return
-        end
+        local okStep, stepErr = xpcall(function()
+            if not self._welcomeDispatchInFlight then return end
+            if idx > total then
+                CleanupDispatch(
+                    string.format("Dispatched %d / %d", sentCount, total),
+                    string.format("✓ |c59E08AAutoWelcome Complete:|r Dispatched %d welcome letter(s)%s.",
+                        sentCount, dismissedCount > 0 and string.format(" (%d unmailable dismissed)", dismissedCount) or "")
+                )
+                return
+            end
 
-        if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then
-            CleanupDispatch(
-                string.format("Paused (%d / %d sent)", sentCount, total),
-                "|cFFCC00AutoWelcome:|r Mail window closed; paused dispatch so remaining recruits stay queued."
-            )
-            return
-        end
+            if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then
+                CleanupDispatch(
+                    string.format("Paused (%d / %d sent)", sentCount, total),
+                    "|cFFCC00AutoWelcome:|r Mail window closed; paused dispatch so remaining recruits stay queued."
+                )
+                return
+            end
 
-        currentIdx = idx
-        local item = queue[idx]
-        local itemGuildId = item.guildId
-        local gCfg = aw.guildSettings and aw.guildSettings[itemGuildId]
-        local subjectTpl = (gCfg and gCfg.subject and gCfg.subject ~= "") and gCfg.subject or "Welcome to {guild_name}!"
-        local bodyTpl = (gCfg and gCfg.message and gCfg.message ~= "") and gCfg.message or "Welcome {name} to {guild_name}!"
+            if IsMailboxOpen and not IsMailboxOpen() then
+                CleanupDispatch(
+                    string.format("Paused (%d / %d sent)", sentCount, total),
+                    "|cFFCC00AutoWelcome:|r Mailbox is not open; paused dispatch so remaining recruits stay queued."
+                )
+                return
+            end
 
-        local rawSubject = FR:InterpolateWelcomeLetter(subjectTpl, itemGuildId, item.display)
-        local rawBody = FR:InterpolateWelcomeLetter(bodyTpl, itemGuildId, item.display)
-        local subject = self.TruncateUtf8 and self:TruncateUtf8(rawSubject, 50) or string.sub(rawSubject, 1, 50)
-        local body = self.TruncateUtf8 and self:TruncateUtf8(rawBody, 700) or string.sub(rawBody, 1, 700)
+            currentIdx = idx
+            local item = queue[idx]
+            local itemGuildId = item.guildId
+            local gCfg = aw.guildSettings and aw.guildSettings[itemGuildId]
+            local subjectTpl = (gCfg and gCfg.subject and gCfg.subject ~= "") and gCfg.subject or "Welcome to {guild_name}!"
+            local bodyTpl = (gCfg and gCfg.message and gCfg.message ~= "") and gCfg.message or "Welcome {name} to {guild_name}!"
 
-        if self.autoWelcomeStatusLbl then
-            local tagPrefix = (isAllGuilds and item.guildShortTag) and ("[" .. item.guildShortTag .. "] ") or ""
-            self.autoWelcomeStatusLbl:SetText(string.format("Sending (%d/%d): %s%s...", idx, total, tagPrefix, item.display))
-        end
+            local rawSubject = FR:InterpolateWelcomeLetter(subjectTpl, itemGuildId, item.display)
+            local rawBody = FR:InterpolateWelcomeLetter(bodyTpl, itemGuildId, item.display)
+            local subject = self.TruncateUtf8 and self:TruncateUtf8(rawSubject, 50) or string.sub(rawSubject, 1, 50)
+            local body = self.TruncateUtf8 and self:TruncateUtf8(rawBody, 700) or string.sub(rawBody, 1, 700)
 
-        -- CRITICAL GOLD/ITEM SAFETY: Clear any previously queued gold or item attachments before calling SendMail!
-        if ClearQueuedMail then pcall(ClearQueuedMail) end
-        if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
-        if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+            if self.autoWelcomeStatusLbl then
+                local tagPrefix = (isAllGuilds and item.guildShortTag) and ("[" .. item.guildShortTag .. "] ") or ""
+                self.autoWelcomeStatusLbl:SetText(string.format("Sending (%d/%d): %s%s...", idx, total, tagPrefix, item.display))
+            end
 
-        awaitingMailEvent = true
-        EVENT_MANAGER:UnregisterForUpdate(evTimeout)
-        EVENT_MANAGER:RegisterForUpdate(evTimeout, 10000, function()
-            if not self._welcomeDispatchInFlight or not awaitingMailEvent then return end
-            CleanupDispatch(
-                string.format("Timed out (%d / %d sent)", sentCount, total),
-                "|cFFCC00AutoWelcome:|r Mail server response timed out; remaining recruits stay safely queued."
-            )
-        end)
+            -- CRITICAL GOLD/ITEM/COD SAFETY: Reset full mail compose form before calling SendMail!
+            if self.ResetMailComposeForm then
+                self:ResetMailComposeForm()
+            else
+                if ClearQueuedMail then pcall(ClearQueuedMail) end
+                if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
+                if QueueCOD then pcall(QueueCOD, 0) end
+                if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+            end
 
-        if RequestOpenMailbox then pcall(RequestOpenMailbox) end
-        local ok, err = pcall(function()
+            awaitingMailEvent = true
+            EVENT_MANAGER:UnregisterForUpdate(evTimeout)
+            EVENT_MANAGER:RegisterForUpdate(evTimeout, 10000, function()
+                if not self._welcomeDispatchInFlight or not awaitingMailEvent then return end
+                CleanupDispatch(
+                    string.format("Timed out (%d / %d sent)", sentCount, total),
+                    "|cFFCC00AutoWelcome:|r Mail server response timed out; remaining recruits stay safely queued."
+                )
+            end)
+
             SendMail(item.display, subject, body)
+        end, function(err)
+            return tostring(err)
         end)
-        if not ok then
+
+        if not okStep then
             CleanupDispatch(
-                string.format("Paused (%d / %d sent)", sentCount, total),
-                string.format("|cFF5555AutoWelcome Error:|r %s", tostring(err))
+                string.format("Error — Aborted (%d / %d sent)", sentCount, total),
+                string.format("|cFF5555AutoWelcome Error:|r %s", tostring(stepErr))
             )
         end
+    end
+
+    local function TryBeginDispatch()
+        if not self._welcomeDispatchInFlight or startedDispatch then return false end
+        local sceneReady = SCENE_MANAGER and SCENE_MANAGER:IsShowing("mailSend")
+        local mailboxReady = (not IsMailboxOpen) or IsMailboxOpen()
+        if sceneReady and mailboxReady then
+            startedDispatch = true
+            EVENT_MANAGER:UnregisterForUpdate(evWaitOpen)
+            if EVENT_MAIL_OPEN_MAILBOX then
+                EVENT_MANAGER:UnregisterForEvent(evMailboxOpen, EVENT_MAIL_OPEN_MAILBOX)
+            end
+            SendNext(1)
+            return true
+        end
+        return false
+    end
+
+    if EVENT_MAIL_OPEN_MAILBOX then
+        EVENT_MANAGER:RegisterForEvent(evMailboxOpen, EVENT_MAIL_OPEN_MAILBOX, function()
+            TryBeginDispatch()
+        end)
+    end
+
+    if RequestOpenMailbox and (not IsMailboxOpen or not IsMailboxOpen()) then
+        pcall(RequestOpenMailbox)
     end
 
     local waitAttempts = 0
-    local function WaitForMailSceneAndStart()
-        if not self._welcomeDispatchInFlight then return end
-        if SCENE_MANAGER and SCENE_MANAGER:IsShowing("mailSend") then
-            SendNext(1)
+    EVENT_MANAGER:UnregisterForUpdate(evWaitOpen)
+    EVENT_MANAGER:RegisterForUpdate(evWaitOpen, 250, function()
+        if not self._welcomeDispatchInFlight or startedDispatch then
+            EVENT_MANAGER:UnregisterForUpdate(evWaitOpen)
             return
         end
+        if TryBeginDispatch() then return end
         waitAttempts = waitAttempts + 1
-        if waitAttempts >= 15 then
+        if waitAttempts >= 16 then
             CleanupDispatch(
                 "Open Mailbox Required",
-                "|cFFCC00AutoWelcome:|r Open any Mailbox or Mail Assistant first so ESO permits sending letters."
+                "|cFFCC00AutoWelcome:|r Open the Mail interface so ESO opens the mailbox before dispatching welcome letters."
             )
-            return
         end
-        zo_callLater(WaitForMailSceneAndStart, 200)
-    end
-
-    zo_callLater(WaitForMailSceneAndStart, 250)
+    end)
 end
 
 function FR:MarkAllCurrentWelcomed(guildId)
@@ -3292,7 +3740,9 @@ function FR:MarkAllCurrentWelcomed(guildId)
         aw.pending[gId] = aw.pending[gId] or {}
 
         for lower, _ in pairs(aw.pending[gId]) do
-            aw.welcomed[gId][lower] = nowTs
+            if not self:IsOfficialWelcomed(gId, lower) then
+                aw.welcomed[gId][lower] = nowTs
+            end
         end
         aw.pending[gId] = {}
 
@@ -3300,7 +3750,10 @@ function FR:MarkAllCurrentWelcomed(guildId)
         for m = 1, numM do
             local displayName = select(1, GetGuildMemberInfo(gId, m))
             if displayName then
-                aw.welcomed[gId][string.lower(displayName)] = nowTs
+                local lower = string.lower(displayName)
+                if not self:IsOfficialWelcomed(gId, lower) then
+                    aw.welcomed[gId][lower] = nowTs
+                end
                 totalMembers = totalMembers + 1
             end
         end
@@ -3428,7 +3881,11 @@ function FR:OnGuildMemberAdded(guildId, displayName)
         end
 
         if aw.autoSendWhenMailOpen and SCENE_MANAGER and SCENE_MANAGER:IsShowing("mailSend") then
-            self:DispatchWelcomeMails(guildId)
+            if self:IsMailComposeOccupied() then
+                self.PrintChat("|cFFCC00AutoWelcome:|r Deferred auto-dispatch because Mail Send has an active draft, raffle payout, or attachment.")
+            else
+                self:DispatchWelcomeMails(guildId, false)
+            end
         end
     end
 end
@@ -3451,13 +3908,24 @@ end)
 if SCENE_MANAGER and SCENE_MANAGER:GetScene("mailSend") then
     SCENE_MANAGER:GetScene("mailSend"):RegisterCallback("StateChange", function(oldState, newState)
         if newState == SCENE_SHOWN and FR.savedVars and FR.savedVars.autoWelcome and FR.savedVars.autoWelcome.autoSendWhenMailOpen then
+            if FR:IsMailComposeOccupied() then
+                return
+            end
             if FR.selectedGuildIndex == 0 then
-                FR:DispatchWelcomeMails(0)
+                local totalPending = 0
+                for _, g in ipairs(FR.GetRedfurGuilds and FR:GetRedfurGuilds() or {}) do
+                    if FR:CanAutoWelcomeInGuild(g.guildId) then
+                        totalPending = totalPending + FR:GetAutoWelcomePendingCount(g.guildId)
+                    end
+                end
+                if totalPending > 0 then
+                    FR:DispatchWelcomeMails(0, false)
+                end
             else
                 local gIdx = FR.selectedGuildIndex or 1
                 local gId = FR:ResolveGuildId(gIdx)
-                if FR:CanAutoWelcomeInGuild(gId) then
-                    FR:DispatchWelcomeMails(gId)
+                if FR:CanAutoWelcomeInGuild(gId) and FR:GetAutoWelcomePendingCount(gId) > 0 then
+                    FR:DispatchWelcomeMails(gId, false)
                 end
             end
         end

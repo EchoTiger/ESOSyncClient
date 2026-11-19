@@ -22,6 +22,7 @@ local FR = FissalRelay
 local ESO_MAIL_BODY_LIMIT = 700
 
 -- Default verified official data (matching Discord #raffle-announcements & message 908420248607260712)
+-- Policy: Only Redfur Trading Post (30/20/10/40) and Redfur Dealers (25/15/10/50) run raffles.
 local DEFAULT_RAFFLE_CACHE = {
     post = {
         guildKey = "post",
@@ -48,31 +49,48 @@ local DEFAULT_RAFFLE_CACHE = {
         tickets = 1905,
         entrantCount = 34,
         entrants = {},
-        prizes = { first = 476250, second = 285750, third = 190500, guild = 762000 },
+        prizes = { first = 476250, second = 285750, third = 190500, guild = 952500 },
         winners = {
             { place = 1, name = "@ghrothbot", ticket = 1315, prize = 476250, entries = 1, tickets = 50, gold = 50000 },
             { place = 2, name = "@isthisappropriate", ticket = 397, prize = 285750, entries = 1, tickets = 500, gold = 500000 },
             { place = 3, name = "@mightyjoemoon", ticket = 1518, prize = 190500, entries = 1, tickets = 30, gold = 30000 },
         }
     },
-    caravan = {
-        guildKey = "caravan",
-        guildLabel = "Redfur Trading Caravan",
-        weekLabel = "Oct 11 - Oct 18",
-        weekStart = 1791759600,
-        pot = 615000,
-        tickets = 615,
-        entrantCount = 11,
-        entrants = {},
-        prizes = { first = 184500, second = 123000, third = 61500, guild = 246000 },
-        winners = {}
-    }
 }
+FR.DEFAULT_RAFFLE_CACHE = DEFAULT_RAFFLE_CACHE
+FR.currentRaffleWeekIdxByGuild = FR.currentRaffleWeekIdxByGuild or {}
+
+local function IsRaffleGuildSafe(guildKeyOrId)
+    if FR.IsRaffleGuild then
+        return FR:IsRaffleGuild(guildKeyOrId)
+    end
+    local k = guildKeyOrId
+    if type(k) == "number" and FR.GetGuildKey then
+        k = FR:GetGuildKey(k)
+    end
+    return k == "post" or k == "dealers"
+end
+
+local function GetRaffleSplitsSafe(guildKeyOrId)
+    if FR.GetRaffleSplits then
+        return FR:GetRaffleSplits(guildKeyOrId)
+    end
+    local k = guildKeyOrId
+    if type(k) == "number" and FR.GetGuildKey then
+        k = FR:GetGuildKey(k)
+    end
+    if k == "post" then
+        return { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
+    elseif k == "dealers" then
+        return { first = 0.25, second = 0.15, third = 0.10, guild = 0.50 }
+    end
+    return nil
+end
 
 local function ResolveGuildLabel(guildKey)
     if guildKey == "post" then return "Redfur Trading Post" end
-    if guildKey == "caravan" then return "Redfur Trading Caravan" end
-    return "Redfur Dealers"
+    if guildKey == "dealers" then return "Redfur Dealers" end
+    return "Redfur Trading"
 end
 
 --[[ =========================================================================
@@ -85,11 +103,13 @@ function FR:EnsureRaffleState()
         self.savedVars.rafflePayouts = {
             post = {},
             dealers = {},
-            caravan = {},
         }
     end
-    if not self.savedVars.rafflePayouts.caravan then
-        self.savedVars.rafflePayouts.caravan = {}
+    if not self.savedVars.rafflePayouts.post then
+        self.savedVars.rafflePayouts.post = {}
+    end
+    if not self.savedVars.rafflePayouts.dealers then
+        self.savedVars.rafflePayouts.dealers = {}
     end
     -- Prune legacy cloned OfficialRaffleLedger bloat from SavedVariables (GetRaffleWeeks reads OfficialRaffleLedger directly in-memory)
     local officialStart = (FR.OfficialRaffleLedger and FR.OfficialRaffleLedger.weekStart) or 1789945200
@@ -98,6 +118,9 @@ function FR:EnsureRaffleState()
         if svPostStart <= officialStart then
             self.savedVars.raffleData = nil
         end
+    end
+    if not self.savedVars.settings then
+        self.savedVars.settings = {}
     end
     if not self.savedVars.settings.raffleMail then
         self.savedVars.settings.raffleMail = {
@@ -115,223 +138,236 @@ end
 
 -- Query available raffle weeks for navigation (Live, Discord Synced, and Archives)
 function FR:GetRaffleWeeks(guildKey)
+    if not IsRaffleGuildSafe(guildKey) then
+        return {}
+    end
     if self._inGetRaffleWeeks then
-        return { DEFAULT_RAFFLE_CACHE and DEFAULT_RAFFLE_CACHE[guildKey] or {} }
+        return DEFAULT_RAFFLE_CACHE[guildKey] and { DEFAULT_RAFFLE_CACHE[guildKey] } or {}
     end
     self._inGetRaffleWeeks = true
 
-    self:EnsureRaffleState()
-    local weeks = {}
-    local seenKeys = {}
+    local ok, weeksOrErr = pcall(function()
+        self:EnsureRaffleState()
+        local weeks = {}
+        local seenKeys = {}
+        local splits = GetRaffleSplitsSafe(guildKey) or { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
 
-    local function ResolveEntrantCount(tbl)
-        if not tbl then return 0 end
-        if type(tbl.entrantCount) == "number" then return tbl.entrantCount end
-        if type(tbl.entrants) == "table" then
-            return NonContiguousCount and NonContiguousCount(tbl.entrants) or 0
-        end
-        return tonumber(tbl.entrants) or 0
-    end
-
-    -- 1. Official Sealed Draw Manifest (Authoritative, synced from Discord bot)
-    if FR.OfficialRaffleLedger and FR.OfficialRaffleLedger[guildKey] then
-        local off = FR.OfficialRaffleLedger[guildKey]
-        local offKey = tostring(off.weekStart or off.weekLabel or "official")
-        if not seenKeys[offKey] then
-            local entCnt = ResolveEntrantCount(off)
-            table.insert(weeks, {
-                guildKey = guildKey,
-                guildLabel = off.guildLabel or ResolveGuildLabel(guildKey),
-                weekLabel = off.weekLabel or "Official Draw",
-                weekKey = offKey,
-                weekStart = off.weekStart,
-                isSynced = true,
-                syncBadge = "|c59E08A[SYNCED ✓]|r",
-                syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
-                pot = off.pot or 0,
-                tickets = off.tickets or 0,
-                entrants = entCnt,
-                entrantCount = entCnt,
-                entrantsMap = type(off.entrants) == "table" and off.entrants or nil,
-                announceMessageId = off.announceMessageId,
-                prizes = off.prizes or {},
-                winners = off.winners or {},
-            })
-            seenKeys[offKey] = true
-        end
-    end
-
-    -- 2. Live Active Cycle (from current bank deposits & metrics)
-    local guildId = self.ResolveGuildId and self:ResolveGuildId(guildKey)
-    local dateInfo = self.GetRaffleDateInfo and self:GetRaffleDateInfo(guildId)
-    local liveMetrics = (guildId and self.CalculateRaffleMetrics) and self:CalculateRaffleMetrics(guildId, 7, 1000)
-    local curLabel = dateInfo and dateInfo.currentRange or "Active Cycle"
-    if not seenKeys[curLabel] then
-        local livePot = liveMetrics and liveMetrics.totalGold or 0
-        local liveTickets = liveMetrics and liveMetrics.totalTickets or 0
-        local liveEntrants = liveMetrics and liveMetrics.entrants or 0
-        table.insert(weeks, {
-            guildKey = guildKey,
-            guildLabel = ResolveGuildLabel(guildKey),
-            weekLabel = curLabel .. " (Live)",
-            weekKey = "live_" .. curLabel,
-            weekStart = "live",
-            isSynced = false,
-            syncBadge = "|cFFD700[LIVE]|r",
-            syncTooltip = "Live in-progress raffle cycle. Drawing scheduled for Sunday 7:00 PM ET.",
-            pot = livePot,
-            tickets = liveTickets,
-            entrants = liveEntrants,
-            entrantCount = liveEntrants,
-            prizes = {
-                first = math.floor(livePot * 0.30),
-                second = math.floor(livePot * 0.20),
-                third = math.floor(livePot * 0.10),
-                guild = math.floor(livePot * 0.40),
-            },
-            winners = {} -- Active cycle not yet drawn
-        })
-        seenKeys[curLabel] = true
-    end
-
-    -- 3. Live In-Game Addon Roll (available in debug mode or when sourceMode is "local")
-    local isDebug = self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode
-    if (isDebug or self.raffleSourceMode == "local") and RaffleGold and RaffleGold.db and RaffleGold.db.prizes then
-        local p = RaffleGold.db.prizes
-        local rgGuild = RaffleGold.db.guild or ""
-        local isPost = string.find(rgGuild, "Post") ~= nil
-        local isDealers = string.find(rgGuild, "Dealer") ~= nil
-        local isCaravan = string.find(rgGuild, "Caravan") ~= nil
-        local targetMatches = (guildKey == "post" and isPost) or (guildKey == "dealers" and isDealers) or (guildKey == "caravan" and isCaravan)
-        if targetMatches and p.amtFrt and p.amtFrt > 0 and p.nameFrt then
-            local label = ResolveGuildLabel(guildKey) .. " (Local Roll)"
-            local weekLbl = RaffleGold.db.dateStart and string.format("%s - %s", RaffleGold.db.dateStart, RaffleGold.db.dateEnd or "") or "Local Roll"
-            local localEntry = {
-                guildKey = guildKey,
-                guildLabel = label,
-                weekLabel = weekLbl,
-                weekKey = "local",
-                weekStart = "local",
-                isSynced = false,
-                syncBadge = "|c00FFCC[LOCAL ROLL]|r",
-                syncTooltip = "Live in-game roll read directly from RaffleGold.db SavedVariables.",
-                pot = tonumber(p.tAmt) or 0,
-                tickets = tonumber(p.eAmt) or 0,
-                entrants = tonumber(RaffleGold.db.totalEntries) or 0,
-                entrantCount = tonumber(RaffleGold.db.totalEntries) or 0,
-                prizes = {
-                    first = tonumber(p.amtFrt) or 0,
-                    second = tonumber(p.amtScd) or 0,
-                    third = tonumber(p.amtTrd) or 0,
-                    guild = math.floor((tonumber(p.tAmt) or 0) * 0.4),
-                },
-                winners = {
-                    { place = 1, name = p.nameFrt, ticket = tonumber(p.numFrt) or 0, prize = tonumber(p.amtFrt) or 0 },
-                    { place = 2, name = p.nameScd, ticket = tonumber(p.numScd) or 0, prize = tonumber(p.amtScd) or 0 },
-                    { place = 3, name = p.nameTrd, ticket = tonumber(p.numTrd) or 0, prize = tonumber(p.amtTrd) or 0 },
-                }
-            }
-            if self.raffleSourceMode == "local" then
-                table.insert(weeks, 1, localEntry)
-            else
-                table.insert(weeks, localEntry)
+        local function ResolveEntrantCount(tbl)
+            if not tbl then return 0 end
+            if type(tbl.entrantCount) == "number" then return tbl.entrantCount end
+            if type(tbl.entrants) == "table" then
+                return NonContiguousCount and NonContiguousCount(tbl.entrants) or 0
             end
-            seenKeys["local"] = true
+            return tonumber(tbl.entrants) or 0
         end
-    end
 
-    -- 4. SavedVariables data
-    if self.savedVars and self.savedVars.raffleData and self.savedVars.raffleData[guildKey] then
-        local sv = self.savedVars.raffleData[guildKey]
-        local svKey = tostring(sv.weekStart or sv.weekLabel or "saved")
-        if not seenKeys[svKey] then
-            table.insert(weeks, {
-                guildKey = guildKey,
-                guildLabel = sv.guildLabel or ResolveGuildLabel(guildKey),
-                weekLabel = sv.weekLabel or "Saved Draw",
-                weekKey = svKey,
-                weekStart = sv.weekStart,
-                isSynced = true,
-                syncBadge = "|c59E08A[SYNCED ✓]|r",
-                syncTooltip = "Sealed draw synced from Discord relay.",
-                pot = sv.pot or 0,
-                tickets = sv.tickets or 0,
-                entrants = ResolveEntrantCount(sv),
-                entrantCount = ResolveEntrantCount(sv),
-                entrantsMap = type(sv.entrants) == "table" and sv.entrants or nil,
-                announceMessageId = sv.announceMessageId,
-                prizes = sv.prizes or {},
-                winners = sv.winners or {},
-            })
-            seenKeys[svKey] = true
-        end
-    end
-
-    -- 5. SavedVariables historical weeks
-    if self.savedVars and self.savedVars.raffleHistory and self.savedVars.raffleHistory[guildKey] then
-        for _, hist in ipairs(self.savedVars.raffleHistory[guildKey]) do
-            local hKey = tostring(hist.weekStart or hist.weekLabel or "")
-            if hKey ~= "" and not seenKeys[hKey] then
+        -- 1. Official Sealed Draw Manifest (Authoritative, synced from Discord bot)
+        if FR.OfficialRaffleLedger and FR.OfficialRaffleLedger[guildKey] then
+            local off = FR.OfficialRaffleLedger[guildKey]
+            local offKey = tostring(off.weekStart or off.weekLabel or "official")
+            if not seenKeys[offKey] then
+                local entCnt = ResolveEntrantCount(off)
                 table.insert(weeks, {
                     guildKey = guildKey,
-                    guildLabel = hist.guildLabel or ResolveGuildLabel(guildKey),
-                    weekLabel = hist.weekLabel or "Archived Draw",
-                    weekKey = hKey,
-                    weekStart = hist.weekStart,
+                    guildLabel = off.guildLabel or ResolveGuildLabel(guildKey),
+                    weekLabel = off.weekLabel or "Official Draw",
+                    weekKey = offKey,
+                    weekStart = off.weekStart,
                     isSynced = true,
-                    syncBadge = "|c00CCFF[ARCHIVE]|r",
-                    syncTooltip = "Historical archive stored in SavedVariables.",
-                    pot = hist.pot or 0,
-                    tickets = hist.tickets or 0,
-                    entrants = ResolveEntrantCount(hist),
-                    entrantCount = ResolveEntrantCount(hist),
-                    entrantsMap = type(hist.entrants) == "table" and hist.entrants or nil,
-                    prizes = hist.prizes or {},
-                    winners = hist.winners or {},
+                    syncBadge = "|c59E08A[SYNCED ✓]|r",
+                    syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
+                    pot = off.pot or 0,
+                    tickets = off.tickets or 0,
+                    entrants = entCnt,
+                    entrantCount = entCnt,
+                    entrantsMap = type(off.entrants) == "table" and off.entrants or nil,
+                    announceMessageId = off.announceMessageId,
+                    prizes = off.prizes or {},
+                    winners = off.winners or {},
                 })
-                seenKeys[hKey] = true
+                seenKeys[offKey] = true
             end
         end
-    end
 
-    -- 6. Default Verified Cache (Archive)
-    if DEFAULT_RAFFLE_CACHE and DEFAULT_RAFFLE_CACHE[guildKey] then
-        local def = DEFAULT_RAFFLE_CACHE[guildKey]
-        local defKey = tostring(def.weekStart or def.weekLabel or "default")
-        if not seenKeys[defKey] then
+        -- 2. Live Active Cycle (from current bank deposits & metrics)
+        local guildId = self.ResolveGuildId and self:ResolveGuildId(guildKey)
+        local dateInfo = self.GetRaffleDateInfo and self:GetRaffleDateInfo(guildId)
+        local liveMetrics = (guildId and self.CalculateRaffleMetrics) and self:CalculateRaffleMetrics(guildId, 7, 1000)
+        local curLabel = dateInfo and dateInfo.currentRange or "Active Cycle"
+        if not seenKeys[curLabel] then
+            local livePot = liveMetrics and liveMetrics.totalGold or 0
+            local liveTickets = liveMetrics and liveMetrics.totalTickets or 0
+            local liveEntrants = liveMetrics and liveMetrics.entrants or 0
             table.insert(weeks, {
                 guildKey = guildKey,
-                guildLabel = def.guildLabel or ResolveGuildLabel(guildKey),
-                weekLabel = def.weekLabel or "Archive Draw",
-                weekKey = defKey,
-                weekStart = def.weekStart,
-                isSynced = true,
-                syncBadge = "|c00CCFF[ARCHIVE]|r",
-                syncTooltip = "Archived draw preserved in Fissal Relay ledger.",
-                pot = def.pot or 0,
-                tickets = def.tickets or 0,
-                entrants = ResolveEntrantCount(def),
-                entrantCount = ResolveEntrantCount(def),
-                entrantsMap = type(def.entrants) == "table" and def.entrants or nil,
-                prizes = def.prizes or {},
-                winners = def.winners or {},
+                guildLabel = ResolveGuildLabel(guildKey),
+                weekLabel = curLabel .. " (Live)",
+                weekKey = "live_" .. curLabel,
+                weekStart = "live",
+                isSynced = false,
+                syncBadge = "|cFFD700[LIVE]|r",
+                syncTooltip = "Live in-progress raffle cycle. Drawing scheduled for Sunday 7:00 PM ET.",
+                pot = livePot,
+                tickets = liveTickets,
+                entrants = liveEntrants,
+                entrantCount = liveEntrants,
+                prizes = {
+                    first = math.floor(livePot * splits.first),
+                    second = math.floor(livePot * splits.second),
+                    third = math.floor(livePot * splits.third),
+                    guild = math.floor(livePot * splits.guild),
+                },
+                winners = {} -- Active cycle not yet drawn
             })
-            seenKeys[defKey] = true
+            seenKeys[curLabel] = true
         end
-    end
+
+        -- 3. Live In-Game Addon Roll (available in debug mode or when sourceMode is "local")
+        local isDebug = self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode
+        if (isDebug or self.raffleSourceMode == "local") and RaffleGold and RaffleGold.db and RaffleGold.db.prizes then
+            local p = RaffleGold.db.prizes
+            local rgGuild = RaffleGold.db.guild or ""
+            local isPost = string.find(rgGuild, "Post") ~= nil
+            local isDealers = string.find(rgGuild, "Dealer") ~= nil
+            local targetMatches = (guildKey == "post" and isPost) or (guildKey == "dealers" and isDealers)
+            if targetMatches and p.amtFrt and p.amtFrt > 0 and p.nameFrt then
+                local label = ResolveGuildLabel(guildKey) .. " (Local Roll)"
+                local weekLbl = RaffleGold.db.dateStart and string.format("%s - %s", RaffleGold.db.dateStart, RaffleGold.db.dateEnd or "") or "Local Roll"
+                local localEntry = {
+                    guildKey = guildKey,
+                    guildLabel = label,
+                    weekLabel = weekLbl,
+                    weekKey = "local",
+                    weekStart = "local",
+                    isSynced = false,
+                    syncBadge = "|c00FFCC[LOCAL ROLL]|r",
+                    syncTooltip = "Live in-game roll read directly from RaffleGold.db SavedVariables.",
+                    pot = tonumber(p.tAmt) or 0,
+                    tickets = tonumber(p.eAmt) or 0,
+                    entrants = tonumber(RaffleGold.db.totalEntries) or 0,
+                    entrantCount = tonumber(RaffleGold.db.totalEntries) or 0,
+                    prizes = {
+                        first = tonumber(p.amtFrt) or 0,
+                        second = tonumber(p.amtScd) or 0,
+                        third = tonumber(p.amtTrd) or 0,
+                        guild = math.floor((tonumber(p.tAmt) or 0) * splits.guild),
+                    },
+                    winners = {
+                        { place = 1, name = p.nameFrt, ticket = tonumber(p.numFrt) or 0, prize = tonumber(p.amtFrt) or 0 },
+                        { place = 2, name = p.nameScd, ticket = tonumber(p.numScd) or 0, prize = tonumber(p.amtScd) or 0 },
+                        { place = 3, name = p.nameTrd, ticket = tonumber(p.numTrd) or 0, prize = tonumber(p.amtTrd) or 0 },
+                    }
+                }
+                if self.raffleSourceMode == "local" then
+                    table.insert(weeks, 1, localEntry)
+                else
+                    table.insert(weeks, localEntry)
+                end
+                seenKeys["local"] = true
+            end
+        end
+
+        -- 4. SavedVariables data
+        if self.savedVars and self.savedVars.raffleData and self.savedVars.raffleData[guildKey] then
+            local sv = self.savedVars.raffleData[guildKey]
+            local svKey = tostring(sv.weekStart or sv.weekLabel or "saved")
+            if not seenKeys[svKey] then
+                table.insert(weeks, {
+                    guildKey = guildKey,
+                    guildLabel = sv.guildLabel or ResolveGuildLabel(guildKey),
+                    weekLabel = sv.weekLabel or "Saved Draw",
+                    weekKey = svKey,
+                    weekStart = sv.weekStart,
+                    isSynced = true,
+                    syncBadge = "|c59E08A[SYNCED ✓]|r",
+                    syncTooltip = "Sealed draw synced from Discord relay.",
+                    pot = sv.pot or 0,
+                    tickets = sv.tickets or 0,
+                    entrants = ResolveEntrantCount(sv),
+                    entrantCount = ResolveEntrantCount(sv),
+                    entrantsMap = type(sv.entrants) == "table" and sv.entrants or nil,
+                    announceMessageId = sv.announceMessageId,
+                    prizes = sv.prizes or {},
+                    winners = sv.winners or {},
+                })
+                seenKeys[svKey] = true
+            end
+        end
+
+        -- 5. SavedVariables historical weeks
+        if self.savedVars and self.savedVars.raffleHistory and self.savedVars.raffleHistory[guildKey] then
+            for _, hist in ipairs(self.savedVars.raffleHistory[guildKey]) do
+                local hKey = tostring(hist.weekStart or hist.weekLabel or "")
+                if hKey ~= "" and not seenKeys[hKey] then
+                    table.insert(weeks, {
+                        guildKey = guildKey,
+                        guildLabel = hist.guildLabel or ResolveGuildLabel(guildKey),
+                        weekLabel = hist.weekLabel or "Archived Draw",
+                        weekKey = hKey,
+                        weekStart = hist.weekStart,
+                        isSynced = true,
+                        syncBadge = "|c00CCFF[ARCHIVE]|r",
+                        syncTooltip = "Historical archive stored in SavedVariables.",
+                        pot = hist.pot or 0,
+                        tickets = hist.tickets or 0,
+                        entrants = ResolveEntrantCount(hist),
+                        entrantCount = ResolveEntrantCount(hist),
+                        entrantsMap = type(hist.entrants) == "table" and hist.entrants or nil,
+                        prizes = hist.prizes or {},
+                        winners = hist.winners or {},
+                    })
+                    seenKeys[hKey] = true
+                end
+            end
+        end
+
+        -- 6. Default Verified Cache (Archive)
+        if DEFAULT_RAFFLE_CACHE and DEFAULT_RAFFLE_CACHE[guildKey] then
+            local def = DEFAULT_RAFFLE_CACHE[guildKey]
+            local defKey = tostring(def.weekStart or def.weekLabel or "default")
+            if not seenKeys[defKey] then
+                table.insert(weeks, {
+                    guildKey = guildKey,
+                    guildLabel = def.guildLabel or ResolveGuildLabel(guildKey),
+                    weekLabel = def.weekLabel or "Archive Draw",
+                    weekKey = defKey,
+                    weekStart = def.weekStart,
+                    isSynced = true,
+                    syncBadge = "|c00CCFF[ARCHIVE]|r",
+                    syncTooltip = "Archived draw preserved in Fissal Relay ledger.",
+                    pot = def.pot or 0,
+                    tickets = def.tickets or 0,
+                    entrants = ResolveEntrantCount(def),
+                    entrantCount = ResolveEntrantCount(def),
+                    entrantsMap = type(def.entrants) == "table" and def.entrants or nil,
+                    prizes = def.prizes or {},
+                    winners = def.winners or {},
+                })
+                seenKeys[defKey] = true
+            end
+        end
+
+        return weeks
+    end)
 
     self._inGetRaffleWeeks = false
-    return weeks
+    if not ok then
+        return DEFAULT_RAFFLE_CACHE[guildKey] and { DEFAULT_RAFFLE_CACHE[guildKey] } or {}
+    end
+    return weeksOrErr
 end
 
--- Query active raffle data for a guild
-function FR:GetRaffleData(guildKey)
+-- Query active raffle data for a guild (defaults to weekIdx = 1 so UI browsing never leaks into MotD / pending checks)
+function FR:GetRaffleData(guildKey, weekIdx)
+    if not IsRaffleGuildSafe(guildKey) then
+        return nil
+    end
     local weeks = self:GetRaffleWeeks(guildKey)
     if #weeks == 0 then
         return DEFAULT_RAFFLE_CACHE[guildKey]
     end
 
-    local idx = self.currentRaffleWeekIdx or 1
+    local idx = tonumber(weekIdx) or 1
     if idx > #weeks then idx = #weeks end
     if idx < 1 then idx = 1 end
     return weeks[idx] or DEFAULT_RAFFLE_CACHE[guildKey]
@@ -360,7 +396,12 @@ local function RegisterMotDConfirmDialog()
 end
 
 -- Non-Destructive Update MotD with Active Raffle Data & Confirmation Alert
-function FR:PushRaffleToMotD(guildKey, skipConfirm)
+function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
+    if not IsRaffleGuildSafe(guildKey) then
+        self.PrintChat("|cFF5555Error:|r Raffle MotD updates are only supported for Redfur Trading Post and Redfur Dealers.")
+        return false
+    end
+
     local guildId = self:ResolveGuildId(guildKey)
     if not guildId or guildId == 0 then
         self.PrintChat("|cFF5555Error:|r Could not resolve guild ID for " .. tostring(guildKey))
@@ -380,32 +421,50 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm)
     end
 
     local currentMotD = GetGuildMotD(guildId) or ""
-
-    -- Surgical Non-Destructive Base:
-    -- Prefer the live currentMotD directly so existing text, rules, and links are preserved!
-    local baseText = currentMotD
-    if not baseText or baseText == "" then
-        baseText = self.GetGuildMotDTemplate and self:GetGuildMotDTemplate(guildId)
-    end
-    if not baseText or baseText == "" then
-        self.PrintChat(string.format("|cFF5555Error:|r No MotD found for %s! Please draft one in MotD Studio (/fr motd).", guildName))
-        if self.raffleMailStatusLabel then
-            self.raffleMailStatusLabel:SetText("|cFF5555Empty MotD - Open /fr motd|r")
-        end
-        return false
-    end
-
-    -- Interpolate raffle tokens, legacy fields, and advance dates surgically
-    local resolved = self:ResolveMotDTokens(baseText, guildId)
-
-    -- Auto-balance unclosed color tags
-    local _, colorStarts = string.gsub(resolved, "|c", "")
-    local _, colorEnds = string.gsub(resolved, "|r", "")
-    if colorStarts > colorEnds then
-        resolved = resolved .. string.rep("|r", colorStarts - colorEnds)
-    end
-
     local MAX_CHARS = MAX_GUILD_MOTD_LENGTH or 2048
+    local resolved = verifiedResolved
+
+    if not (skipConfirm and type(resolved) == "string" and resolved ~= "") then
+        -- Surgical Non-Destructive Base:
+        -- Prefer the live currentMotD directly so existing text, rules, and links are preserved!
+        local baseText = currentMotD
+        if not baseText or baseText == "" then
+            baseText = self.GetGuildMotDTemplate and self:GetGuildMotDTemplate(guildId)
+        end
+        if not baseText or baseText == "" then
+            self.PrintChat(string.format("|cFF5555Error:|r No MotD found for %s! Please draft one in MotD Studio (/fr motd).", guildName))
+            if self.raffleMailStatusLabel then
+                self.raffleMailStatusLabel:SetText("|cFF5555Empty MotD - Open /fr motd|r")
+            end
+            return false
+        end
+
+        -- Force "live" cycle while resolving raffle MotD tokens so archived browsing never leaks into live MotD
+        local prevCycle = self.selectedMotDWeekCycle
+        self.selectedMotDWeekCycle = "live"
+        local okRes, resVal = pcall(function()
+            return self:ResolveMotDTokens(baseText, guildId)
+        end)
+        self.selectedMotDWeekCycle = prevCycle
+        if not okRes or not resVal then
+            self.PrintChat(string.format("|cFF5555Error:|r Failed to resolve MotD tokens for %s.", guildName))
+            return false
+        end
+        resolved = resVal
+
+        -- Auto-balance unclosed color tags (stripping escaped || pipes first)
+        local unescaped = string.gsub(resolved, "||", "")
+        local _, colorStarts = string.gsub(unescaped, "|c", "")
+        local _, colorEnds = string.gsub(unescaped, "|r", "")
+        if colorStarts > colorEnds then
+            local trailing = #string.match(resolved, "|*$")
+            if trailing % 2 == 1 then
+                resolved = string.sub(resolved, 1, -2)
+            end
+            resolved = resolved .. string.rep("|r", colorStarts - colorEnds)
+        end
+    end
+
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
     local byteCount = #resolved
 
@@ -428,7 +487,7 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm)
     if not skipConfirm then
         local previewSnippet = resolved
         if #previewSnippet > 220 then
-            previewSnippet = string.sub(previewSnippet, 1, 220) .. "..."
+            previewSnippet = (self.TruncateUtf8 and self:TruncateUtf8(previewSnippet, 220) or string.sub(previewSnippet, 1, 220)) .. "..."
         end
         if self.ShowConfirmModal then
             self:ShowConfirmModal({
@@ -439,14 +498,14 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm)
                 confirmText = "Update MotD",
                 cancelText = "Cancel",
                 onConfirm = function()
-                    FR:PushRaffleToMotD(guildKey, true)
+                    FR:PushRaffleToMotD(guildKey, true, resolved)
                 end,
             })
         else
             RegisterMotDConfirmDialog()
             ZO_Dialogs_ShowDialog("FISSAL_CONFIRM_UPDATE_MOTD", {
                 onConfirm = function()
-                    FR:PushRaffleToMotD(guildKey, true)
+                    FR:PushRaffleToMotD(guildKey, true, resolved)
                 end,
             }, {
                 mainTextParams = { guildName, previewSnippet }
@@ -478,17 +537,19 @@ function FR:IsPayoutSent(guildKey, weekKey, place)
     return false, nil
 end
 
--- Check if there are any winners across all guilds that have not yet been marked paid
+-- Check if there are any winners across raffle guilds (Post & Dealers only) that have not yet been marked paid
 function FR:HasPendingRafflePayouts()
     self:EnsureRaffleState()
-    for _, gKey in ipairs({ "post", "dealers", "caravan" }) do
-        local data = self:GetRaffleData(gKey)
-        if data and data.winners and #data.winners > 0 then
-            local weekKey = data.weekStart or data.weekLabel or "latest"
-            for i = 1, #data.winners do
-                local isPaid = self:IsPayoutSent(gKey, weekKey, i)
-                if not isPaid then
-                    return true
+    for _, gKey in ipairs({ "post", "dealers" }) do
+        if IsRaffleGuildSafe(gKey) then
+            local data = self:GetRaffleData(gKey, 1)
+            if data and data.winners and #data.winners > 0 then
+                local weekKey = data.weekStart or data.weekLabel or "latest"
+                for i = 1, #data.winners do
+                    local isPaid = self:IsPayoutSent(gKey, weekKey, i)
+                    if not isPaid then
+                        return true
+                    end
                 end
             end
         end
@@ -571,45 +632,97 @@ function FR:BuildMailBody(winner, guildLabel, placeIndex)
 end
 
 --[[ =========================================================================
-     AUTO-FILL EXECUTION
+     SHARED MAIL COMPOSE RESET & AUTO-FILL EXECUTION
 ========================================================================= ]]--
 
-function FR:AutoFillRaffleMail(guildKey, winner)
+function FR:ResetMailComposeForm()
+    if ClearQueuedMail then
+        pcall(ClearQueuedMail)
+    end
+    if QueueMoneyAttachment then
+        pcall(QueueMoneyAttachment, 0)
+    end
+    if QueueCOD then
+        pcall(QueueCOD, 0)
+    end
+    if MAIL_SEND then
+        if MAIL_SEND.SetMoneyAttachmentMode then
+            pcall(function() MAIL_SEND:SetMoneyAttachmentMode() end)
+        end
+        if MAIL_SEND.ClearFields then
+            pcall(function() MAIL_SEND:ClearFields() end)
+        end
+    end
+    if ZO_MailSendToField and ZO_MailSendToField.SetText then
+        ZO_MailSendToField:SetText("")
+    end
+    if ZO_MailSendSubjectField and ZO_MailSendSubjectField.SetText then
+        ZO_MailSendSubjectField:SetText("")
+    end
+    if ZO_MailSendBodyField and ZO_MailSendBodyField.SetText then
+        ZO_MailSendBodyField:SetText("")
+    end
+    self.stagedRaffleWinner = nil
+    self._lastOutgoingMailTo = nil
+    self._lastQueuedMailGold = 0
+    self._lastQueuedMailCOD = 0
+end
+
+function FR:AutoFillRaffleMail(guildKey, winner, weekData)
     if not winner or not winner.name or not winner.prize then return end
+    if not IsRaffleGuildSafe(guildKey) then
+        self.PrintChat("|cFF5555[Error]|r Raffle payouts are only enabled for Redfur Trading Post and Redfur Dealers.")
+        return
+    end
     if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then
         self.PrintChat("|cFFCC00[Mail Notice]|r Switch out of Gamepad UI mode before auto-filling raffle payouts.")
         return
     end
 
-    local gData = self:GetRaffleData(guildKey)
-    local guildLabel = gData.guildLabel or "Redfur Trading"
+    local prize = math.floor(tonumber(winner.prize) or 0)
+    if prize <= 0 then
+        self.PrintChat("|cFF5555[Error]|r Invalid raffle prize amount (must be > 0g). Aborting auto-fill.")
+        PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        return
+    end
+
+    local browseIdx = self.currentRaffleWeekIdxByGuild and self.currentRaffleWeekIdxByGuild[guildKey] or 1
+    local gData = weekData or self:GetRaffleData(guildKey, browseIdx)
+    if not gData then return end
+    local guildLabel = gData.guildLabel or ResolveGuildLabel(guildKey)
     local weekKey = gData.weekStart or gData.weekLabel or "latest"
 
-    -- 1. Collision guard: ALWAYS clear existing item & money attachments first
-    if ClearQueuedMail then
-        pcall(ClearQueuedMail)
-    end
-    if QueueMoneyAttachment then
-        QueueMoneyAttachment(0)
-    end
-    if MAIL_SEND and MAIL_SEND.ClearFields then
-        pcall(function() MAIL_SEND:ClearFields() end)
-    end
+    -- 1. Collision guard: ALWAYS clear existing items, gold, COD, mode, and text fields first
+    self:ResetMailComposeForm()
 
-    -- 2. Inventory check: ensure Echo has enough carried gold
-    local carriedGold = GetCarriedCurrencyAmount(CURT_MONEY)
-    if carriedGold < winner.prize then
+    -- 2. Pre-attach carried gold + base postage check (hard abort if insufficient!)
+    local carriedGold = (GetCarriedCurrencyAmount and GetCarriedCurrencyAmount(CURT_MONEY)) or 0
+    local minPostage = (GetQueuedMailPostage and GetQueuedMailPostage()) or 10
+    if minPostage < 10 then minPostage = 10 end
+    if carriedGold < (prize + minPostage) then
         self.PrintChat(string.format(
-            "|cFF5555[Warning]|r Carried gold (%sg) is less than prize (%sg)! Withdraw gold from bank first.",
+            "|cFF5555[Blocked]|r Insufficient carried gold (%sg) for prize (%sg) + postage (%sg)! Withdraw gold from bank first.",
             ZO_CommaDelimitNumber(carriedGold),
-            ZO_CommaDelimitNumber(winner.prize)
+            ZO_CommaDelimitNumber(prize),
+            ZO_CommaDelimitNumber(minPostage)
         ))
+        if self.raffleMailStatusLabel then
+            self.raffleMailStatusLabel:SetText(string.format(
+                "|cFF5555Blocked:|r Need %sg + postage (carrying %sg)",
+                ZO_CommaDelimitNumber(prize), ZO_CommaDelimitNumber(carriedGold)
+            ))
+        end
         PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        return
     end
 
     -- 3. Populate Native Mail Fields
     local subject = self:BuildMailSubject(guildLabel)
     local body = self:BuildMailBody(winner, guildLabel, winner.place)
+    if self.TruncateUtf8 then
+        subject = self:TruncateUtf8(subject, 50)
+        body = self:TruncateUtf8(body, ESO_MAIL_BODY_LIMIT)
+    end
 
     if ZO_MailSendToField then
         ZO_MailSendToField:SetText(winner.name)
@@ -635,27 +748,55 @@ function FR:AutoFillRaffleMail(guildKey, winner)
             pcall(function() MAIL_SEND:SetMoneyAttachmentMode() end)
         end
         if MAIL_SEND.AttachMoney then
-            attachedViaMailSend = pcall(function() MAIL_SEND:AttachMoney(0, winner.prize) end)
+            attachedViaMailSend = pcall(function() MAIL_SEND:AttachMoney(0, prize) end)
         end
     end
 
     if not attachedViaMailSend and QueueMoneyAttachment then
-        QueueMoneyAttachment(winner.prize)
+        QueueMoneyAttachment(prize)
+    end
+
+    -- 5. Post-attach verification: verify true C++ engine gold attachment, zero COD, and full postage coverage
+    local actualAttached = (GetQueuedMoneyAttachment and GetQueuedMoneyAttachment()) or 0
+    local actualCOD = (GetQueuedCOD and GetQueuedCOD()) or 0
+    local actualPostage = (GetQueuedMailPostage and GetQueuedMailPostage()) or minPostage
+    if actualAttached ~= prize or actualCOD ~= 0 or carriedGold < (prize + actualPostage) then
+        self:ResetMailComposeForm()
+        if carriedGold < (prize + actualPostage) then
+            self.PrintChat(string.format(
+                "|cFF5555[Blocked]|r Carried gold (%sg) does not cover prize (%sg) + exact postage (%sg)! Mail cleared.",
+                ZO_CommaDelimitNumber(carriedGold),
+                ZO_CommaDelimitNumber(prize),
+                ZO_CommaDelimitNumber(actualPostage)
+            ))
+        else
+            self.PrintChat(string.format(
+                "|cFF5555[Blocked]|r Mail gold verification failed (attached=%sg, expected=%sg, COD=%sg). Mail cleared for safety.",
+                ZO_CommaDelimitNumber(actualAttached),
+                ZO_CommaDelimitNumber(prize),
+                ZO_CommaDelimitNumber(actualCOD)
+            ))
+        end
+        if self.raffleMailStatusLabel then
+            self.raffleMailStatusLabel:SetText("|cFF5555Gold verification failed — mail cleared!|r")
+        end
+        PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        return
     end
 
     if ZO_MailSendBodyField then
         ZO_MailSendBodyField:TakeFocus()
     end
 
-    -- 5. Set in-flight staging anchor for EVENT_MAIL_SEND_SUCCESS
+    -- 6. Set in-flight staging anchor for EVENT_MAIL_SEND_SUCCESS
+    -- (True outgoing recipient, gold, and COD are always snapshotted right at SendMail via ZO_PreHook)
     self._lastOutgoingMailTo = winner.name
-    self._lastQueuedMailGold = winner.prize
     self.stagedRaffleWinner = {
         guild = guildKey,
         week = weekKey,
         place = winner.place,
         name = winner.name,
-        prize = winner.prize,
+        prize = prize,
         ticket = winner.ticket,
         stagedAt = GetTimeStamp(),
     }
@@ -663,17 +804,17 @@ function FR:AutoFillRaffleMail(guildKey, winner)
     if self.raffleMailStatusLabel then
         self.raffleMailStatusLabel:SetText(string.format(
             "|c00FFCCStaged:|r |cFFFFFF%s|r (%s) • |cFF9900%sg|r",
-            winner.name, PLACE_NAMES[winner.place] or "Winner", ZO_CommaDelimitNumber(winner.prize)
+            winner.name, PLACE_NAMES[winner.place] or "Winner", ZO_CommaDelimitNumber(prize)
         ))
     end
 
-    if self.savedVars.settings.raffleMail.soundEffects then
+    if self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMail and self.savedVars.settings.raffleMail.soundEffects then
         PlaySound(SOUNDS.LOCKPICKING_UNLOCKED)
     end
 
     self.PrintChat(string.format(
         "Auto-filled mail for %s |c00FFCC%s|r (%sg). Ready to review and send!",
-        PLACE_NAMES[winner.place] or "Winner", winner.name, ZO_CommaDelimitNumber(winner.prize)
+        PLACE_NAMES[winner.place] or "Winner", winner.name, ZO_CommaDelimitNumber(prize)
     ))
 end
 
@@ -694,9 +835,8 @@ local function EnsureMailSendHooks()
         ZO_PreHook("SendMail", function(to, subject, body)
             FR._lastOutgoingMailTo = to
             FR._lastOutgoingMailSubject = subject
-        end)
-        ZO_PreHook("QueueMoneyAttachment", function(amount)
-            FR._lastQueuedMailGold = tonumber(amount) or 0
+            FR._lastQueuedMailGold = (GetQueuedMoneyAttachment and GetQueuedMoneyAttachment()) or 0
+            FR._lastQueuedMailCOD = (GetQueuedCOD and GetQueuedCOD()) or 0
         end)
         FR._mailSendHooksInstalled = true
     end
@@ -708,13 +848,13 @@ local function OnMailSendSuccess()
     local staged = FR.stagedRaffleWinner
     local now = GetTimeStamp()
 
-    -- Staging expiration: don't attribute if the player sent an unrelated mail hours later
+    -- Staging expiration: don't attribute if the player sent an unrelated mail minutes later
     if staged.stagedAt and (now - staged.stagedAt > 180) then
         FR.stagedRaffleWinner = nil
         return
     end
 
-    -- Verify the sent mail recipient and gold attachment actually match the staged raffle winner
+    -- Verify the sent mail recipient actually matches the staged raffle winner (require non-empty recipient)
     local sentTo = FR._lastOutgoingMailTo
     if (not sentTo or sentTo == "") and ZO_MailSendToField and ZO_MailSendToField.GetText then
         local fieldText = ZO_MailSendToField:GetText()
@@ -723,17 +863,32 @@ local function OnMailSendSuccess()
         end
     end
 
-    if sentTo and sentTo ~= "" and NormalizeMailRecipient(sentTo) ~= NormalizeMailRecipient(staged.name) then
+    if not sentTo or sentTo == "" or NormalizeMailRecipient(sentTo) ~= NormalizeMailRecipient(staged.name) then
         FR.stagedRaffleWinner = nil
         return
     end
 
-    if FR._lastQueuedMailGold ~= nil and (tonumber(FR._lastQueuedMailGold) or 0) <= 0 and (tonumber(staged.prize) or 0) > 0 then
+    -- Require exact gold match and zero COD (snapshotted live in ZO_PreHook("SendMail"))
+    local sentGold = tonumber(FR._lastQueuedMailGold) or 0
+    local sentCOD = tonumber(FR._lastQueuedMailCOD) or 0
+    local expectedPrize = tonumber(staged.prize) or 0
+    if sentGold ~= expectedPrize or sentCOD ~= 0 then
+        FR.PrintChat(string.format(
+            "|cFF5555[Payout NOT Recorded]|r Mail to %s did not match expected payout (sent=%sg, COD=%sg, expected=%sg). Status remains [PENDING].",
+            staged.name, ZO_CommaDelimitNumber(sentGold), ZO_CommaDelimitNumber(sentCOD), ZO_CommaDelimitNumber(expectedPrize)
+        ))
         FR.stagedRaffleWinner = nil
+        FR._lastQueuedMailGold = 0
+        FR._lastQueuedMailCOD = 0
         return
     end
 
-    -- Idempotently mark as paid in SavedVariables
+    -- Idempotently mark as paid in SavedVariables (SetPayoutSent refreshes the UI once)
+    FR.stagedRaffleWinner = nil
+    FR._lastQueuedMailGold = 0
+    FR._lastQueuedMailCOD = 0
+    FR._lastOutgoingMailTo = nil
+
     FR:SetPayoutSent(staged.guild, staged.week, staged.place, true, {
         recipient = staged.name,
         amount = staged.prize,
@@ -752,12 +907,6 @@ local function OnMailSendSuccess()
         ))
     end
 
-    FR.stagedRaffleWinner = nil
-
-    if FR.RefreshRaffleMailUI then
-        FR:RefreshRaffleMailUI()
-    end
-
     PlaySound(SOUNDS.MAIL_SENT)
 end
 
@@ -766,6 +915,8 @@ local function OnMailSendFailed()
         FR.PrintChat("|cFF5555[Notice]|r Mail send canceled or failed. Payout not marked in ledger.")
         FR.stagedRaffleWinner = nil
     end
+    FR._lastQueuedMailGold = 0
+    FR._lastQueuedMailCOD = 0
 end
 
 --[[ =========================================================================
@@ -774,9 +925,14 @@ end
 
 function FR:StageInactivityWarning(memberName, guildName, daysOffline)
     if not memberName or memberName == "" then return end
+    if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then
+        self.PrintChat("|cFFCC00[Mail Notice]|r Switch out of Gamepad UI mode before staging inactivity warning mail.")
+        return
+    end
     self.stagedRaffleWinner = nil
     self._lastOutgoingMailTo = memberName
     self._lastQueuedMailGold = 0
+    self._lastQueuedMailCOD = 0
     guildName = guildName or "Redfur Trading Post"
     daysOffline = tonumber(daysOffline) or 14
 
@@ -785,11 +941,10 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
     end
 
     zo_callLater(function()
-        self.stagedRaffleWinner = nil
-        if QueueMoneyAttachment then QueueMoneyAttachment(0) end
-        if MAIL_SEND and MAIL_SEND.AttachMoney then
-            pcall(function() MAIL_SEND:AttachMoney(0, 0) end)
-        end
+        if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then return end
+        if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then return end
+
+        self:ResetMailComposeForm()
 
         local subject = string.format("[%s] Roster Check-in", guildName)
         local body = string.format(
@@ -800,6 +955,10 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
             "|cFF521FRedfur|r |cB7C1C9wishes you safe travels!|r",
             memberName, guildName, daysOffline
         )
+        if self.TruncateUtf8 then
+            subject = self:TruncateUtf8(subject, 50)
+            body = self:TruncateUtf8(body, ESO_MAIL_BODY_LIMIT)
+        end
 
         if ZO_MailSendToField then ZO_MailSendToField:SetText(memberName) end
         if ZO_MailSendSubjectField then ZO_MailSendSubjectField:SetText(subject) end
@@ -808,66 +967,8 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
             ZO_MailSendBodyField:TakeFocus()
         end
 
-        if self.raffleMailWindow then
-            self.raffleMailWindow:SetHidden(false)
-            if self.ApplyPopupDrawOrder then
-                self:ApplyPopupDrawOrder(self.raffleMailWindow, DT_HIGH, 80)
-            end
-            if self.raffleMailWindow.BringWindowToTop then
-                self.raffleMailWindow:BringWindowToTop()
-            end
-        end
         if self.raffleMailStatusLabel then
             self.raffleMailStatusLabel:SetText(string.format("|c59E08AStaged warning mail for %s (%d days offline)|r", memberName, daysOffline))
-        end
-    end, 150)
-end
-
-function FR:StageWelcomeLetter(memberName, guildName)
-    if not memberName or memberName == "" then return end
-    self.stagedRaffleWinner = nil
-    self._lastOutgoingMailTo = memberName
-    self._lastQueuedMailGold = 0
-    guildName = guildName or "Redfur Trading Post"
-
-    if SCENE_MANAGER and not SCENE_MANAGER:IsShowing("mailSend") then
-        SCENE_MANAGER:Show("mailSend")
-    end
-
-    zo_callLater(function()
-        self.stagedRaffleWinner = nil
-        if QueueMoneyAttachment then QueueMoneyAttachment(0) end
-
-        local subject = string.format("Welcome to %s!", guildName)
-        local body = string.format(
-            "|cF2F6F8Welcome to %s, %s!|r\n\n" ..
-            "|cB7C1C9We are thrilled to have you in the family!|r\n\n" ..
-            "|cFF7A2E* Guild Trader:|r |cB7C1C9Check guild MotD for our weekly trader location.|r\n" ..
-            "|c58E08A* Weekly Raffle:|r |cB7C1C9Deposit 1,000g in guild bank for 1 ticket (drawn every Sunday).|r\n" ..
-            "|c00E5FF* Discord Sanctuary:|r |cB7C1C9Join us for trial signups, events, and trade chat!|r\n\n" ..
-            "|cB7C1C9If you have any questions, feel free to ask any officer!|r\n\n" ..
-            "|cFF521FRedfur|r |cB7C1C9and Fissal bid you welcome!|r",
-            guildName, memberName
-        )
-
-        if ZO_MailSendToField then ZO_MailSendToField:SetText(memberName) end
-        if ZO_MailSendSubjectField then ZO_MailSendSubjectField:SetText(subject) end
-        if ZO_MailSendBodyField then
-            ZO_MailSendBodyField:SetText(body)
-            ZO_MailSendBodyField:TakeFocus()
-        end
-
-        if self.raffleMailWindow then
-            self.raffleMailWindow:SetHidden(false)
-            if self.ApplyPopupDrawOrder then
-                self:ApplyPopupDrawOrder(self.raffleMailWindow, DT_HIGH, 80)
-            end
-            if self.raffleMailWindow.BringWindowToTop then
-                self.raffleMailWindow:BringWindowToTop()
-            end
-        end
-        if self.raffleMailStatusLabel then
-            self.raffleMailStatusLabel:SetText(string.format("|c59E08AStaged welcome mail for %s|r", memberName))
         end
     end, 150)
 end
@@ -957,12 +1058,12 @@ function FR:CreateRaffleMailUI()
     divider:SetHeight(1)
     divider:SetColor(0.8, 0.5, 0.1, 0.4)
 
-    -- 7. Guild Selector Tabs (Post vs Dealers vs Caravan)
+    -- 7. Guild Selector Tabs (Redfur Trading Post & Redfur Dealers only; Caravan has no raffle)
     local tabPost = wm:CreateControl("$(parent)_TabPost", win, CT_BUTTON)
     tabPost:SetAnchor(TOPLEFT, win, TOPLEFT, 12, 44)
-    tabPost:SetDimensions(158, 26)
+    tabPost:SetDimensions(242, 26)
     tabPost:SetFont("ZoFontGameBold")
-    tabPost:SetText("Trading Post")
+    tabPost:SetText("Redfur Trading Post")
 
     local tabPostBg = wm:CreateControl("$(parent)_Bg", tabPost, CT_BACKDROP)
     tabPostBg:SetAnchorFill()
@@ -971,28 +1072,16 @@ function FR:CreateRaffleMailUI()
     tabPostBg:SetEdgeTexture("", 1, 1, 0)
 
     local tabDealers = wm:CreateControl("$(parent)_TabDealers", win, CT_BUTTON)
-    tabDealers:SetAnchor(LEFT, tabPost, RIGHT, 11, 0)
-    tabDealers:SetDimensions(158, 26)
+    tabDealers:SetAnchor(TOPRIGHT, win, TOPRIGHT, -12, 44)
+    tabDealers:SetDimensions(242, 26)
     tabDealers:SetFont("ZoFontGameBold")
-    tabDealers:SetText("Dealers")
+    tabDealers:SetText("Redfur Dealers")
 
     local tabDealersBg = wm:CreateControl("$(parent)_Bg", tabDealers, CT_BACKDROP)
     tabDealersBg:SetAnchorFill()
     tabDealersBg:SetCenterColor(0.04, 0.04, 0.06, 0.60)
     tabDealersBg:SetEdgeColor(0.25, 0.25, 0.25, 0.50)
     tabDealersBg:SetEdgeTexture("", 1, 1, 0)
-
-    local tabCaravan = wm:CreateControl("$(parent)_TabCaravan", win, CT_BUTTON)
-    tabCaravan:SetAnchor(TOPRIGHT, win, TOPRIGHT, -12, 44)
-    tabCaravan:SetDimensions(158, 26)
-    tabCaravan:SetFont("ZoFontGameBold")
-    tabCaravan:SetText("Caravan")
-
-    local tabCaravanBg = wm:CreateControl("$(parent)_Bg", tabCaravan, CT_BACKDROP)
-    tabCaravanBg:SetAnchorFill()
-    tabCaravanBg:SetCenterColor(0.04, 0.04, 0.06, 0.60)
-    tabCaravanBg:SetEdgeColor(0.25, 0.25, 0.25, 0.50)
-    tabCaravanBg:SetEdgeTexture("", 1, 1, 0)
 
     local function UpdateTabs()
         tabPostBg:SetCenterColor(0.04, 0.04, 0.06, 0.60)
@@ -1003,42 +1092,26 @@ function FR:CreateRaffleMailUI()
         tabDealersBg:SetEdgeColor(0.25, 0.25, 0.25, 0.50)
         tabDealers:SetNormalFontColor(0.5, 0.5, 0.5, 1)
 
-        tabCaravanBg:SetCenterColor(0.04, 0.04, 0.06, 0.60)
-        tabCaravanBg:SetEdgeColor(0.25, 0.25, 0.25, 0.50)
-        tabCaravan:SetNormalFontColor(0.5, 0.5, 0.5, 1)
-
-        if self.currentRaffleGuild == "post" then
-            tabPostBg:SetCenterColor(0.20, 0.12, 0.04, 0.90)
-            tabPostBg:SetEdgeColor(0.90, 0.60, 0.10, 1.0)
-            tabPost:SetNormalFontColor(1, 0.8, 0.2, 1)
-        elseif self.currentRaffleGuild == "caravan" then
-            tabCaravanBg:SetCenterColor(0.14, 0.06, 0.18, 0.90)
-            tabCaravanBg:SetEdgeColor(0.80, 0.45, 1.0, 1.0)
-            tabCaravan:SetNormalFontColor(0.85, 0.6, 1.0, 1)
-        else
+        if self.currentRaffleGuild == "dealers" then
             tabDealersBg:SetCenterColor(0.02, 0.16, 0.14, 0.90)
             tabDealersBg:SetEdgeColor(0, 0.90, 0.80, 1.0)
             tabDealers:SetNormalFontColor(0, 1, 0.8, 1)
+        else
+            self.currentRaffleGuild = "post"
+            tabPostBg:SetCenterColor(0.20, 0.12, 0.04, 0.90)
+            tabPostBg:SetEdgeColor(0.90, 0.60, 0.10, 1.0)
+            tabPost:SetNormalFontColor(1, 0.8, 0.2, 1)
         end
     end
 
     tabPost:SetHandler("OnClicked", function()
         self.currentRaffleGuild = "post"
-        self.currentRaffleWeekIdx = nil
         UpdateTabs()
         self:RefreshRaffleMailUI()
     end)
 
     tabDealers:SetHandler("OnClicked", function()
         self.currentRaffleGuild = "dealers"
-        self.currentRaffleWeekIdx = nil
-        UpdateTabs()
-        self:RefreshRaffleMailUI()
-    end)
-
-    tabCaravan:SetHandler("OnClicked", function()
-        self.currentRaffleGuild = "caravan"
-        self.currentRaffleWeekIdx = nil
         UpdateTabs()
         self:RefreshRaffleMailUI()
     end)
@@ -1086,9 +1159,11 @@ function FR:CreateRaffleMailUI()
     sumSyncLbl:SetMouseEnabled(true)
 
     prevWeekBtn:SetHandler("OnClicked", function()
-        local gKey = self.currentRaffleGuild or "post"
+        local gKey = (self.currentRaffleGuild == "dealers") and "dealers" or "post"
         local weeks = self:GetRaffleWeeks(gKey)
-        self.currentRaffleWeekIdx = math.min((self.currentRaffleWeekIdx or 1) + 1, #weeks)
+        self.currentRaffleWeekIdxByGuild = self.currentRaffleWeekIdxByGuild or {}
+        local curIdx = self.currentRaffleWeekIdxByGuild[gKey] or 1
+        self.currentRaffleWeekIdxByGuild[gKey] = math.min(curIdx + 1, math.max(1, #weeks))
         self:RefreshRaffleMailUI()
     end)
     prevWeekBtn:SetHandler("OnMouseEnter", function(c)
@@ -1098,7 +1173,10 @@ function FR:CreateRaffleMailUI()
     prevWeekBtn:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
     nextWeekBtn:SetHandler("OnClicked", function()
-        self.currentRaffleWeekIdx = math.max((self.currentRaffleWeekIdx or 1) - 1, 1)
+        local gKey = (self.currentRaffleGuild == "dealers") and "dealers" or "post"
+        self.currentRaffleWeekIdxByGuild = self.currentRaffleWeekIdxByGuild or {}
+        local curIdx = self.currentRaffleWeekIdxByGuild[gKey] or 1
+        self.currentRaffleWeekIdxByGuild[gKey] = math.max(curIdx - 1, 1)
         self:RefreshRaffleMailUI()
     end)
     nextWeekBtn:SetHandler("OnMouseEnter", function(c)
@@ -1327,12 +1405,8 @@ function FR:CreateRaffleMailUI()
         })
     end
     resetBtn:SetHandler("OnClicked", function()
-        if QueueMoneyAttachment then QueueMoneyAttachment(0) end
-        if ZO_MailSendToField then ZO_MailSendToField:SetText("") end
-        if ZO_MailSendSubjectField then ZO_MailSendSubjectField:SetText("") end
-        if ZO_MailSendBodyField then ZO_MailSendBodyField:SetText("") end
-        self.stagedRaffleWinner = nil
-        statusLbl:SetText("|c59E08A● Ready|r |c888888• Mail form reset|r")
+        self:ResetMailComposeForm()
+        statusLbl:SetText("|c59E08A● Ready|r |c888888• Mail form, items, gold & COD cleared|r")
     end)
 
     if self.ApplyPopupDrawOrder then
@@ -1341,28 +1415,34 @@ function FR:CreateRaffleMailUI()
     self.raffleMailWindow = win
     UpdateTabs()
 
-    -- 11. Docking Scene Fragment
+    -- 11. Docking Scene Fragment (use SetConditional to prevent 1-frame flicker when hidden)
     local mailScene = SCENE_MANAGER:GetScene("mailSend")
     if mailScene then
+        local function ShouldAutoShowRaffleMail()
+            local isRedfurOfficer = (self.IsPlayerRedfurOfficer and self:IsPlayerRedfurOfficer()) or false
+            if not isRedfurOfficer then
+                return false
+            end
+            local rmSettings = self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMail
+            if rmSettings then
+                if rmSettings.autoShowOnMail == false then
+                    return false
+                elseif rmSettings.onlyShowIfPending ~= false then
+                    return self:HasPendingRafflePayouts()
+                end
+            end
+            return true
+        end
+
         self.raffleMailFragment = ZO_SimpleSceneFragment:New(win)
+        if self.raffleMailFragment.SetConditional then
+            self.raffleMailFragment:SetConditional(ShouldAutoShowRaffleMail)
+        end
         mailScene:AddFragment(self.raffleMailFragment)
 
         mailScene:RegisterCallback("StateChange", function(oldState, newState)
             if newState == SCENE_SHOWN then
-                local shouldShow = true
-                local isRedfurOfficer = (self.IsPlayerRedfurOfficer and self:IsPlayerRedfurOfficer()) or false
-                if not isRedfurOfficer then
-                    shouldShow = false
-                end
-                local rmSettings = self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMail
-                if shouldShow and rmSettings then
-                    if rmSettings.autoShowOnMail == false then
-                        shouldShow = false
-                    elseif rmSettings.onlyShowIfPending ~= false then
-                        shouldShow = self:HasPendingRafflePayouts()
-                    end
-                end
-                if shouldShow then
+                if ShouldAutoShowRaffleMail() then
                     win:SetHidden(false)
                     if self.ApplyPopupDrawOrder then
                         self:ApplyPopupDrawOrder(win, DT_HIGH, 80)
@@ -1387,24 +1467,30 @@ end
 function FR:RefreshRaffleMailUI()
     if not self.raffleMailWindow then return end
 
-    local gKey = self.currentRaffleGuild or "post"
+    local gKey = (self.currentRaffleGuild == "dealers") and "dealers" or "post"
+    self.currentRaffleGuild = gKey
     local weeks = self:GetRaffleWeeks(gKey)
 
+    self.currentRaffleWeekIdxByGuild = self.currentRaffleWeekIdxByGuild or {}
+    local curIdx = self.currentRaffleWeekIdxByGuild[gKey]
+
     -- Default to the most recent week that has winners, or 1
-    if not self.currentRaffleWeekIdx then
-        self.currentRaffleWeekIdx = 1
+    if not curIdx then
+        curIdx = 1
         for i, w in ipairs(weeks) do
             if w.winners and #w.winners > 0 then
-                self.currentRaffleWeekIdx = i
+                curIdx = i
                 break
             end
         end
     end
 
-    if self.currentRaffleWeekIdx > #weeks then self.currentRaffleWeekIdx = #weeks end
-    if self.currentRaffleWeekIdx < 1 then self.currentRaffleWeekIdx = 1 end
+    if curIdx > #weeks then curIdx = #weeks end
+    if curIdx < 1 then curIdx = 1 end
+    self.currentRaffleWeekIdxByGuild[gKey] = curIdx
 
-    local data = weeks[self.currentRaffleWeekIdx] or DEFAULT_RAFFLE_CACHE[gKey]
+    local data = weeks[curIdx] or DEFAULT_RAFFLE_CACHE[gKey]
+    if not data then return end
     local weekKey = data.weekStart or data.weekLabel or "latest"
 
     if self.raffleMailWeekLbl then
@@ -1421,10 +1507,10 @@ function FR:RefreshRaffleMailUI()
     end
 
     if self.raffleMailPrevWeekBtn then
-        self.raffleMailPrevWeekBtn:SetEnabled(self.currentRaffleWeekIdx < #weeks)
+        self.raffleMailPrevWeekBtn:SetEnabled(curIdx < #weeks)
     end
     if self.raffleMailNextWeekBtn then
-        self.raffleMailNextWeekBtn:SetEnabled(self.currentRaffleWeekIdx > 1)
+        self.raffleMailNextWeekBtn:SetEnabled(curIdx > 1)
     end
 
     if self.raffleMailPotLbl then
@@ -1484,7 +1570,7 @@ function FR:RefreshRaffleMailUI()
                 local ticketStr = w.ticket and tostring(w.ticket) or "--"
                 ctrl.details:SetText(string.format("Ticket #|cFFFFFF%s|r  |  Prize: |cFFD700%s|r |t13:13:EsoUI/Art/currency/currency_gold.dds|t", ticketStr, prizeStr))
 
-                local isPaid, pInfo = self:IsPayoutSent(gKey, weekKey, i)
+                local isPaid = self:IsPayoutSent(gKey, weekKey, i)
                 ctrl.isPaid = isPaid
 
                 if isPaid then
@@ -1503,37 +1589,60 @@ function FR:RefreshRaffleMailUI()
                     end
                 end
 
-            -- Allow clicking status label to toggle paid state manually
-            ctrl.status:SetHandler("OnClicked", function()
-                local newSent = not isPaid
-                self:SetPayoutSent(gKey, weekKey, i, newSent, {
-                    recipient = w.name,
-                    amount = w.prize,
-                    ticket = w.ticket,
-                    manual = true,
-                    timestamp = GetTimeStamp(),
-                })
-                self.PrintChat(string.format("Toggled %s %s place payout status to: %s", gKey, PLACE_NAMES[i] or "", newSent and "|c58E08APAID|r" or "|cFF9900PENDING|r"))
-                self:RefreshRaffleMailUI()
-            end)
-            ctrl.status:SetHandler("OnMouseEnter", function(c)
-                InitializeTooltip(InformationTooltip, c, TOP, 0, -4)
-                SetTooltipText(InformationTooltip, "Click to manually toggle Paid / Pending status in ledger.")
-            end)
-            ctrl.status:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
+                -- Allow clicking status label to toggle paid state manually (SetPayoutSent refreshes UI)
+                ctrl.status:SetHandler("OnClicked", function()
+                    local newSent = not isPaid
+                    self:SetPayoutSent(gKey, weekKey, i, newSent, {
+                        recipient = w.name,
+                        amount = w.prize,
+                        ticket = w.ticket,
+                        manual = true,
+                        timestamp = GetTimeStamp(),
+                    })
+                    self.PrintChat(string.format("Toggled %s %s place payout status to: %s", gKey, PLACE_NAMES[i] or "", newSent and "|c58E08APAID|r" or "|cFF9900PENDING|r"))
+                end)
+                ctrl.status:SetHandler("OnMouseEnter", function(c)
+                    InitializeTooltip(InformationTooltip, c, TOP, 0, -4)
+                    SetTooltipText(InformationTooltip, "Click to manually toggle Paid / Pending status in ledger.")
+                end)
+                ctrl.status:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
-            -- Auto-Fill button handler
-            ctrl.fillBtn:SetHandler("OnClicked", function()
-                if isPaid then
-                    self.PrintChat(string.format("|cFF5555[Notice]|r %s is already marked PAID. Auto-filling anyway...", w.name))
-                end
-                self:AutoFillRaffleMail(gKey, w)
-            end)
-        elseif ctrl then
-            ctrl.card:SetHidden(true)
+                -- Auto-Fill button handler with double-pay danger modal lock
+                ctrl.fillBtn:SetHandler("OnClicked", function()
+                    if isPaid then
+                        local confirmMsg = string.format(
+                            "|cE6C387Winner:|r |cFFFFFF%s|r (%s Place)\n" ..
+                            "|cE6C387Prize:|r |cFFD700%sg|r  •  |cE6C387Week:|r |c00FFCC%s|r\n\n" ..
+                            "|cFF6666WARNING: This payout is ALREADY marked [PAID] in the ledger!|r\n" ..
+                            "Confirm only if you have verified the gold was never sent.",
+                            tostring(w.name or ""), PLACE_NAMES[i] or "", ZO_CommaDelimitNumber(w.prize or 0), tostring(data.weekLabel or "")
+                        )
+                        if self.ShowConfirmModal then
+                            self:ShowConfirmModal({
+                                title = "DUPLICATE PAYOUT LOCK",
+                                titleColor = "FF5555",
+                                danger = true,
+                                body = confirmMsg,
+                                warning = "Double-check your mail history before staging another gold attachment.",
+                                confirmText = "Stage Duplicate Mail",
+                                cancelText = "Cancel",
+                                onConfirm = function()
+                                    self:AutoFillRaffleMail(gKey, w, data)
+                                end,
+                            })
+                        else
+                            self.PrintChat(string.format("|cFF5555[Blocked]|r %s is already marked [PAID]. Toggle status to PENDING first to re-fill.", tostring(w.name or "")))
+                            PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+                        end
+                        return
+                    end
+                    self:AutoFillRaffleMail(gKey, w, data)
+                end)
+            elseif ctrl then
+                ctrl.card:SetHidden(true)
+            end
         end
     end
-end
 end
 
 function FR:ToggleRaffleMailUI(show)
@@ -1559,26 +1668,6 @@ end
 --[[ =========================================================================
      INITIALIZATION & EVENT REGISTRATION
 ========================================================================= ]]--
-
-FR.IsPlayerOfficerInAnyGuild = FR.IsPlayerOfficerInAnyGuild or function(self)
-    if not GetNumGuilds then return false end
-    for i = 1, GetNumGuilds() do
-        local gId = GetGuildId(i)
-        if gId and gId > 0 then
-            if (IsPlayerGuildMaster and IsPlayerGuildMaster(gId))
-                or (self.CanTrackGuildBank and self:CanTrackGuildBank(gId))
-                or (DoesPlayerHaveGuildPermission and (
-                    DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_SET_MOTD)
-                    or DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_PROMOTE)
-                    or DoesPlayerHaveGuildPermission(gId, GUILD_PERMISSION_REMOVE)
-                ))
-            then
-                return true
-            end
-        end
-    end
-    return false
-end
 
 local function OnPlayerActivated()
     EVENT_MANAGER:UnregisterForEvent("FissalRelay_RaffleMail_Init", EVENT_PLAYER_ACTIVATED)

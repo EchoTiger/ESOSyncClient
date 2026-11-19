@@ -97,6 +97,7 @@ local DEFAULT_SAVED_VARS = {
 }
 
 FR.processors = {}
+FR._auditScans = FR._auditScans or {}
 FR.isReady = false
 FR.bumpQueue = {}
 FR.currentBumpIndex = 0
@@ -104,6 +105,8 @@ FR.isBumping = false
 FR.bumpCurrentPage = 0
 FR.bumpItemsScannedInGuild = 0
 FR.bumpTotalItemsScanned = 0
+FR._bumperReloadToken = 0
+FR._bumperSwitchedFromExclusive = false
 
 local function ColorText(text, colorHex)
     return string.format("|c%s%s|r", colorHex or "FF9900", text)
@@ -125,39 +128,150 @@ local function PlayFissalSound()
 end
 FR.PlayFissalSound = PlayFissalSound
 
--- Shared UTF-8 byte-boundary & ESO |c/|r tag-safe string truncation
-function FR:TruncateUtf8(str, maxBytes)
-    if not str then return "" end
-    maxBytes = tonumber(maxBytes) or 2048
-    if #str <= maxBytes then return str end
-
-    local budget = math.max(1, maxBytes - 2)
-    local cut = budget
-    while cut > 0 do
-        local nextB = string.byte(str, cut + 1)
-        if nextB and nextB >= 0x80 and nextB < 0xC0 then
-            cut = cut - 1
+-- Shared canonical UTF-8 byte-boundary & ESO markup-safe string truncation
+-- Preserves valid UTF-8 sequences, ignores escaped ||, avoids splitting |cRRGGBB / |t...|t / |H...|h...|h tags,
+-- tracks nested |c open depth, reserves 2 * openColorDepth bytes, and guarantees result <= maxBytes and balanced.
+local function FindUnescapedTag(str, tag, startIdx)
+    local len = #str
+    local i = startIdx
+    while i <= len do
+        local p = str:find("|", i, true)
+        if not p then return nil end
+        local b2 = string.byte(str, p + 1)
+        if b2 == 124 then
+            -- Skip escaped ||
+            i = p + 2
+        elseif str:sub(p, p + #tag - 1) == tag then
+            return p, p + #tag - 1
         else
-            break
+            i = p + 1
         end
     end
-    local result = string.sub(str, 1, cut)
+    return nil
+end
 
-    local lastPipeC = string.find(result, "|c[^|]*$")
-    if lastPipeC and (#result - lastPipeC) < 8 then
-        result = string.sub(result, 1, lastPipeC - 1)
+local function CountColorDepthDelta(segment)
+    local delta = 0
+    local len = #segment
+    local i = 1
+    while i <= len do
+        local p = segment:find("|", i, true)
+        if not p then break end
+        local b2 = string.byte(segment, p + 1)
+        if b2 == 124 then
+            i = p + 2
+        elseif b2 == 99 and segment:match("^|c%x%x%x%x%x%x", p) then
+            delta = delta + 1
+            i = p + 8
+        elseif b2 == 114 then
+            delta = delta - 1
+            i = p + 2
+        else
+            i = p + 1
+        end
+    end
+    return delta
+end
+
+function FR:TruncateUtf8(str, maxBytes)
+    if not str then return "" end
+    str = tostring(str)
+    maxBytes = math.floor(tonumber(maxBytes) or 2048)
+    if maxBytes <= 0 then return "" end
+    if #str <= maxBytes then return str end
+
+    local len = #str
+    local i = 1
+    local openColorDepth = 0
+    local bestCut = 0
+    local bestOpenColors = 0
+
+    while i <= len do
+        local b = string.byte(str, i)
+        local unitEnd = i
+        local isColorOpen = false
+        local newOpenDepth = openColorDepth
+
+        if b == 124 then -- '|'
+            local b2 = string.byte(str, i + 1)
+            if not b2 then
+                -- Trailing lone unescaped pipe: stop before it
+                break
+            elseif b2 == 124 then
+                -- Escaped literal '||'
+                unitEnd = i + 1
+            elseif b2 == 99 then
+                -- Color start '|cRRGGBB'
+                if str:match("^|c%x%x%x%x%x%x", i) then
+                    unitEnd = i + 7
+                    newOpenDepth = openColorDepth + 1
+                    isColorOpen = true
+                else
+                    unitEnd = i + 1
+                end
+            elseif b2 == 114 then
+                -- Color close '|r'
+                unitEnd = i + 1
+                if newOpenDepth > 0 then
+                    newOpenDepth = newOpenDepth - 1
+                end
+            elseif b2 == 116 then
+                -- Texture tag '|t...|t' (atomic)
+                local _, closeEnd = FindUnescapedTag(str, "|t", i + 2)
+                if not closeEnd then
+                    break
+                end
+                unitEnd = closeEnd
+            elseif b2 == 72 then
+                -- Hyperlink '|H...|h...|h' (atomic)
+                local _, h1End = FindUnescapedTag(str, "|h", i + 2)
+                if not h1End then
+                    break
+                end
+                local _, h2End = FindUnescapedTag(str, "|h", h1End + 1)
+                if h2End then
+                    unitEnd = h2End
+                    local innerDelta = CountColorDepthDelta(str:sub(h1End + 1, h2End - 2))
+                    newOpenDepth = math.max(0, newOpenDepth + innerDelta)
+                else
+                    unitEnd = h1End
+                end
+            else
+                -- Other 2-byte ESO pipe code (avoid splitting '|X')
+                unitEnd = i + 1
+            end
+        else
+            -- Valid UTF-8 character boundary
+            local charLen = 1
+            if b >= 0xF0 then
+                charLen = 4
+            elseif b >= 0xE0 then
+                charLen = 3
+            elseif b >= 0xC0 then
+                charLen = 2
+            end
+            if i + charLen - 1 > len then
+                break
+            end
+            unitEnd = i + charLen - 1
+        end
+
+        local needed = unitEnd + (newOpenDepth * 2)
+        if needed > maxBytes then
+            break
+        end
+
+        openColorDepth = newOpenDepth
+        if not isColorOpen then
+            bestCut = unitEnd
+            bestOpenColors = openColorDepth
+        end
+        i = unitEnd + 1
     end
 
-    local trailing = #string.match(result, "|*$")
-    if trailing % 2 == 1 then
-        result = string.sub(result, 1, -2)
-    end
-
-    local unescaped = string.gsub(result, "||", "")
-    local _, colorStarts = string.gsub(unescaped, "|c", "")
-    local _, colorEnds = string.gsub(unescaped, "|r", "")
-    if colorStarts > colorEnds then
-        result = result .. "|r"
+    local result = (bestCut > 0) and string.sub(str, 1, bestCut) or ""
+    if bestOpenColors > 0 then
+        result = result .. string.rep("|r", bestOpenColors)
     end
     return result
 end
@@ -186,22 +300,24 @@ function FR:IsBlacklistedTrader(name)
 end
 
 -- Monotonic Audit & Counter Invariant (Ruling 4.2 - Claude Fable 5.1)
-function FR:OnRecordAppended(domain, record)
+function FR:OnRecordAppended(domain, recordOrSeq)
     if not self.savedVars or not self.savedVars.audit or not self.savedVars.audit.domains then return end
     local a = self.savedVars.audit.domains[domain]
     if not a then return end
 
-    if a.scan then
-        -- A rebuild is in flight. Buffer for post-scan drain.
-        if record.seq and a.scan.ceiling and record.seq > a.scan.ceiling then
-            a.scan.pending[#a.scan.pending + 1] = record.seq
+    local seq = type(recordOrSeq) == "table" and recordOrSeq.seq or tonumber(recordOrSeq)
+    local scan = self._auditScans and self._auditScans[domain]
+    if scan then
+        -- A rebuild is in flight in volatile RAM. Buffer for post-scan drain.
+        if seq and scan.ceiling and seq > scan.ceiling then
+            scan.pending[#scan.pending + 1] = seq
         end
         return
     end
 
-    if record.seq and record.seq > (a.watermark or 0) then
+    if seq and seq > (a.watermark or 0) then
         -- Watermark assigned FIRST so any transient error under-counts rather than over-counts
-        a.watermark = record.seq
+        a.watermark = seq
         a.counter = (a.counter or 0) + 1
     end
 end
@@ -213,12 +329,13 @@ function FR:GetCount(domain)
     local a = self.savedVars.audit.domains[domain]
     if not a then return 0, false end
 
+    local scan = self._auditScans and self._auditScans[domain]
     if a.valid and a.counter then
-        return a.counter, a.scan ~= nil
+        return a.counter, scan ~= nil
     end
 
     -- If not valid and not already scanning, trigger background rebuild
-    if not a.scan and self.BeginRebuild then
+    if not scan and self.BeginRebuild then
         self:BeginRebuild(domain)
     end
     return a.counter or 0, true
@@ -386,6 +503,26 @@ function FR:IsCategoryLinkedCached(guildId, category)
     return false
 end
 
+local function CompareId64Strings(aStr, bStr)
+    local sa = tostring(aStr or ""):gsub("^0+", "")
+    local sb = tostring(bStr or ""):gsub("^0+", "")
+    if #sa ~= #sb then
+        return (#sa > #sb) and 1 or -1
+    end
+    if sa == sb then return 0 end
+    return (sa > sb) and 1 or -1
+end
+
+local function KioskNamesMatch(a, b)
+    if not a or a == "" or not b or b == "" then return false end
+    local ca = string.lower(tostring(a)):gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local cb = string.lower(tostring(b)):gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if ca == cb then return true end
+    local ta = ca:match("^(.-)%s+in%s+.+$") or ca
+    local tb = cb:match("^(.-)%s+in%s+.+$") or cb
+    return ta == tb
+end
+
 function FR:AddSale(event, guildId)
     local info = event:GetEventInfo()
     if not info then return false end
@@ -421,7 +558,8 @@ function FR:AddSale(event, guildId)
         local rawLinkName = GetItemLinkName(itemLink) or ""
         local linkName = rawLinkName:gsub("%^.*$", ""):gsub('["\r\n]', '')
         if linkName ~= "" then
-            itemLink = itemLink:gsub("|h|h", "|h[" .. linkName .. "]|h")
+            local safeLinkName = linkName:gsub("%%", "%%%%")
+            itemLink = itemLink:gsub("|h|h", "|h[" .. safeLinkName .. "]|h")
         end
     end
     local eventTime = event:GetEventTimestampS() or GetTimeStamp()
@@ -464,11 +602,47 @@ function FR:AddSale(event, guildId)
     self:OnRecordAppended("sales", saleRecord)
     self.savedVars.totalSalesGold = (self.savedVars.totalSalesGold or 0) + price
 
-    -- Invalidate bump telemetry and member sales caches
+    -- Invalidate member sales cache and update bump telemetry incrementally in O(1)
     self._memberSalesCache = nil
     local lastBump = self.savedVars.lastBumpTime or self.savedVars.lastBumpTs or 0
-    if lastBump > 0 and eventTime >= lastBump then
-        self._bumpTelemetryCache = nil
+    local inc = self._bumpIncremental
+    if lastBump > 0 and inc and inc.lastBump == lastBump then
+        local salePrice = tonumber(price) or 0
+        if eventTime >= lastBump then
+            inc.totalSalesSince = inc.totalSalesSince + 1
+            inc.totalGoldSince = inc.totalGoldSince + salePrice
+            local gEntry = inc.guilds[guildId]
+            if not gEntry then
+                gEntry = {
+                    name = guildName or ("Guild " .. tostring(guildId)),
+                    salesSince = 0,
+                    goldSince = 0,
+                    salesPre = 0,
+                    goldPre = 0,
+                }
+                inc.guilds[guildId] = gEntry
+            end
+            gEntry.salesSince = gEntry.salesSince + 1
+            gEntry.goldSince = gEntry.goldSince + salePrice
+            inc.dirty = true
+        elseif eventTime >= (lastBump - (inc.baselineDuration or 0)) and eventTime < lastBump then
+            inc.totalSalesPre = inc.totalSalesPre + 1
+            inc.totalGoldPre = inc.totalGoldPre + salePrice
+            local gEntry = inc.guilds[guildId]
+            if not gEntry then
+                gEntry = {
+                    name = guildName or ("Guild " .. tostring(guildId)),
+                    salesSince = 0,
+                    goldSince = 0,
+                    salesPre = 0,
+                    goldPre = 0,
+                }
+                inc.guilds[guildId] = gEntry
+            end
+            gEntry.salesPre = gEntry.salesPre + 1
+            gEntry.goldPre = gEntry.goldPre + salePrice
+            inc.dirty = true
+        end
     end
 
     -- Keep track of latest event ID and linked cursor timestamp for this guild
@@ -488,8 +662,7 @@ function FR:AddSale(event, guildId)
             if LibHistoire and LibHistoire.CompareEventIds then
                 isNewer = LibHistoire:CompareEventIds(eventIdStr, currentLast) > 0
             else
-                local a, b = tonumber(eventIdStr), tonumber(currentLast)
-                isNewer = a and b and a > b
+                isNewer = CompareId64Strings(eventIdStr, currentLast) > 0
             end
         end
         if isNewer then
@@ -574,10 +747,16 @@ function FR:AddKioskBid(event, guildId)
     local amount = info.amount or 0
     local kioskName = info.kioskName or "Unknown Kiosk"
 
-    -- Remove any synthetic "active_*" bid entry for the same guildId and amount
+    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, trade week, and amount
     if not tostring(eventIdStr):find("^active_") then
+        local evWeek = self:GetTuesdayTradeWeek(eventTime)
         for k, existingBid in pairs(self.savedVars.staff.bids) do
-            if tostring(k):find("^active_") and existingBid.guildId == guildId and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0) then
+            if tostring(k):find("^active_")
+                and existingBid.guildId == guildId
+                and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0)
+                and KioskNamesMatch(existingBid.kioskName, kioskName)
+                and self:GetTuesdayTradeWeek(tonumber(existingBid.timestamp) or eventTime) == evWeek
+            then
                 self.savedVars.staff.bids[k] = nil
             end
         end
@@ -632,13 +811,37 @@ function FR:AddKioskBidRefund(event, guildId)
         amount = amount,
     }
 
-    -- Mark matching pending bid as Refunded (Lost)
+    -- Mark only the single best matching pending bid from the same bidding cycle as Refunded (Lost)
     if self.savedVars.staff.bids then
+        local refundWeekStart = self:GetTuesdayTradeWeek(eventTime)
+        local bestBid = nil
+        local bestExactAmt = false
+        local bestTs = -1
         for _, bid in pairs(self.savedVars.staff.bids) do
-            if bid.guildId == guildId and bid.kioskName == kioskName and bid.status == "Pending" and bid.timestamp <= eventTime then
-                bid.status = "Refunded (Lost)"
-                bid.refundTime = eventTime
+            if bid.guildId == guildId
+                and KioskNamesMatch(bid.kioskName, kioskName)
+                and bid.status == "Pending"
+            then
+                local bidTs = tonumber(bid.timestamp) or 0
+                if bidTs <= eventTime then
+                    local bidWeekStart, bidWeekEnd = self:GetTuesdayTradeWeek(bidTs)
+                    if bidWeekStart == refundWeekStart or bidWeekEnd == refundWeekStart then
+                        local isExactAmt = (tonumber(amount) or 0) > 0 and (tonumber(bid.amount) or 0) == (tonumber(amount) or 0)
+                        if not bestBid
+                            or (isExactAmt and not bestExactAmt)
+                            or (isExactAmt == bestExactAmt and bidTs > bestTs)
+                        then
+                            bestBid = bid
+                            bestExactAmt = isExactAmt
+                            bestTs = bidTs
+                        end
+                    end
+                end
             end
+        end
+        if bestBid then
+            bestBid.status = "Refunded (Lost)"
+            bestBid.refundTime = eventTime
         end
     end
 
@@ -663,10 +866,16 @@ function FR:AddKioskPurchase(event, guildId)
     local amount = info.amount or 0
     local kioskName = info.kioskName or "Unknown Kiosk"
 
-    -- Remove any synthetic "active_*" bid entry for the same guildId and amount
+    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, trade week, and amount
     if not tostring(eventIdStr):find("^active_") then
+        local evWeek = self:GetTuesdayTradeWeek(eventTime)
         for k, existingBid in pairs(self.savedVars.staff.bids) do
-            if tostring(k):find("^active_") and existingBid.guildId == guildId and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0) then
+            if tostring(k):find("^active_")
+                and existingBid.guildId == guildId
+                and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0)
+                and KioskNamesMatch(existingBid.kioskName, kioskName)
+                and self:GetTuesdayTradeWeek(tonumber(existingBid.timestamp) or eventTime) == evWeek
+            then
                 self.savedVars.staff.bids[k] = nil
             end
         end
@@ -694,6 +903,28 @@ end
 function FR:PruneExpiredData(isManual)
     if not self.savedVars or not self.savedVars.sales then return 0 end
 
+    -- Cancel any in-flight volatile audit rebuild scans BEFORE deleting keys from sales/deposits
+    -- so Lua 5.1 next(records, s.iter) can never hit an invalidated table key.
+    local cancelledDomains = {}
+    local function CancelActiveAuditScan(domain)
+        local domains = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains
+        local a = domains and domains[domain]
+        if a and a.scan ~= nil then
+            a.scan = nil
+        end
+        if self._auditScans and self._auditScans[domain] then
+            EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. domain)
+            self._auditScans[domain] = nil
+            if a then
+                a.valid = false
+                a.generation = (a.generation or 0) + 1
+            end
+            cancelledDomains[domain] = true
+        end
+    end
+    CancelActiveAuditScan("sales")
+    CancelActiveAuditScan("deposits")
+
     local historyDepthDays = tonumber(self.savedVars.historyDepthDays) or 30
     local cutoff = GetTimeStamp() - (historyDepthDays * 86400)
     local prunedSalesCount = 0
@@ -710,6 +941,8 @@ function FR:PruneExpiredData(isManual)
 
     if prunedSalesCount > 0 then
         self._salesByGuild = nil
+        self._bumpIncremental = nil
+        self._bumpTelemetryCache = nil
     end
     if prunedSalesGold > 0 then
         self.savedVars.totalSalesGold = math.max(0, (tonumber(self.savedVars.totalSalesGold) or 0) - prunedSalesGold)
@@ -731,8 +964,12 @@ function FR:PruneExpiredData(isManual)
             self._depositsByGuild = nil
         end
     end
-    for _, tbl in ipairs({ self.savedVars.staff and self.savedVars.staff.bids, self.savedVars.staff and self.savedVars.staff.bidRefunds }) do
-        if tbl then
+    if self.savedVars.staff then
+        local staffBidTables = {}
+        if self.savedVars.staff.bids then staffBidTables[#staffBidTables + 1] = self.savedVars.staff.bids end
+        if self.savedVars.staff.bidRefunds then staffBidTables[#staffBidTables + 1] = self.savedVars.staff.bidRefunds end
+        for i = 1, #staffBidTables do
+            local tbl = staffBidTables[i]
             for id, entry in pairs(tbl) do
                 local ts = tonumber(entry and entry.timestamp)
                 if ts and ts < cutoff then
@@ -751,21 +988,32 @@ function FR:PruneExpiredData(isManual)
     if prunedSalesCount > 0 then
         self._memberSalesCache = nil
     end
+
+    -- Update audit counters/generations and restart rebuilds for pruned or cancelled domains
+    if self.savedVars and self.savedVars.audit and self.savedVars.audit.domains then
+        local salesDomain = self.savedVars.audit.domains.sales
+        if salesDomain and (prunedSalesCount > 0 or cancelledDomains.sales) then
+            if prunedSalesCount > 0 then
+                salesDomain.counter = math.max(0, (salesDomain.counter or 0) - prunedSalesCount)
+                salesDomain.generation = (salesDomain.generation or 0) + 1
+            end
+            salesDomain.valid = false
+            if self.BeginRebuild then self:BeginRebuild("sales") end
+        end
+        local depDomain = self.savedVars.audit.domains.deposits
+        if depDomain and (prunedDepositCount > 0 or cancelledDomains.deposits) then
+            if prunedDepositCount > 0 then
+                depDomain.counter = math.max(0, (depDomain.counter or 0) - prunedDepositCount)
+                depDomain.generation = (depDomain.generation or 0) + 1
+            end
+            depDomain.valid = false
+            if self.BeginRebuild then self:BeginRebuild("deposits") end
+        end
+    end
+
     local totalPruned = prunedSalesCount + prunedStaffCount
     if totalPruned > 0 then
         if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("prune") end
-        if self.savedVars and self.savedVars.audit and self.savedVars.audit.domains then
-            if self.savedVars.audit.domains.sales and prunedSalesCount > 0 then
-                local a = self.savedVars.audit.domains.sales
-                a.counter = math.max(0, (a.counter or 0) - prunedSalesCount)
-                a.generation = (a.generation or 0) + 1
-            end
-            if self.savedVars.audit.domains.deposits and prunedDepositCount > 0 then
-                local d = self.savedVars.audit.domains.deposits
-                d.counter = math.max(0, (d.counter or 0) - prunedDepositCount)
-                d.generation = (d.generation or 0) + 1
-            end
-        end
 
         local msg = string.format("Pruning Engine: Purged %s expired records (> %d days old).",
             ColorText(ZO_LocalizeDecimalNumber(totalPruned), "FFD700"), historyDepthDays)
@@ -910,6 +1158,9 @@ function FR:ScanOwnedKiosks()
             found = found + 1
         end
     end
+    if self.savedVars then
+        self.savedVars.kiosksLastScanned = nowTs
+    end
     return found
 end
 
@@ -987,11 +1238,24 @@ function FR:TakeRosterSnapshot(targetGuildId, onlyRedfur)
 end
 
 function FR:TakeRosterSnapshotAsync(targetGuildId, onlyRedfur)
+    local targetSet = nil
+    if type(targetGuildId) == "table" then
+        targetSet = {}
+        for k, v in pairs(targetGuildId) do
+            if type(v) == "number" then
+                targetSet[v] = true
+            elseif v == true and type(k) == "number" then
+                targetSet[k] = true
+            end
+        end
+    end
+
     local queue = {}
     local numGuilds = GetNumGuilds()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        if (not targetGuildId or targetGuildId == guildId) and (not onlyRedfur or self:IsRedfurGuild(guildId)) then
+        local matchesTarget = (not targetGuildId) or (targetSet and targetSet[guildId]) or (targetGuildId == guildId)
+        if matchesTarget and (not onlyRedfur or self:IsRedfurGuild(guildId)) then
             queue[#queue + 1] = guildId
         end
     end
@@ -1023,12 +1287,34 @@ function FR:TakeRosterSnapshotAsync(targetGuildId, onlyRedfur)
 end
 
 function FR:ScheduleRosterSnapshot(delayMs, targetGuildId)
+    self._pendingRosterSnapGuilds = self._pendingRosterSnapGuilds or {}
+    if targetGuildId == nil then
+        self._pendingRosterSnapAll = true
+    else
+        self._pendingRosterSnapGuilds[targetGuildId] = true
+    end
+
     local evName = FR.name .. "_DebouncedRosterSnap"
     EVENT_MANAGER:UnregisterForUpdate(evName)
     EVENT_MANAGER:RegisterForUpdate(evName, tonumber(delayMs) or 2500, function()
         EVENT_MANAGER:UnregisterForUpdate(evName)
-        if FR.savedVars then
-            FR:TakeRosterSnapshotAsync(targetGuildId)
+        local doAll = FR._pendingRosterSnapAll
+        local pending = FR._pendingRosterSnapGuilds
+        FR._pendingRosterSnapAll = false
+        FR._pendingRosterSnapGuilds = {}
+        if not FR.savedVars then return end
+        if doAll then
+            FR:TakeRosterSnapshotAsync(nil)
+        elseif pending then
+            local queue = {}
+            for gId in pairs(pending) do
+                queue[#queue + 1] = gId
+            end
+            if #queue == 1 then
+                FR:TakeRosterSnapshotAsync(queue[1])
+            elseif #queue > 1 then
+                FR:TakeRosterSnapshotAsync(queue)
+            end
         end
     end)
 end
@@ -1055,7 +1341,11 @@ function FR:AuditInactives(guildIndex, minDays)
         if not isOnline and (secsSinceLogoff or 0) >= cutoffSecs then
             local days = math.floor((secsSinceLogoff or 0) / 86400)
             local rankName = GetGuildRankCustomName(guildId, rankIndex)
-            table.insert(inactives, { name = name, days = days, rank = rankName, note = note })
+            if not rankName or rankName == "" then
+                rankName = GetDefaultGuildRankName and GetDefaultGuildRankName(guildId, rankIndex) or "Member"
+            end
+            local safeNote = (note or ""):gsub("[{}]", ""):sub(1, 250)
+            table.insert(inactives, { name = name, days = days, rank = rankName, note = safeNote })
         end
     end
 
@@ -1460,16 +1750,9 @@ function FR:FixLibHistoire()
                     if cache.GetRequestMode and cache.SetRequestMode and cache:GetRequestMode() == "off" then
                         cache:SetRequestMode("auto")
                     end
-                else
-                    -- No permission/privilege for this category: ensure category is OFF so LibHistoire doesn't hammer server
-                    if cache.GetRequestMode and cache.SetRequestMode and cache:GetRequestMode() ~= "off" then
-                        cache:SetRequestMode("off")
-                    end
-                    -- Clean up any stuck pending request for this forbidden category
-                    if cache.DestroyRequest and cache.request then
-                        cache:DestroyRequest()
-                    end
                 end
+                -- NOTE: Never mutate LibHistoire's shared CategoryCache request mode ("off"/DestroyRequest)
+                -- when FissalRelay skips a guild/category, so other addons (MM/ATT) keep syncing cleanly.
             end
         end
     end
@@ -1622,72 +1905,106 @@ function FR:GetBumpTelemetryDetails()
     local lastBump = self.savedVars and (self.savedVars.lastBumpTime or self.savedVars.lastBumpTs) or 0
     if not lastBump or lastBump == 0 then
         self._bumpTelemetryCache = nil
+        self._bumpIncremental = nil
         return nil
     end
 
     local now = GetTimeStamp()
-    if self._bumpTelemetryCache and self._bumpTelemetryCache.lastBump == lastBump and (now - (self._bumpTelemetryCache.cachedAt or 0)) < 15 then
-        self._bumpTelemetryCache.data.elapsed = math.max(now - lastBump, 60)
-        return self._bumpTelemetryCache.data
-    end
-
     local elapsed = math.max(now - lastBump, 60)
     local windowHours = elapsed / 3600
     local baselineDuration = math.min(math.max(elapsed, 6 * 3600), 24 * 3600)
     local baselineHours = baselineDuration / 3600
-    local baselineStart = lastBump - baselineDuration
 
-    local guilds = {}
-    local totalSalesSince = 0
-    local totalGoldSince = 0
-    local totalSalesPre = 0
-    local totalGoldPre = 0
+    local inc = self._bumpIncremental
+    local needScan = (not inc)
+        or (inc.lastBump ~= lastBump)
+        or (math.abs(baselineDuration - (inc.baselineDuration or 0)) >= 900)
 
-    local guildNames = {}
-    local numGuilds = GetNumGuilds()
-    for i = 1, numGuilds do
-        local gId = GetGuildId(i)
-        guildNames[gId] = GetGuildName(gId)
+    if not needScan and self._bumpTelemetryCache
+        and self._bumpTelemetryCache.lastBump == lastBump
+        and not inc.dirty
+        and (now - (self._bumpTelemetryCache.cachedAt or 0)) < 15
+    then
+        self._bumpTelemetryCache.data.elapsed = elapsed
+        return self._bumpTelemetryCache.data
     end
 
-    if self.savedVars and self.savedVars.sales then
-        for _, sale in pairs(self.savedVars.sales) do
-            local ts = tonumber(sale.timestamp)
-            local gId = sale.guildId
-            if ts and gId then
-                local price = tonumber(sale.price) or 0
-                if ts >= lastBump and ts <= now then
-                    totalSalesSince = totalSalesSince + 1
-                    totalGoldSince = totalGoldSince + price
-                    if not guilds[gId] then
-                        guilds[gId] = {
-                            name = guildNames[gId] or ("Guild " .. tostring(gId)),
-                            salesSince = 0,
-                            goldSince = 0,
-                            salesPre = 0,
-                            goldPre = 0,
-                        }
+    if needScan then
+        local baselineStart = lastBump - baselineDuration
+        local guilds = {}
+        local totalSalesSince = 0
+        local totalGoldSince = 0
+        local totalSalesPre = 0
+        local totalGoldPre = 0
+
+        local guildNames = {}
+        local numGuilds = GetNumGuilds()
+        for i = 1, numGuilds do
+            local gId = GetGuildId(i)
+            guildNames[gId] = GetGuildName(gId)
+        end
+
+        if self.savedVars and self.savedVars.sales then
+            for _, sale in pairs(self.savedVars.sales) do
+                local ts = tonumber(sale.timestamp)
+                local gId = sale.guildId
+                if ts and gId then
+                    local price = tonumber(sale.price) or 0
+                    if ts >= lastBump and ts <= now then
+                        totalSalesSince = totalSalesSince + 1
+                        totalGoldSince = totalGoldSince + price
+                        local gRec = guilds[gId]
+                        if not gRec then
+                            gRec = {
+                                name = guildNames[gId] or ("Guild " .. tostring(gId)),
+                                salesSince = 0,
+                                goldSince = 0,
+                                salesPre = 0,
+                                goldPre = 0,
+                            }
+                            guilds[gId] = gRec
+                        end
+                        gRec.salesSince = gRec.salesSince + 1
+                        gRec.goldSince = gRec.goldSince + price
+                    elseif ts >= baselineStart and ts < lastBump then
+                        totalSalesPre = totalSalesPre + 1
+                        totalGoldPre = totalGoldPre + price
+                        local gRec = guilds[gId]
+                        if not gRec then
+                            gRec = {
+                                name = guildNames[gId] or ("Guild " .. tostring(gId)),
+                                salesSince = 0,
+                                goldSince = 0,
+                                salesPre = 0,
+                                goldPre = 0,
+                            }
+                            guilds[gId] = gRec
+                        end
+                        gRec.salesPre = gRec.salesPre + 1
+                        gRec.goldPre = gRec.goldPre + price
                     end
-                    guilds[gId].salesSince = guilds[gId].salesSince + 1
-                    guilds[gId].goldSince = guilds[gId].goldSince + price
-                elseif ts >= baselineStart and ts < lastBump then
-                    totalSalesPre = totalSalesPre + 1
-                    totalGoldPre = totalGoldPre + price
-                    if not guilds[gId] then
-                        guilds[gId] = {
-                            name = guildNames[gId] or ("Guild " .. tostring(gId)),
-                            salesSince = 0,
-                            goldSince = 0,
-                            salesPre = 0,
-                            goldPre = 0,
-                        }
-                    end
-                    guilds[gId].salesPre = guilds[gId].salesPre + 1
-                    guilds[gId].goldPre = guilds[gId].goldPre + price
                 end
             end
         end
+
+        inc = {
+            lastBump = lastBump,
+            baselineDuration = baselineDuration,
+            totalSalesSince = totalSalesSince,
+            totalGoldSince = totalGoldSince,
+            totalSalesPre = totalSalesPre,
+            totalGoldPre = totalGoldPre,
+            guilds = guilds,
+            dirty = false,
+        }
+        self._bumpIncremental = inc
+    else
+        inc.dirty = false
     end
+
+    local totalSalesSince = inc.totalSalesSince or 0
+    local totalGoldSince = inc.totalGoldSince or 0
+    local totalSalesPre = inc.totalSalesPre or 0
 
     local rateSince = totalSalesSince / windowHours
     local ratePre = totalSalesPre / baselineHours
@@ -1699,7 +2016,7 @@ function FR:GetBumpTelemetryDetails()
     end
 
     local guildList = {}
-    for gId, gData in pairs(guilds) do
+    for gId, gData in pairs(inc.guilds) do
         local gRateSince = gData.salesSince / windowHours
         local gRatePre = gData.salesPre / baselineHours
         local gLift = 0
@@ -1708,11 +2025,17 @@ function FR:GetBumpTelemetryDetails()
         elseif gData.salesSince > 0 then
             gLift = 100
         end
-        gData.guildId = gId
-        gData.rateSince = gRateSince
-        gData.ratePre = gRatePre
-        gData.lift = gLift
-        table.insert(guildList, gData)
+        table.insert(guildList, {
+            guildId = gId,
+            name = gData.name,
+            salesSince = gData.salesSince,
+            goldSince = gData.goldSince,
+            salesPre = gData.salesPre,
+            goldPre = gData.goldPre,
+            rateSince = gRateSince,
+            ratePre = gRatePre,
+            lift = gLift,
+        })
     end
     table.sort(guildList, function(a, b) return a.salesSince > b.salesSince end)
 
@@ -1739,39 +2062,34 @@ function FR:ResolveBidStatus(bid)
     if not bid then return "Unknown", "888888" end
     local now = GetTimeStamp()
     local bidTs = tonumber(bid.timestamp) or now
-    local weekStart, weekEnd = self:GetTuesdayTradeWeek(bidTs)
+    local _, weekEnd = self:GetTuesdayTradeWeek(bidTs)
+    local curWeekStart = self:GetTuesdayTradeWeek(now)
     local isPastReset = (now >= weekEnd)
 
     if bid.status and string.find(bid.status, "Direct Purchase") then
         return "Direct Purchase (Won)", "59E08A"
     end
 
-    local ownedTrader = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(bid.guildId)
-    local isMatchingOwned = false
-    if ownedTrader and ownedTrader ~= "" and bid.kioskName and bid.kioskName ~= "" then
-        local cleanOwned = string.lower(ownedTrader)
-        local cleanBid = string.lower(bid.kioskName)
-        if cleanBid == cleanOwned or string.find(cleanBid, cleanOwned, 1, true) or string.find(cleanOwned, cleanBid, 1, true) then
-            isMatchingOwned = true
-        end
+    -- Check explicit refund status / refundTime BEFORE current kiosk ownership inference
+    if (bid.status and string.find(bid.status, "Refund")) or bid.refundTime then
+        return "Refunded (Outbid)", "888888"
     end
 
     if isPastReset then
-        if isMatchingOwned then
-            return "Won (Active Trader)", "59E08A"
-        elseif bid.status and string.find(bid.status, "Refund") then
-            return "Refunded (Outbid)", "888888"
-        elseif bid.refundTime then
-            return "Refunded (Outbid)", "888888"
-        else
+        -- Only infer "Won (Active Trader)" from current live ownership for the immediately concluded round
+        local isImmediatelyConcluded = (weekEnd == curWeekStart)
+        if isImmediatelyConcluded then
+            local ownedTrader = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(bid.guildId)
+            if ownedTrader and ownedTrader ~= "" and bid.kioskName and bid.kioskName ~= "" then
+                if KioskNamesMatch(bid.kioskName, ownedTrader) then
+                    return "Won (Active Trader)", "59E08A"
+                end
+            end
             return "Closed (Awaiting Refund)", "FFCC00"
         end
+        return "Closed (Past Cycle)", "888888"
     else
-        if bid.status and string.find(bid.status, "Refund") then
-            return "Refunded (Outbid)", "888888"
-        else
-            return "Active Bid (Pending Reset)", "00FFCC"
-        end
+        return "Active Bid (Pending Reset)", "00FFCC"
     end
 end
 
@@ -1804,8 +2122,15 @@ function FR:UpdateCategorySyncTelemetry()
             local lastLinked = bankCache.GetLastLinkedTime and bankCache:GetLastLinkedTime() or 0
             if hasLinked and lastLinked == 0 then lastLinked = now end
 
-            local _, oldestEventTime = bankCache.GetOldestManagedEventInfo and bankCache:GetOldestManagedEventInfo() or nil
-            local _, newestEventTime = bankCache.GetNewestManagedEventInfo and bankCache:GetNewestManagedEventInfo() or nil
+            local oldestEventTime, newestEventTime = 0, 0
+            if bankCache.GetOldestManagedEventInfo then
+                local _, ts = bankCache:GetOldestManagedEventInfo()
+                oldestEventTime = ts or 0
+            end
+            if bankCache.GetNewestManagedEventInfo then
+                local _, ts = bankCache:GetNewestManagedEventInfo()
+                newestEventTime = ts or 0
+            end
             local isGreenBar = hasLinked and (not isProcessing) and (not hasPending)
 
             bankData = {
@@ -1814,8 +2139,8 @@ function FR:UpdateCategorySyncTelemetry()
                 isProcessing = isProcessing,
                 hasPendingRequest = hasPending,
                 lastLinkedTime = lastLinked,
-                oldestManagedEventTime = oldestEventTime or 0,
-                newestManagedEventTime = newestEventTime or 0,
+                oldestManagedEventTime = oldestEventTime,
+                newestManagedEventTime = newestEventTime,
                 isGreenBar = isGreenBar,
                 updatedAt = now,
             }
@@ -1845,8 +2170,15 @@ function FR:UpdateCategorySyncTelemetry()
             local lastLinked = traderCache.GetLastLinkedTime and traderCache:GetLastLinkedTime() or 0
             if hasLinked and lastLinked == 0 then lastLinked = now end
 
-            local _, oldestEventTime = traderCache.GetOldestManagedEventInfo and traderCache:GetOldestManagedEventInfo() or nil
-            local _, newestEventTime = traderCache.GetNewestManagedEventInfo and traderCache:GetNewestManagedEventInfo() or nil
+            local oldestEventTime, newestEventTime = 0, 0
+            if traderCache.GetOldestManagedEventInfo then
+                local _, ts = traderCache:GetOldestManagedEventInfo()
+                oldestEventTime = ts or 0
+            end
+            if traderCache.GetNewestManagedEventInfo then
+                local _, ts = traderCache:GetNewestManagedEventInfo()
+                newestEventTime = ts or 0
+            end
             local isGreenBar = hasLinked and (not isProcessing) and (not hasPending)
 
             traderData = {
@@ -1855,8 +2187,8 @@ function FR:UpdateCategorySyncTelemetry()
                 isProcessing = isProcessing,
                 hasPendingRequest = hasPending,
                 lastLinkedTime = lastLinked,
-                oldestManagedEventTime = oldestEventTime or 0,
-                newestManagedEventTime = newestEventTime or 0,
+                oldestManagedEventTime = oldestEventTime,
+                newestManagedEventTime = newestEventTime,
                 isGreenBar = isGreenBar,
                 updatedAt = now,
             }
@@ -2017,7 +2349,7 @@ function FR:PumpLibHistoire(isManual)
     end
 
     self:UpdateCategorySyncTelemetry()
-    if self.UpdateHUD then self:UpdateHUD() end
+    self:MarkHudDirty()
     return unlinkedCount
 end
 
@@ -2058,6 +2390,21 @@ function FR:SetupProcessors()
     end
 
     local numGuilds = GetNumGuilds()
+    local activeGuildIds = {}
+    for i = 1, numGuilds do
+        activeGuildIds[GetGuildId(i)] = true
+    end
+
+    -- Clean up orphaned processors for guilds the player has left
+    for key, proc in pairs(self.processors) do
+        local gIdStr = tostring(key):match("_(%d+)$")
+        local gId = tonumber(gIdStr)
+        if gId and not activeGuildIds[gId] then
+            if proc and proc.Stop then pcall(function() proc:Stop() end) end
+            self.processors[key] = nil
+        end
+    end
+
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
 
@@ -2095,21 +2442,12 @@ function FR:SetupProcessors()
                 end
             end
         else
-            -- Non-trading guild or trader tracking disabled: clean up processor & turn off LibHistoire cache
+            -- Non-trading guild or trader tracking disabled: stop only FissalRelay's own processor
+            -- (never disable LibHistoire's shared CategoryCache for other addons)
             if self.processors["trader_" .. guildId] then
                 local proc = self.processors["trader_" .. guildId]
                 if proc.Stop then proc:Stop() end
                 self.processors["trader_" .. guildId] = nil
-            end
-
-            if LibHistoire.internal and LibHistoire.internal.historyCache then
-                local cache = LibHistoire.internal.historyCache:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_TRADER)
-                if cache and cache.SetRequestMode then
-                    cache:SetRequestMode("off")
-                    if cache.DestroyRequest and cache.request then
-                        cache:DestroyRequest()
-                    end
-                end
             end
         end
 
@@ -2151,22 +2489,11 @@ function FR:SetupProcessors()
                 end
             end
         else
-            -- If bank processor was previously active on this guild, stop and clean it up
+            -- Stop only FissalRelay's own bank processor; never disable LibHistoire's shared cache
             if self.processors["bank_" .. guildId] then
                 local bankProc = self.processors["bank_" .. guildId]
                 if bankProc.Stop then bankProc:Stop() end
                 self.processors["bank_" .. guildId] = nil
-            end
-
-            -- Ensure request mode is OFF in LibHistoire
-            if LibHistoire.internal and LibHistoire.internal.historyCache then
-                local cache = LibHistoire.internal.historyCache:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY)
-                if cache and cache.SetRequestMode then
-                    cache:SetRequestMode("off")
-                    if cache.DestroyRequest and cache.request then
-                        cache:DestroyRequest()
-                    end
-                end
             end
         end
     end
@@ -2207,12 +2534,43 @@ end
      TTC GUILD BUMPER SCAN ENGINE
 ========================================================================= ]]--
 
+function FR:GetTradingHouseGuilds()
+    local list = {}
+    local numTH = GetNumTradingHouseGuilds and GetNumTradingHouseGuilds() or 0
+    if numTH > 0 and GetTradingHouseGuildDetails then
+        for i = 1, numTH do
+            local gId, gName = GetTradingHouseGuildDetails(i)
+            if gId and gId > 0 then
+                table.insert(list, {
+                    id = gId,
+                    name = (gName and gName ~= "") and gName or (GetGuildName(gId) or ("Guild " .. tostring(i))),
+                })
+            end
+        end
+    else
+        local numGuilds = GetNumGuilds and GetNumGuilds() or 0
+        for i = 1, numGuilds do
+            local gId = GetGuildId(i)
+            if gId and gId > 0 then
+                local hasStore = (not DoesGuildHavePrivilege) or DoesGuildHavePrivilege(gId, GUILD_PRIVILEGE_TRADING_HOUSE)
+                if hasStore then
+                    table.insert(list, {
+                        id = gId,
+                        name = GetGuildName(gId) or ("Guild " .. tostring(i)),
+                    })
+                end
+            end
+        end
+    end
+    return list
+end
+
 function FR:IsGuildBumpSelected(guildId)
     if not self.savedVars or not self.savedVars.settings.bumpGuilds then return true end
     local val = self.savedVars.settings.bumpGuilds[guildId]
     if val == nil then
         local kiosk = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(guildId)
-        return kiosk ~= nil
+        return kiosk ~= nil and kiosk ~= ""
     end
     return val == true
 end
@@ -2239,10 +2597,27 @@ function FR:EnsureBorderlessForBump()
     if okGet and tostring(curMode) == exclusiveVal then
         local okSet = pcall(SetSetting, SETTING_TYPE_GRAPHICS, GRAPHICS_SETTING_FULLSCREEN, borderlessVal)
         if okSet then
+            self._bumperSwitchedFromExclusive = true
             if ApplySettings then pcall(ApplySettings) end
             PrintChat("|c59E08AAlt-Tab Safe Mode:|r Switched display from Exclusive Fullscreen to |c00FFCCBorderless Windowed Fullscreen|r so you can freely Alt-Tab while bumping!")
             return true
         end
+    end
+    return false
+end
+
+function FR:RestoreDisplayModeAfterBump()
+    if not self._bumperSwitchedFromExclusive then return false end
+    self._bumperSwitchedFromExclusive = false
+    if not SetSetting or not SETTING_TYPE_GRAPHICS or not GRAPHICS_SETTING_FULLSCREEN then
+        return false
+    end
+    local exclusiveVal = tostring(FULLSCREEN_MODE_FULLSCREEN_EXCLUSIVE ~= nil and FULLSCREEN_MODE_FULLSCREEN_EXCLUSIVE or 2)
+    local okSet = pcall(SetSetting, SETTING_TYPE_GRAPHICS, GRAPHICS_SETTING_FULLSCREEN, exclusiveVal)
+    if okSet then
+        if ApplySettings then pcall(ApplySettings) end
+        PrintChat("|c00FFCCAlt-Tab Safe Mode:|r Restored display back to Exclusive Fullscreen.")
+        return true
     end
     return false
 end
@@ -2323,8 +2698,8 @@ function FR:OnBumperTick()
 end
 
 function FR:StartBump()
-    if self.isBumping then
-        PrintChat("Bumping is already active. Click [Cancel] to halt.")
+    if self.isBumping or self.isWaitingForLibHistoireReload then
+        PrintChat("Bumping or auto-reload is already active. Click [Cancel] to halt.")
         return
     end
 
@@ -2344,24 +2719,19 @@ function FR:StartBump()
         TamrielTradeCentre.Settings.EnableAutoRecordStoreEntries = true
     end
 
-    -- Automatically switch Exclusive Fullscreen -> Borderless Windowed Fullscreen if enabled
-    self:EnsureBorderlessForBump()
-
     local queue = {}
-    local numTradingGuilds = GetNumTradingHouseGuilds()
+    local numTradingGuilds = GetNumTradingHouseGuilds and GetNumTradingHouseGuilds() or 0
 
     if numTradingGuilds <= 1 then
         local guildId, guildName = GetCurrentTradingHouseGuildDetails()
         if guildId and guildId ~= 0 then
-            table.insert(queue, { id = guildId, name = guildName })
+            table.insert(queue, { id = guildId, name = guildName or (GetGuildName(guildId) or "Guild") })
         end
     else
-        local numGuilds = GetNumGuilds()
-        for i = 1, numGuilds do
-            local gId = GetGuildId(i)
-            local gName = GetGuildName(gId)
-            if self:IsGuildBumpSelected(gId) then
-                table.insert(queue, { id = gId, name = gName })
+        local thGuilds = self:GetTradingHouseGuilds()
+        for _, g in ipairs(thGuilds) do
+            if self:IsGuildBumpSelected(g.id) then
+                table.insert(queue, { id = g.id, name = g.name })
             end
         end
     end
@@ -2370,6 +2740,9 @@ function FR:StartBump()
         PrintChat("No guilds selected to bump. Check at least one guild in the Bumper panel.")
         return
     end
+
+    -- Automatically switch Exclusive Fullscreen -> Borderless Windowed Fullscreen if enabled
+    self:EnsureBorderlessForBump()
 
     self.bumpQueue = queue
     self.currentBumpIndex = 1
@@ -2385,10 +2758,12 @@ end
 
 function FR:CancelBump(reason)
     self:StopBumperTicker()
+    self._bumperReloadToken = (self._bumperReloadToken or 0) + 1
     if self.isBumping or self.isWaitingForLibHistoireReload then
         self.isBumping = false
         self.isWaitingForLibHistoireReload = false
         self.bumpQueue = {}
+        self:RestoreDisplayModeAfterBump()
         local msg = reason and string.format("TTC Bumping halted (%s).", reason) or "TTC Bumping / Auto-reload halted by user."
         PrintChat(msg)
         if self.UpdateBumperUI then self:UpdateBumperUI("Bumping halted.") end
@@ -2441,18 +2816,33 @@ end
 
 function FR:TriggerBumperAutoReload()
     local waitForLH = self.savedVars and self.savedVars.settings and self.savedVars.settings.bumperWaitForLibHistoire
+    self._bumperReloadToken = (self._bumperReloadToken or 0) + 1
+    local reloadToken = self._bumperReloadToken
     self.isWaitingForLibHistoireReload = true
     self.autoReloadStartTime = GetTimeStamp()
 
+    local combatWarned = false
     local function DoReload()
-        if not self.isWaitingForLibHistoireReload then return end
+        if not self.isWaitingForLibHistoireReload or self._bumperReloadToken ~= reloadToken then return end
+        if IsUnitInCombat and IsUnitInCombat("player") then
+            if not combatWarned then
+                combatWarned = true
+                PrintChat("|cFF9900In combat:|r Deferring TTC auto-reload until combat ends (click Cancel to abort)...")
+                if self.UpdateBumperUI then
+                    self:UpdateBumperUI("|cFF9900In combat — reload deferred...|r")
+                end
+            end
+            zo_callLater(DoReload, 2000)
+            return
+        end
         self.isWaitingForLibHistoireReload = false
-        PrintChat("|c59E08A[Fissal]|r Reloading UI to upload fresh TTC listings...")
+        self:RestoreDisplayModeAfterBump()
+        PrintChat("|c59E08AReloading UI|r to upload fresh TTC listings...")
         ReloadUI()
     end
 
     if not waitForLH then
-        PrintChat("|c00FFCC[Fissal]|r Bumping complete! Auto-reloading UI in 2 seconds...")
+        PrintChat("|c00FFCCBumping complete!|r Auto-reloading UI in 2 seconds...")
         if self.UpdateBumperUI then
             self:UpdateBumperUI("|c00FFCCReloading UI in 2s...|r")
         end
@@ -2463,7 +2853,7 @@ function FR:TriggerBumperAutoReload()
     -- Check if LibHistoire has active requests or queued events
     local isBusy, numRequests, numEvents = self:HasPendingLibHistoireRequests()
     if not isBusy then
-        PrintChat("|c59E08A[Fissal]|r LibHistoire is fully synchronized. Auto-reloading UI in 2 seconds...")
+        PrintChat("|c59E08ALibHistoire is fully synchronized.|r Auto-reloading UI in 2 seconds...")
         if self.UpdateBumperUI then
             self:UpdateBumperUI("|c59E08ALibHistoire idle. Reloading in 2s...|r")
         end
@@ -2472,13 +2862,13 @@ function FR:TriggerBumperAutoReload()
     end
 
     if type(numRequests) == "string" then
-        PrintChat(string.format("|cFF9900[Fissal]|r Bumping complete! Waiting for LibHistoire to finish linking before reload (%s)...",
+        PrintChat(string.format("|cFF9900Bumping complete!|r Waiting for LibHistoire to finish linking before reload (%s)...",
             numRequests))
         if self.UpdateBumperUI then
             self:UpdateBumperUI(string.format("|cFF9900Waiting for LibHistoire (%s)...|r", numRequests))
         end
     else
-        PrintChat(string.format("|cFF9900[Fissal]|r Bumping complete! Waiting for LibHistoire requests to finish before reload (%d active, %d queued events)...",
+        PrintChat(string.format("|cFF9900Bumping complete!|r Waiting for LibHistoire requests to finish before reload (%d active, %d queued events)...",
             numRequests or 0, numEvents or 0))
         if self.UpdateBumperUI then
             self:UpdateBumperUI(string.format("|cFF9900Waiting for LibHistoire (%d req, %d ev)...|r", numRequests or 0, numEvents or 0))
@@ -2488,19 +2878,19 @@ function FR:TriggerBumperAutoReload()
     -- Poll every 1.5s until clear or 45s safety timeout
     local maxWaitSeconds = 45
     local function CheckLHPoll()
-        if not self.isWaitingForLibHistoireReload then return end
+        if not self.isWaitingForLibHistoireReload or self._bumperReloadToken ~= reloadToken then return end
 
         local elapsed = GetTimeStamp() - self.autoReloadStartTime
         local busy, reqs, evs = self:HasPendingLibHistoireRequests()
 
         if not busy then
-            PrintChat("|c59E08A[Fissal]|r LibHistoire requests complete! Auto-reloading UI now...")
+            PrintChat("|c59E08ALibHistoire requests complete!|r Auto-reloading UI now...")
             if self.UpdateBumperUI then
                 self:UpdateBumperUI("|c59E08ALibHistoire finished! Reloading...|r")
             end
             zo_callLater(DoReload, 1000)
         elseif elapsed >= maxWaitSeconds then
-            PrintChat(string.format("|cFF9900[Fissal]|r LibHistoire wait timeout (%ds reached). Proceeding with UI reload...", maxWaitSeconds))
+            PrintChat(string.format("|cFF9900LibHistoire wait timeout (%ds reached).|r Proceeding with UI reload...", maxWaitSeconds))
             DoReload()
         else
             if self.UpdateBumperUI then
@@ -2524,6 +2914,7 @@ function FR:StepNextBumpGuild()
         self.isBumping = false
         self.savedVars.lastBumpTime = GetTimeStamp()
         self._bumpTelemetryCache = nil
+        self._bumpIncremental = nil
         local bumpedGuilds = {}
         for _, g in ipairs(self.bumpQueue) do
             bumpedGuilds[g.id] = { name = g.name, time = self.savedVars.lastBumpTime }
@@ -2532,12 +2923,13 @@ function FR:StepNextBumpGuild()
         PlayFissalSound()
         PrintChat(string.format("All %d guild(s) successfully bumped! Total %s listings recorded for TTC.",
             #self.bumpQueue, ColorText(ZO_LocalizeDecimalNumber(self.bumpTotalItemsScanned), "FFD700")))
-        if self.UpdateBumperUI then self:UpdateBumperUI() end
 
         local isAutoReload = self.savedVars and self.savedVars.settings and self.savedVars.settings.bumperAutoReload
         if isAutoReload then
             self:TriggerBumperAutoReload()
         else
+            self:RestoreDisplayModeAfterBump()
+            if self.UpdateBumperUI then self:UpdateBumperUI("|c59E08ABump Complete!|r") end
             PrintChat("Hit [ReloadUI] to upload fresh listings to TamrielTradeCentre.")
         end
         return
@@ -2570,10 +2962,15 @@ function FR:ExecuteBumpPage()
 end
 
 function FR:OnTradingHouseSearchResultsForBump()
-    if not self.isBumping then return end
+    if not self.isBumping or self.bumpStepState ~= "awaiting_response" then return end
+
+    local entry = self.bumpQueue[self.currentBumpIndex]
+    local curGuildId = GetCurrentTradingHouseGuildDetails and select(1, GetCurrentTradingHouseGuildDetails()) or nil
+    if entry and curGuildId and curGuildId ~= entry.id then
+        return
+    end
 
     local numItemsOnPage, currentPage, hasMorePages = GetTradingHouseSearchResultsInfo()
-    local entry = self.bumpQueue[self.currentBumpIndex]
     local guildName = entry and entry.name or "Guild"
     self.bumpPageRetries = 0
 
@@ -2643,14 +3040,31 @@ function FR:ReplaceRaffleField(text, fieldLabel, newVal)
         local lineEnd = text:find("[\r\n]", labelEnd + 1) or (#text + 1)
         local segment = text:sub(labelEnd + 1, lineEnd - 1)
 
-        -- Match: optional color tags, spaces, colons, then digits with commas
-        local prefix, oldVal = segment:match("^([|r%s%:%-=]*|c%x%x%x%x%x%x)([%d,]+)")
-        if not oldVal then
-            prefix, oldVal = segment:match("^([|r%s%:%-=]*)([%d,]+)")
+        -- Match: optional separators (spaces, :, -, =), closing |r tags, and opening |cRRGGBB tags, then digits with commas
+        local idx = 1
+        local segLen = #segment
+        while idx <= segLen do
+            local s, e = segment:find("^[%s:%-=]+", idx)
+            if s then
+                idx = e + 1
+            else
+                local rs, re = segment:find("^|r", idx)
+                if rs then
+                    idx = re + 1
+                else
+                    local cs, ce = segment:find("^|c%x%x%x%x%x%x", idx)
+                    if cs then
+                        idx = ce + 1
+                    else
+                        break
+                    end
+                end
+            end
         end
 
+        local oldVal = segment:match("^([%d,]+)", idx)
         if oldVal and #oldVal > 0 then
-            local replaceStart = labelEnd + 1 + #prefix
+            local replaceStart = labelEnd + idx
             local replaceEnd = replaceStart + #oldVal - 1
             local updated = text:sub(1, replaceStart - 1) .. newVal .. text:sub(replaceEnd + 1)
             return updated, true, oldVal
@@ -2730,6 +3144,36 @@ function FR:GetGuildBadgeColor(guildId)
     if key == "dealers" then return "00FFCC" end
     if key == "caravan" then return "FF9900" end
     return "CCCCCC"
+end
+
+FR.RAFFLE_SPLITS = {
+    post = { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 },
+    dealers = { first = 0.25, second = 0.15, third = 0.10, guild = 0.50 },
+}
+
+local function ResolveRaffleGuildKey(self, guildKeyOrId)
+    if guildKeyOrId == nil then return nil end
+    if type(guildKeyOrId) == "string" then
+        local lower = string.lower(guildKeyOrId)
+        if self.RAFFLE_SPLITS[lower] then return lower end
+        local num = tonumber(guildKeyOrId)
+        if num then return self:GetGuildKey(num) end
+        if lower:find("post", 1, true) then return "post" end
+        if lower:find("dealer", 1, true) then return "dealers" end
+        if lower:find("caravan", 1, true) then return "caravan" end
+        return nil
+    end
+    return self:GetGuildKey(guildKeyOrId)
+end
+
+function FR:IsRaffleGuild(guildKeyOrId)
+    local key = ResolveRaffleGuildKey(self, guildKeyOrId)
+    return key ~= nil and self.RAFFLE_SPLITS[key] ~= nil
+end
+
+function FR:GetRaffleSplits(guildKeyOrId)
+    local key = ResolveRaffleGuildKey(self, guildKeyOrId)
+    return key and self.RAFFLE_SPLITS[key] or nil
 end
 
 function FR:IsRedfurGuild(guildId)
@@ -2838,6 +3282,20 @@ function FR:InvalidateDepositCache(guildId)
             self.depositCache = {}
         end
     end
+    if self._depositMetricsCache then
+        if guildId then
+            self._depositMetricsCache[guildId] = nil
+        else
+            self._depositMetricsCache = {}
+        end
+    end
+    if self._auditDetailedSalesCache then
+        if guildId then
+            self._auditDetailedSalesCache[guildId] = nil
+        else
+            self._auditDetailedSalesCache = {}
+        end
+    end
 end
 
 function FR:IsAllowedOfficer(guildKey, depositorName)
@@ -2899,27 +3357,46 @@ function FR:GetCurrentRaffleWeekStart(nowTs)
 end
 
 function FR:CalculateRaffleMetrics(guildId, lookbackDays, ticketPrice)
+    lookbackDays = tonumber(lookbackDays) or 7
     ticketPrice = tonumber(ticketPrice) or 1000
     local nowTs = GetTimeStamp()
 
     if not self._raffleMetricsCache then
         self._raffleMetricsCache = {}
     end
-    local cacheKey = string.format("%s_%s_%s", tostring(guildId or 0), tostring(lookbackDays or 7), tostring(ticketPrice))
+    local cacheKey = string.format("%s_%s_%s", tostring(guildId or 0), tostring(lookbackDays), tostring(ticketPrice))
     local cached = self._raffleMetricsCache[cacheKey]
     if cached and cached.ts and (nowTs - cached.ts) < 10 then
         return cached.data
     end
 
     local cutoffTs
-    if type(lookbackDays) == "number" and lookbackDays ~= 7 then
+    if lookbackDays ~= 7 then
         cutoffTs = nowTs - (lookbackDays * 86400)
     else
         cutoffTs = self:GetCurrentRaffleWeekStart(nowTs)
     end
 
-    local gName = (GetGuildName(guildId) or ""):lower()
-    local gKey = gName:find("post", 1, true) and "post" or (gName:find("dealer", 1, true) and "dealers" or (gName:find("caravan", 1, true) and "caravan" or "all"))
+    local gKey = self:GetGuildKey(guildId) or "all"
+
+    -- Build per-guild lowercase rank lookup once per call instead of O(500) scans per deposit
+    local rankByLower = {}
+    local memberCount = GetNumGuildMembers and GetNumGuildMembers(guildId) or 0
+    if memberCount > 0 then
+        for m = 1, memberCount do
+            local mName, _, rIdx = GetGuildMemberInfo(guildId, m)
+            if mName and mName ~= "" then
+                rankByLower[tostring(mName):gsub("^@", ""):lower()] = rIdx or 99
+            end
+        end
+    elseif self.savedVars and self.savedVars.staff and self.savedVars.staff.rosterSnapshots then
+        local snap = self.savedVars.staff.rosterSnapshots[guildId]
+        if snap and snap.members then
+            for mName, info in pairs(snap.members) do
+                rankByLower[tostring(mName):gsub("^@", ""):lower()] = (info and info.rankIndex) or 99
+            end
+        end
+    end
 
     local totalGold = 0
     local entrantsMap = {}
@@ -2934,6 +3411,7 @@ function FR:CalculateRaffleMetrics(guildId, lookbackDays, ticketPrice)
                 -- Rule 1: Strict increment parity. Deposits must be an exact positive multiple of ticketPrice!
                 if amount > 0 and (amount % ticketPrice == 0) then
                     local depositor = dep.depositor or ""
+                    local cleanDep = tostring(depositor):gsub("^@", ""):lower()
                     local entryId = dep.id or dep.eventId
 
                     -- Rule 2: Void check (user or deposit ID)
@@ -2942,7 +3420,7 @@ function FR:CalculateRaffleMetrics(guildId, lookbackDays, ticketPrice)
                     else
                         -- Rule 3: Officer rank check (ranks 1-3 excluded unless exempted in allowedOfficers)
                         local isAllowed = self:IsAllowedOfficer(gKey, depositor)
-                        local rankIdx = self:GetMemberRankIndex(guildId, depositor)
+                        local rankIdx = (cleanDep ~= "" and rankByLower[cleanDep]) or 99
 
                         if not isAllowed and rankIdx <= 3 then
                             officerCount = officerCount + 1
@@ -2950,8 +3428,8 @@ function FR:CalculateRaffleMetrics(guildId, lookbackDays, ticketPrice)
                             totalGold = totalGold + amount
                             local tickets = math.floor(amount / ticketPrice)
                             entriesCount = entriesCount + 1
-                            if depositor ~= "" then
-                                entrantsMap[depositor] = (entrantsMap[depositor] or 0) + tickets
+                            if cleanDep ~= "" then
+                                entrantsMap[cleanDep] = (entrantsMap[cleanDep] or 0) + tickets
                             end
                         end
                     end
@@ -2988,6 +3466,7 @@ function FR:GetMyRaffleTickets(guildIndexOrId)
     if not guildId or guildId == 0 then
         return {
             hasEntered = false,
+            isRaffleGuild = false,
             tickets = 0,
             gold = 0,
             totalTickets = 0,
@@ -2996,14 +3475,26 @@ function FR:GetMyRaffleTickets(guildIndexOrId)
         }
     end
     local guildName = GetGuildName(guildId) or ""
-    local isPost = string.find(guildName, "Post") ~= nil
-    local isDealers = string.find(guildName, "Dealer") ~= nil
-    local isCaravan = string.find(guildName, "Caravan") ~= nil
-    local gKey = self:GetGuildKey(guildId) or (isPost and "post" or (isDealers and "dealers" or (isCaravan and "caravan" or nil)))
+    local gKey = self:GetGuildKey(guildId)
+
+    if not self:IsRaffleGuild(guildId) then
+        return {
+            guildId = guildId,
+            guildName = guildName,
+            guildKey = gKey,
+            isRaffleGuild = false,
+            hasEntered = false,
+            tickets = 0,
+            gold = 0,
+            totalTickets = 0,
+            odds = 0,
+            isLive = false,
+        }
+    end
 
     local myRaw = GetDisplayName() or ""
     local myName = string.lower(string.gsub(myRaw, "^@", ""))
-    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey)
+    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey, 1)
     local liveMetrics = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(guildId, 7, 1000)
 
     local tickets = 0
@@ -3014,7 +3505,7 @@ function FR:GetMyRaffleTickets(guildIndexOrId)
     if liveMetrics and liveMetrics.totalGold > 0 then
         totalTickets = liveMetrics.totalTickets or 0
         if liveMetrics.entrantsMap then
-            tickets = liveMetrics.entrantsMap[myRaw] or liveMetrics.entrantsMap["@" .. myName] or liveMetrics.entrantsMap[myName] or 0
+            tickets = liveMetrics.entrantsMap[myName] or liveMetrics.entrantsMap["@" .. myName] or liveMetrics.entrantsMap[myRaw] or 0
             gold = tickets * (liveMetrics.ticketPrice or 1000)
             if tickets > 0 then isLive = true end
         end
@@ -3041,6 +3532,7 @@ function FR:GetMyRaffleTickets(guildIndexOrId)
         guildId = guildId,
         guildName = guildName,
         guildKey = gKey,
+        isRaffleGuild = true,
         tickets = tickets,
         gold = gold,
         totalTickets = totalTickets,
@@ -3134,7 +3626,7 @@ function FR:UpdateGuildMotDRaffle(guildIndexOrId, dryRun, lookbackDays, ticketPr
     local charColor = (charCount <= (MAX_MOTD_CHARS - 150) and "00FF00") or (charCount <= MAX_MOTD_CHARS and "FFCC00") or "FF5555"
 
     if dryRun then
-        PrintChat(string.format("=== |cFF9900[Fissal]|r MotD Raffle Preview: %s (Past %d Days) ===", ColorText(guildName, "00FFCC"), preview.metrics.lookbackDays))
+        PrintChat(string.format("=== MotD Raffle Preview: %s (Past %d Days) ===", ColorText(guildName, "00FFCC"), tonumber(preview.metrics and preview.metrics.lookbackDays) or 7))
         PrintChat(string.format("  Pot:       %s -> %s gold", ColorText(preview.oldGold or "?", "888888"), ColorText(preview.goldStr, "FFD700")))
         PrintChat(string.format("  Tickets:   %s -> %s tickets", ColorText(preview.oldTickets or "?", "888888"), ColorText(preview.ticketsStr, "00FFCC")))
         PrintChat(string.format("  Entrants:  %s -> %s members", ColorText(preview.oldEntrants or "?", "888888"), ColorText(preview.entrantsStr, "FFFFFF")))
@@ -3185,8 +3677,8 @@ function FR:HandleSlashCommand(arg)
         PrintChat("=== Fissal Relay Prime: Command Console & Artificer ===")
         PrintChat("/fissal (or /fr)           - Open the Master Command Console.")
         PrintChat("/fissal motd               - Open MotD Broadcast Studio with live tokens.")
-        PrintChat("/fissal audit (or /inactives) - Open Inactivity & Dues Auditor table.")
-        PrintChat("/fissal bids (or /scout)   - Open Kiosk Recon & Bids Vault.")
+        PrintChat("/fissal audit              - Open Inactivity & Dues Auditor table.")
+        PrintChat("/fissal bids               - Open Kiosk Recon & Bids Vault.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
         PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
@@ -3283,7 +3775,7 @@ function FR:HandleSlashCommand(arg)
             for trader, data in pairs(self.savedVars.kiosks or {}) do
                 table.insert(list, data)
             end
-            table.sort(list, function(a, b) return a.timestamp > b.timestamp end)
+            table.sort(list, function(a, b) return (tonumber(a.timestamp) or 0) > (tonumber(b.timestamp) or 0) end)
             local showMax = math.min(#list, 6)
             for i = 1, showMax do
                 local k = list[i]
@@ -3306,7 +3798,7 @@ function FR:HandleSlashCommand(arg)
             for _, b in pairs(self.savedVars.staff and self.savedVars.staff.bids or {}) do
                 table.insert(list, b)
             end
-            table.sort(list, function(a, b) return a.timestamp > b.timestamp end)
+            table.sort(list, function(a, b) return (tonumber(a.timestamp) or 0) > (tonumber(b.timestamp) or 0) end)
             local showMax = math.min(#list, 8)
             for i = 1, showMax do
                 local b = list[i]
@@ -3317,7 +3809,7 @@ function FR:HandleSlashCommand(arg)
                     ColorText(ZO_LocalizeDecimalNumber(b.amount or 0), "FFD700"),
                     b.bidder or "Staff",
                     ColorText(b.status or "Pending", statusColor),
-                    ZO_FormatDurationAgo(GetTimeStamp() - (b.timestamp or GetTimeStamp())))
+                    ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - (tonumber(b.timestamp) or GetTimeStamp()))))
             end
             if #list > showMax then
                 df("  ...and %d more historical bids.", #list - showMax)
@@ -3333,7 +3825,7 @@ function FR:HandleSlashCommand(arg)
         for g = 1, GetNumGuilds() do
             local gId = GetGuildId(g)
             local gName = GetGuildName(gId) or ""
-            if gName ~= "" and (self:IsRedfurGuild(gId) or string.find(gName, "Redfur")) then
+            if gName ~= "" and self:IsRaffleGuild(gId) then
                 foundAny = true
                 local res = self:GetMyRaffleTickets(gId)
                 if res.hasEntered then
@@ -3559,10 +4051,10 @@ end
 
 local function OnCloseTradingHouse(eventCode)
     FR._kioskRecordedThisVisit = false
-    if FR.isBumping then
+    if FR.isBumping or FR.isWaitingForLibHistoireReload then
         FR:CancelBump("Guild Store closed")
     end
-    if FR.bumperWindow and not FR.isWaitingForLibHistoireReload then
+    if FR.bumperWindow then
         FR.bumperWindow:SetHidden(true)
     end
 end
@@ -3573,7 +4065,13 @@ local function OnTradingHouseResponse(eventCode, responseType, result)
             FR._kioskRecordedThisVisit = true
         end
     end
-    if responseType == TRADING_HOUSE_RESULT_SEARCH_PENDING and FR.isBumping then
+    if responseType == TRADING_HOUSE_RESULT_SEARCH_PENDING and FR.isBumping and FR.bumpStepState == "awaiting_response" then
+        local entry = FR.bumpQueue and FR.bumpQueue[FR.currentBumpIndex]
+        local curGuildId = GetCurrentTradingHouseGuildDetails and select(1, GetCurrentTradingHouseGuildDetails()) or nil
+        if entry and curGuildId and curGuildId ~= entry.id then
+            return
+        end
+
         local isSuccess = (TRADING_HOUSE_RESULT_SUCCESS == nil) or (result == TRADING_HOUSE_RESULT_SUCCESS)
         if isSuccess then
             FR:OnTradingHouseSearchResultsForBump()
@@ -3582,7 +4080,6 @@ local function OnTradingHouseResponse(eventCode, responseType, result)
             FR.bumpPageRetries = (FR.bumpPageRetries or 0) + 1
             local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
             if FR.bumpPageRetries <= 3 then
-                local entry = FR.bumpQueue and FR.bumpQueue[FR.currentBumpIndex]
                 local gName = entry and entry.name or "Guild"
                 local cdMs = GetTradingHouseCooldownRemaining and GetTradingHouseCooldownRemaining() or 0
                 if FR.UpdateBumperUI then
@@ -3592,7 +4089,6 @@ local function OnTradingHouseResponse(eventCode, responseType, result)
                 FR.bumpStepState = "waiting_cooldown"
                 FR.bumpNextActionMs = nowMs + math.max(cdMs + 800, 2000)
             else
-                local entry = FR.bumpQueue and FR.bumpQueue[FR.currentBumpIndex]
                 local gName = entry and entry.name or "Guild"
                 PrintChat(string.format("✓ %s bumped (%d items).", ColorText(gName, "00FFCC"), FR.bumpItemsScannedInGuild or 0))
                 FR.currentBumpIndex = FR.currentBumpIndex + 1
@@ -3606,18 +4102,27 @@ end
 --[[ =========================================================================
      WAYSHRINE & LOADING-SCREEN MICRO-SYNC (PRIORITY SAVEDVARIABLES FLUSH)
 ========================================================================= ]]--
--- ESO API 101033+ exposes GetAddOnManager():RequestAddOnSavedVariablesPrioritySave(addOnName).
--- When flagged, ESO writes FissalRelay.lua to SavedVariables/ during wayshrine / zone loading
--- screens (EVENT_PLAYER_DEACTIVATED) or periodic priority-save checkpoints without needing /reloadui,
--- which immediately triggers RedfurSync.exe's FileWatcherService micro-sync in the background.
+-- Feature-detect GetAddOnManager():RequestAddOnSavedVariablesPrioritySave once at startup.
+-- On PC Live ESO this API is absent, so we avoid spinning futile 30s timers and honestly
+-- report RAM-staged persistence until /reloadui or logout.
 
 local PRIORITY_SAVE_DEBOUNCE_MS = 30000
 local PRIORITY_SAVE_MIN_INTERVAL_S = 45
 
+function FR:SupportsPrioritySave()
+    if self._supportsPrioritySaveChecked then
+        return self._supportsPrioritySave == true
+    end
+    self._supportsPrioritySaveChecked = true
+    local mgr = GetAddOnManager and GetAddOnManager() or nil
+    self._supportsPrioritySave = (mgr ~= nil and type(mgr.RequestAddOnSavedVariablesPrioritySave) == "function")
+    return self._supportsPrioritySave
+end
+
 function FR:RequestPrioritySave(forceImmediate)
-    if not GetAddOnManager then return false end
-    local mgr = GetAddOnManager()
-    if not mgr or not mgr.RequestAddOnSavedVariablesPrioritySave then return false end
+    if not self:SupportsPrioritySave() then return false end
+    local mgr = GetAddOnManager and GetAddOnManager() or nil
+    if not mgr or type(mgr.RequestAddOnSavedVariablesPrioritySave) ~= "function" then return false end
 
     local now = GetTimeStamp()
     local evName = self.name .. "_DeferredPrioritySave"
@@ -3639,21 +4144,27 @@ function FR:RequestPrioritySave(forceImmediate)
 
     EVENT_MANAGER:UnregisterForUpdate(evName)
     self._svDirtyTimerPending = false
-    self._svDirty = false
-    self._lastPrioritySaveTs = now
-    if self.savedVars then
-        self.savedVars.lastPrioritySaveTs = now
-    end
 
-    pcall(function()
+    local ok = pcall(function()
         mgr:RequestAddOnSavedVariablesPrioritySave(self.name)
     end)
-    return true
+    if ok then
+        self._svDirty = false
+        self._lastPrioritySaveTs = now
+        if self.savedVars then
+            self.savedVars.lastPrioritySaveTs = now
+        end
+        return true
+    end
+    return false
 end
 
 function FR:MarkSavedVarsDirty(reason)
     self._svDirty = true
     self._lastDirtyReason = reason or "update"
+    if not self:SupportsPrioritySave() then
+        return
+    end
     if self._svDirtyTimerPending then
         return
     end
@@ -3670,35 +4181,45 @@ function FR:MarkSavedVarsDirty(reason)
 end
 
 local function OnPlayerActivated(eventCode, initial)
-    -- Run pruning safely delayed via zo_callLater so login/zoning remains buttery smooth
-    zo_callLater(function()
+    -- Debounced combat-safe pruning (named timer + _prunePending guard prevents stacked timers across zone hops)
+    if not FR._prunePending then
+        FR._prunePending = true
+        local pruneEv = FR.name .. "_SafePrune"
         local function SafeRunPrune()
+            EVENT_MANAGER:UnregisterForUpdate(pruneEv)
             if IsUnitInCombat and IsUnitInCombat("player") then
-                -- Player is in combat, retry in 10 seconds
-                zo_callLater(SafeRunPrune, 10000)
+                EVENT_MANAGER:RegisterForUpdate(pruneEv, 10000, SafeRunPrune)
                 return
             end
+            FR._prunePending = false
             local now = GetTimeStamp()
             if not FR.lastPruneTime or (now - FR.lastPruneTime) >= 3600 then
                 FR.lastPruneTime = now
                 FR:PruneExpiredData(false)
             end
         end
-        SafeRunPrune()
-    end, 15000)
+        EVENT_MANAGER:UnregisterForUpdate(pruneEv)
+        EVENT_MANAGER:RegisterForUpdate(pruneEv, 15000, SafeRunPrune)
+    end
 
-    zo_callLater(function()
+    -- Debounced category sync telemetry refresh
+    local syncEv = FR.name .. "_ActivatedSyncTelemetry"
+    EVENT_MANAGER:UnregisterForUpdate(syncEv)
+    EVENT_MANAGER:RegisterForUpdate(syncEv, 8000, function()
+        EVENT_MANAGER:UnregisterForUpdate(syncEv)
         if FR.UpdateCategorySyncTelemetry then FR:UpdateCategorySyncTelemetry() end
-    end, 8000)
+    end)
 
-    -- Wayshrine / Zone load kiosk & micro-sync reconciliation
-    zo_callLater(function()
+    -- Debounced wayshrine / zone load kiosk & reconciliation (SyncFromAwesomeGuildStore runs at login + sweep only)
+    local reconEv = FR.name .. "_ActivatedReconcile"
+    EVENT_MANAGER:UnregisterForUpdate(reconEv)
+    EVENT_MANAGER:RegisterForUpdate(reconEv, 2500, function()
+        EVENT_MANAGER:UnregisterForUpdate(reconEv)
         if FR.ReconcileOfficialStaffConfig then
             FR:ReconcileOfficialStaffConfig()
         end
         if not initial then
             if FR.ScanOwnedKiosks then FR:ScanOwnedKiosks() end
-            if FR.SyncFromAwesomeGuildStore then FR:SyncFromAwesomeGuildStore() end
         end
         if FR.consoleWindow and not FR.consoleWindow:IsHidden() and FR.activeConsoleTab == 4 and FR.CollectReconData then
             FR:CollectReconData()
@@ -3709,7 +4230,7 @@ local function OnPlayerActivated(eventCode, initial)
         if FR._svDirty and FR.RequestPrioritySave then
             FR:RequestPrioritySave(false)
         end
-    end, 2500)
+    end)
 end
 
 local function OnAddOnLoaded(eventCode, addOnName)
@@ -3770,6 +4291,9 @@ local function OnAddOnLoaded(eventCode, addOnName)
         end
     end
 
+    -- Feature-detect priority SavedVariables flush capability once at startup
+    FR:SupportsPrioritySave()
+
     -- Initialize 3-Tier Autonomous Kiosk Recon Engine (Guild Finder Sweep + GuildId Prober + Passive Reticle/Chatter)
     if FR.InitializeKioskReconEngine then
         FR:InitializeKioskReconEngine()
@@ -3780,34 +4304,8 @@ local function OnAddOnLoaded(eventCode, addOnName)
         FR:InitializeSpeedrunEngine()
     end
 
-    -- Wrap InvalidateDepositCache so any deposit cache invalidation also clears _raffleMetricsCache
-    local origInvalidateDepositCache = FR.InvalidateDepositCache
-    FR.InvalidateDepositCache = function(self, guildId)
-        self._raffleMetricsCache = {}
-        if origInvalidateDepositCache then
-            return origInvalidateDepositCache(self, guildId)
-        end
-    end
-
-    -- Wrap auto-rank promotion completion hooks to schedule a fresh roster snapshot
-    if FR.CleanupAutoRankBatch then
-        local origCleanupAutoRankBatch = FR.CleanupAutoRankBatch
-        FR.CleanupAutoRankBatch = function(self, ...)
-            local res = origCleanupAutoRankBatch(self, ...)
-            self:ScheduleRosterSnapshot(1500)
-            return res
-        end
-    end
-    if FR.ExecuteAutoRankPromotions then
-        local origExecuteAutoRankPromotions = FR.ExecuteAutoRankPromotions
-        FR.ExecuteAutoRankPromotions = function(self, ...)
-            local res = origExecuteAutoRankPromotions(self, ...)
-            self:ScheduleRosterSnapshot(1500)
-            return res
-        end
-    end
-
-    -- Initialize & Validate Monotonic Audit Domains
+    -- Initialize & Validate Monotonic Audit Domains (volatile RAM scan table + scrub any legacy persisted a.scan)
+    FR._auditScans = {}
     if not FR.savedVars.audit then
         FR.savedVars.audit = {
             schemaVersion = 3,
@@ -3817,6 +4315,13 @@ local function OnAddOnLoaded(eventCode, addOnName)
             },
             fingerprint = nil,
         }
+    end
+    if FR.savedVars.audit.domains then
+        for _, domainState in pairs(FR.savedVars.audit.domains) do
+            if type(domainState) == "table" and domainState.scan ~= nil then
+                domainState.scan = nil
+            end
+        end
     end
 
     local guildList = {}
@@ -3866,20 +4371,51 @@ local function OnAddOnLoaded(eventCode, addOnName)
     end
     EVENT_MANAGER:RegisterForEvent(FR.name .. "_KioskResp", EVENT_TRADING_HOUSE_RESPONSE_RECEIVED, OnTradingHouseResponse)
 
-    -- Register guild rank update events to dynamically re-evaluate bank permissions and refresh roster snapshots
+    -- Register guild membership & rank update events to keep processors and caches clean
+    if EVENT_GUILD_SELF_JOINED_GUILD then
+        EVENT_MANAGER:RegisterForEvent(FR.name .. "_SelfJoined", EVENT_GUILD_SELF_JOINED_GUILD, function(_, guildServerId)
+            FR._guildNameCache = {}
+            FR:InvalidateGuildMemberLookup()
+            if FR.isReady then FR:SetupProcessors() end
+            FR:MarkHudDirty()
+        end)
+    end
+    if EVENT_GUILD_SELF_LEFT_GUILD then
+        EVENT_MANAGER:RegisterForEvent(FR.name .. "_SelfLeft", EVENT_GUILD_SELF_LEFT_GUILD, function(_, guildServerId)
+            FR._guildNameCache = {}
+            FR:InvalidateGuildMemberLookup(guildServerId)
+            if guildServerId and FR.processors then
+                for _, prefix in ipairs({ "trader_", "bank_" }) do
+                    local key = prefix .. tostring(guildServerId)
+                    local proc = FR.processors[key]
+                    if proc then
+                        if proc.Stop then pcall(function() proc:Stop() end) end
+                        FR.processors[key] = nil
+                    end
+                end
+            end
+            if FR.isReady then FR:SetupProcessors() end
+            FR:MarkHudDirty()
+        end)
+    end
     EVENT_MANAGER:RegisterForEvent(FR.name .. "_RankUpdate", EVENT_GUILD_RANKS_UPDATED, function()
         if FR.isReady then FR:SetupProcessors() end
     end)
-    EVENT_MANAGER:RegisterForEvent(FR.name .. "_MemberRank", EVENT_GUILD_MEMBER_RANK_CHANGED, function(_, guildId)
+    EVENT_MANAGER:RegisterForEvent(FR.name .. "_MemberRank", EVENT_GUILD_MEMBER_RANK_CHANGED, function(_, guildId, displayName)
         if FR.autoRankBatchActive or FR.isAuditBatchRunning then return end
-        if FR.isReady then FR:SetupProcessors() end
+        local myName = GetDisplayName and GetDisplayName() or ""
+        if FR.isReady and displayName and myName ~= "" and string.lower(displayName) == string.lower(myName) then
+            FR:SetupProcessors()
+        end
         FR:ScheduleRosterSnapshot(2500, guildId)
     end)
 
     -- Register slash commands
     SLASH_COMMANDS["/fissal"] = function(arg) FR:HandleSlashCommand(arg) end
     SLASH_COMMANDS["/fissalrelay"] = function(arg) FR:HandleSlashCommand(arg) end
-    SLASH_COMMANDS["/fr"] = function(arg) FR:HandleSlashCommand(arg) end
+    if not SLASH_COMMANDS["/fr"] then
+        SLASH_COMMANDS["/fr"] = function(arg) FR:HandleSlashCommand(arg) end
+    end
     if not SLASH_COMMANDS["/ar"] then
         SLASH_COMMANDS["/ar"] = function(arg) FR:HandleSlashCommand("ranks " .. (arg or "")) end
     end

@@ -32,8 +32,47 @@ FR.auditRankFilter = "all"
 FR.auditSortBy = "days"
 FR.auditSortAsc = false
 FR.auditSearchQuery = ""
-FR.auditCurrentPage = 1
 FR.auditFilteredMembers = {}
+FR._auditDetailedSalesCache = FR._auditDetailedSalesCache or {}
+FR._auditScans = FR._auditScans or {}
+
+local function StripNoteColorCodes(note)
+    if not note or note == "" then return "" end
+    local s = string.lower(tostring(note))
+    s = string.gsub(s, "|c%x%x%x%x%x%x", "")
+    s = string.gsub(s, "|r", "")
+    return s
+end
+
+local function IsAuditPermNote(note)
+    local plain = StripNoteColorCodes(note)
+    if plain == "" then return false end
+    return string.find(plain, "%f[%w]perm%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]founder%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]core%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]vip%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]staff%f[%W]") ~= nil
+end
+
+local function IsAuditLOANote(note)
+    local plain = StripNoteColorCodes(note)
+    if plain == "" then return false end
+    return string.find(plain, "%[loa%]") ~= nil
+        or string.find(plain, "%[e%]") ~= nil
+        or string.find(plain, "%f[%w]loa%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]excuse%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]excused%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]break%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]vacation%f[%W]") ~= nil
+end
+
+local function ResolveRankDisplayName(guildId, rankIndex)
+    local rName = (GetGuildRankCustomName and GetGuildRankCustomName(guildId, rankIndex)) or ""
+    if rName == "" and GetFinalGuildRankName then
+        rName = GetFinalGuildRankName(guildId, rankIndex) or ""
+    end
+    return rName
+end
 
 local AUDIT_ACTIONS = { "Warn Mail", "Kick & Mail", "Kick Only", "Exempt [LOA]", "Void / Hide" }
 
@@ -101,26 +140,8 @@ end
      AUDITOR DATA ENGINE
 ========================================================================= ]]--
 
--- Memoized bank deposits per guild
-FR.depositCache = {}
-
-function FR:InvalidateDepositCache(guildId)
-    self._raffleMetricsCache = {}
-    if self.depositByGuild then
-        if guildId then
-            self.depositByGuild[guildId] = nil
-        else
-            self.depositByGuild = {}
-        end
-    end
-    if self.depositCache then
-        if guildId then
-            self.depositCache[guildId] = nil
-        else
-            self.depositCache = {}
-        end
-    end
-end
+-- Memoized bank deposits per guild (invalidated canonically by FissalRelay.lua's FR:InvalidateDepositCache)
+FR.depositCache = FR.depositCache or {}
 
 function FR:GetMemberDeposits(guildId, scanWindowDays)
     local windowDays = tonumber(scanWindowDays) or 14
@@ -166,6 +187,7 @@ function FR:GetMemberDeposits(guildId, scanWindowDays)
 end
 
 function FR:RunRosterAudit()
+    self._auditDetailedSalesCache = {}
     local guildId = self:ResolveGuildId(self.selectedGuildIndex)
     if not guildId or guildId == 0 then
         self.auditFilteredMembers = {}
@@ -195,7 +217,7 @@ function FR:RunRosterAudit()
     local myRankIndex = 99
     if myMemberIdx and myMemberIdx > 0 then
         local _, _, mRank = GetGuildMemberInfo(guildId, myMemberIdx)
-        if mRank then myRankIndex = mRank end
+        if mRank and mRank > 0 then myRankIndex = mRank end
     else
         self.PrintChat(string.format("|cFF9900[Safety Notice]|r Could not resolve rank for %s in %s; kick candidate listing disabled for safety.", myDisplayName, guildName))
     end
@@ -214,7 +236,7 @@ function FR:RunRosterAudit()
             local days = isOffline and math.floor((secsSinceLogoff or 0) / 86400) or 0
             local rankName = rankCache[rankIndex]
             if rankName == nil then
-                rankName = GetGuildRankCustomName(guildId, rankIndex) or ""
+                rankName = ResolveRankDisplayName(guildId, rankIndex)
                 rankCache[rankIndex] = rankName
             end
             local isLeaderOrOfficer = (rankIndex and rankIndex <= 2)
@@ -234,14 +256,13 @@ function FR:RunRosterAudit()
                 duesReason = duesMet and "Active" or "Unmet"
             end
 
-            -- Check LOA / Excused
+            -- Word-boundary LOA / Excused & [PERM] Permanent Member detection
             local noteLower = string.lower(note or "")
-            local isLOA = string.find(noteLower, "%[loa%]") or string.find(noteLower, "%[e%]")
-                or string.find(noteLower, "loa") or string.find(noteLower, "excuse")
-                or string.find(noteLower, "break") or string.find(noteLower, "vacation")
+            local isLOA = IsAuditLOANote(note)
+            local isPerm = IsAuditPermNote(note)
 
             if isLeaderOrOfficer then officerCount = officerCount + 1 end
-            if isLOA then excusedCount = excusedCount + 1 end
+            if isLOA or isPerm then excusedCount = excusedCount + 1 end
 
             local memberIsGM = (IsGuildRankGuildMaster and IsGuildRankGuildMaster(guildId, rankIndex)) or (rankIndex == 1)
 
@@ -253,7 +274,11 @@ function FR:RunRosterAudit()
             end
 
             -- Unconditional Guard (Fable 5.1 B1): Never list GM, executing staff account, or members at/above executor rank for kick
-            if lowerName == myDisplayName or memberIsGM or (rankIndex <= myRankIndex) then
+            if lowerName == myDisplayName or memberIsGM or (not rankIndex) or (rankIndex <= myRankIndex) then
+                passFilter = false
+            end
+            -- Enforce [PERM]/Founder/Core/VIP/Staff shielding from purge candidates
+            if isPerm and statusFilter ~= "met" then
                 passFilter = false
             end
             if self.auditExcludeOfficers and isLeaderOrOfficer then
@@ -300,6 +325,7 @@ function FR:RunRosterAudit()
             if passFilter then
                 local cleanRank = (rankName and rankName ~= "") and rankName or string.format("Rank %d", rankIndex or 0)
                 table.insert(rawInactives, {
+                    guildId = guildId,
                     name = name or "@Unknown",
                     note = note or "",
                     rank = cleanRank,
@@ -307,6 +333,7 @@ function FR:RunRosterAudit()
                     days = days,
                     isOnline = not isOffline,
                     isLOA = isLOA,
+                    isPerm = isPerm,
                     isOfficer = isLeaderOrOfficer,
                     deposits = mDeposits,
                     salesCount = sRec.count,
@@ -325,11 +352,30 @@ function FR:RunRosterAudit()
     self.auditOfficerCount = officerCount
     self.auditShieldedCount = shieldedSellerCount
 
-    -- Save structured audit snapshot only when unfiltered so search/rank UI filters never clobber full exports
+    -- Save lean shallow-copied audit snapshot (NEVER alias self.auditFilteredMembers into SavedVariables!)
     local isUnfiltered = (filterDays > 0) and (statusFilter == "all") and ((self.auditSearchQuery or "") == "") and ((self.auditRankFilter or "all") == "all")
     if isUnfiltered and self.savedVars and self.savedVars.staff then
         if not self.savedVars.staff.inactivityAudits then
             self.savedVars.staff.inactivityAudits = {}
+        end
+        local exportMembers = {}
+        for idx = 1, #rawInactives do
+            local item = rawInactives[idx]
+            exportMembers[idx] = {
+                name = item.name,
+                note = item.note,
+                rank = item.rank,
+                rankIndex = item.rankIndex,
+                days = item.days,
+                isOnline = item.isOnline,
+                isLOA = item.isLOA,
+                isOfficer = item.isOfficer,
+                deposits = item.deposits,
+                salesCount = item.salesCount,
+                salesGold = item.salesGold,
+                duesMet = item.duesMet,
+                duesReason = item.duesReason,
+            }
         end
         self.savedVars.staff.inactivityAudits[tostring(guildId)] = {
             guildId = guildId,
@@ -337,9 +383,9 @@ function FR:RunRosterAudit()
             auditedAt = GetTimeStamp(),
             minDays = filterDays,
             totalMembers = memberCount,
-            inactiveCount = #rawInactives,
+            inactiveCount = #exportMembers,
             shieldedSellers = shieldedSellerCount,
-            members = rawInactives,
+            members = exportMembers,
         }
     end
 
@@ -409,7 +455,6 @@ function FR:BuildAuditorUI(parent)
         })
         btn:SetHandler("OnClicked", function()
             self.auditFilterDays = d
-            self.auditCurrentPage = 1
             self:UpdateAuditorUI()
         end)
         self.auditDayBtns[d] = btn
@@ -448,7 +493,6 @@ function FR:BuildAuditorUI(parent)
         })
         sBtn:SetHandler("OnClicked", function()
             self.auditStatusFilter = sKey
-            self.auditCurrentPage = 1
             self:UpdateAuditorUI()
         end)
         self.auditStatusBtns[sKey] = sBtn
@@ -467,7 +511,6 @@ function FR:BuildAuditorUI(parent)
     searchBox:SetDefaultText("Search @member or note...")
     searchBox:SetHandler("OnTextChanged", function(ctrl)
         self.auditSearchQuery = ctrl:GetText()
-        self.auditCurrentPage = 1
         EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditSearchDebounce")
         EVENT_MANAGER:RegisterForUpdate("FissalRelay_AuditSearchDebounce", 150, function()
             EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditSearchDebounce")
@@ -502,7 +545,6 @@ function FR:BuildAuditorUI(parent)
     })
     offToggle:SetHandler("OnClicked", function()
         self.auditExcludeOfficers = not self.auditExcludeOfficers
-        self.auditCurrentPage = 1
         self:UpdateAuditorUI()
     end)
     self.auditOffToggle = offToggle
@@ -524,7 +566,6 @@ function FR:BuildAuditorUI(parent)
     })
     loaToggle:SetHandler("OnClicked", function()
         self.auditExcludeLOA = not self.auditExcludeLOA
-        self.auditCurrentPage = 1
         self:UpdateAuditorUI()
     end)
     self.auditLoaToggle = loaToggle
@@ -546,7 +587,6 @@ function FR:BuildAuditorUI(parent)
     })
     shieldToggle:SetHandler("OnClicked", function()
         self.auditShieldActiveSellers = not self.auditShieldActiveSellers
-        self.auditCurrentPage = 1
         self:UpdateAuditorUI()
     end)
     self.auditShieldToggle = shieldToggle
@@ -867,7 +907,6 @@ function FR:CycleAuditRankFilter()
         end
     end
 
-    self.auditCurrentPage = 1
     self:UpdateAuditorUI()
 end
 
@@ -927,6 +966,7 @@ end
 
 function FR:UpdateAuditorUI(sortOnly)
     if self.auditExclusionsDrawer and not self.auditExclusionsDrawer:IsHidden() then
+        self:RefreshAuditExclusionsDrawer()
         return
     end
 
@@ -1045,7 +1085,7 @@ function FR:UpdateAuditorUI(sortOnly)
                 self.auditRankFilterBtn.bg:SetEdgeColor(0.40, 0.30, 0.55, 0.60)
             end
         else
-            local rName = GetGuildRankCustomName(guildId, tonumber(self.auditRankFilter) or 1)
+            local rName = ResolveRankDisplayName(guildId, tonumber(self.auditRankFilter) or 1)
             if not rName or rName == "" then rName = string.format("Rank %s", tostring(self.auditRankFilter)) end
             if #rName > 8 then rName = rName:sub(1, 6) .. ".." end
             self.auditRankFilterBtn:SetText("Rank: " .. rName)
@@ -1065,9 +1105,13 @@ function FR:RecordMemberMailSent(memberName, mailType)
     if not self.savedVars.staff.mailHistory then self.savedVars.staff.mailHistory = {} end
     local clean = string.gsub(string.lower(memberName or ""), "^@", "")
     local hist = self.savedVars.staff.mailHistory[clean] or { count = 0, lastMailTime = 0, types = {} }
+    if type(hist.types) ~= "table" then hist.types = {} end
     hist.count = (hist.count or 0) + 1
     hist.lastMailTime = GetTimeStamp()
     table.insert(hist.types, { type = mailType or "warn", time = hist.lastMailTime })
+    while #hist.types > 20 do
+        table.remove(hist.types, 1)
+    end
     self.savedVars.staff.mailHistory[clean] = hist
 end
 
@@ -1132,9 +1176,22 @@ local function RegisterAuditorCustomDialogs()
 end
 
 function FR:CheckAuditActionPermission(guildId, targetName, action)
-    local playerDisplayName = GetDisplayName()
-    if string.lower(targetName) == string.lower(playerDisplayName) then
-        return false, "Cannot target yourself!"
+    if not guildId or guildId == 0 then
+        return false, "Invalid target guild ID.", nil, true
+    end
+    local guildName = GetGuildName and GetGuildName(guildId) or ""
+    if guildName == "" then
+        return false, "Not a member of target guild.", nil, true
+    end
+    if not targetName or targetName == "" then
+        return false, "Invalid member target.", nil, false
+    end
+
+    local playerDisplayName = GetDisplayName() or ""
+    local cleanTarget = string.gsub(string.lower(targetName), "^@", "")
+    local cleanMe = string.gsub(string.lower(playerDisplayName), "^@", "")
+    if cleanTarget == cleanMe then
+        return false, "Cannot target yourself!", nil, false
     end
 
     local mIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(guildId, targetName)
@@ -1142,52 +1199,83 @@ function FR:CheckAuditActionPermission(guildId, targetName, action)
         local numM = GetNumGuildMembers(guildId)
         for i = 1, numM do
             local dName = GetGuildMemberInfo(guildId, i)
-            if string.lower(dName) == string.lower(targetName) then
+            if dName and string.gsub(string.lower(dName), "^@", "") == cleanTarget then
                 mIdx = i
                 break
             end
         end
     end
 
+    local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
+
     if action == "Kick Only" or action == "Kick & Mail" then
-        if not DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_REMOVE) then
-            return false, "Missing guild permission: Remove Member."
+        if not (isGM or (DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_REMOVE))) then
+            return false, "Missing guild permission: Remove Member.", nil, true
+        end
+        if not mIdx or mIdx <= 0 then
+            return false, "Member not found on guild roster.", nil, false
+        end
+
+        local _, liveNote, targetRank = GetGuildMemberInfo(guildId, mIdx)
+        if not targetRank or targetRank <= 0 then
+            return false, "Unable to verify target guild rank (fail-closed).", nil, false
+        end
+        if targetRank == 1 or (IsGuildRankGuildMaster and IsGuildRankGuildMaster(guildId, targetRank)) then
+            return false, "Cannot remove the Guild Master!", nil, false
         end
 
         local myIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(guildId, playerDisplayName)
-        local myRank = myIdx and select(3, GetGuildMemberInfo(guildId, myIdx))
-        local targetRank = mIdx and select(3, GetGuildMemberInfo(guildId, mIdx))
-        if myRank and targetRank then
-            -- Lower rank number = higher rank (1 is Guild Leader)
-            if targetRank <= myRank then
-                return false, "Cannot remove member with equal or higher guild rank!"
+        if not myIdx or myIdx <= 0 then
+            local numM = GetNumGuildMembers(guildId)
+            for i = 1, numM do
+                local dName = GetGuildMemberInfo(guildId, i)
+                if dName and string.gsub(string.lower(dName), "^@", "") == cleanMe then
+                    myIdx = i
+                    break
+                end
             end
         end
+        local myRank = (myIdx and myIdx > 0) and select(3, GetGuildMemberInfo(guildId, myIdx)) or nil
+        if not myRank or myRank <= 0 then
+            return false, "Unable to verify your guild rank (fail-closed).", nil, true
+        end
+        -- Strictly fail-closed: lower rank number = higher rank (1 is Guild Leader); require targetRank > myRank
+        if targetRank <= myRank then
+            return false, "Cannot remove member with equal or higher guild rank!", nil, false
+        end
+
+        -- Enforce [PERM] / protected note shielding live
+        if IsAuditPermNote(liveNote) then
+            return false, "Member is protected by permanent note tag ([PERM]/Founder/Core/VIP/Staff).", nil, false
+        end
     elseif action == "Exempt [LOA]" then
-        if not DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_EDIT) then
-            return false, "Missing guild permission: Edit Member Notes."
+        if not (isGM or (DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_EDIT))) then
+            return false, "Missing guild permission: Edit Member Notes.", nil, true
+        end
+        if not mIdx or mIdx <= 0 then
+            return false, "Member not found on guild roster.", nil, false
         end
     end
 
-    return true, nil, mIdx
+    return true, nil, mIdx, false
 end
 
-function FR:ApplyAuditAction(m, action, isBatch)
-    if not m or not m.name then return end
-    local guildId = self:ResolveGuildId(self.selectedGuildIndex)
-    if not guildId or guildId == 0 then return end
+function FR:ApplyAuditAction(m, action, isBatch, targetGuildId)
+    if not m or not m.name then return false, false, "Invalid member" end
+    local guildId = targetGuildId or m.guildId or self:ResolveGuildId(self.selectedGuildIndex)
+    if not guildId or guildId == 0 then return false, true, "Invalid guild ID" end
     local guildName = GetGuildName(guildId) or "Guild"
     action = action or "Warn Mail"
 
-    local allowed, errMsg, mIdx = self:CheckAuditActionPermission(guildId, m.name, action)
+    local allowed, errMsg, mIdx, isAuthFailure = self:CheckAuditActionPermission(guildId, m.name, action)
     if not allowed then
-        self.PrintChat(string.format("|cFF5555Error:|r Cannot perform '%s' on %s: %s", action, m.name, errMsg or "Not allowed."))
-        return
+        self.PrintChat(string.format("|cFF5555Error:|r Cannot perform '%s' on %s in %s: %s", action, m.name, guildName, errMsg or "Not allowed."))
+        return false, isAuthFailure == true, errMsg
     end
 
     if action == "Warn Mail" then
         self:RecordMemberMailSent(m.name, "warn")
-        self:TriggerInactivityMailHandoff(m.name, m.days)
+        self:TriggerInactivityMailHandoff(m.name, m.days, guildId)
         self.PrintChat(string.format("Staged warning mail for %s. (Recorded in mail history)", ColorText(m.name, "00FFCC")))
         if not isBatch then
             self:RenderAuditorRows()
@@ -1199,12 +1287,24 @@ function FR:ApplyAuditAction(m, action, isBatch)
                 FR.PrintChat("|cFFCC00[Mail Notice]|r Switch out of Gamepad UI mode before staging courtesy mail.")
                 return
             end
+            -- Re-verify permission & protected status right before executing confirmed kick
+            local okNow, errNow = FR:CheckAuditActionPermission(guildId, m.name, "Kick & Mail")
+            if not okNow then
+                FR.PrintChat(string.format("|cFF5555Blocked:|r %s", errNow or "Permission check failed."))
+                return
+            end
             SCENE_MANAGER:Show("mailSend")
             zo_callLater(function()
-                -- CRITICAL GOLD/ITEM SAFETY: Clear any queued gold or item attachments before staging courtesy mail!
-                if ClearQueuedMail then pcall(ClearQueuedMail) end
-                if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
-                if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+                if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then return end
+                if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then return end
+                if FR.ResetMailComposeForm then
+                    FR:ResetMailComposeForm()
+                else
+                    if ClearQueuedMail then pcall(ClearQueuedMail) end
+                    if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
+                    if QueueCOD then pcall(QueueCOD, 0) end
+                    if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+                end
                 local subj = string.format("[%s] Roster Space Update", guildName)
                 local body = string.format("Greetings %s,\n\nThank you for being part of %s! As our trading roster is currently full, we had to open up your space to keep trades flowing while you take a break. You are always warmly welcome back whenever you return to Tamriel—simply message any officer or re-apply!\n\nWarm regards,\n%s Staff",
                     m.name, guildName, guildName)
@@ -1226,7 +1326,6 @@ function FR:ApplyAuditAction(m, action, isBatch)
 
             if not isBatch then
                 zo_callLater(function()
-                    FR:RunRosterAudit()
                     FR:UpdateAuditorUI()
                 end, 500)
             end
@@ -1261,12 +1360,16 @@ function FR:ApplyAuditAction(m, action, isBatch)
 
     elseif action == "Kick Only" then
         local function DoKickOnly()
+            local okNow, errNow = FR:CheckAuditActionPermission(guildId, m.name, "Kick Only")
+            if not okNow then
+                FR.PrintChat(string.format("|cFF5555Blocked:|r %s", errNow or "Permission check failed."))
+                return
+            end
             GuildRemove(guildId, m.name)
             FR.PrintChat(string.format("|c59E08ARemoved:|r %s from %s.", ColorText(m.name, "00FFCC"), ColorText(guildName, "FF9900")))
 
             if not isBatch then
                 zo_callLater(function()
-                    FR:RunRosterAudit()
                     FR:UpdateAuditorUI()
                 end, 500)
             end
@@ -1301,18 +1404,31 @@ function FR:ApplyAuditAction(m, action, isBatch)
 
     elseif action == "Exempt [LOA]" then
         if mIdx and mIdx > 0 then
-            local curNote = m.note or ""
-            local newNote = curNote ~= "" and (curNote .. " [LOA]") or "[LOA]"
-            SetGuildMemberNote(guildId, mIdx, newNote)
-            self.PrintChat(string.format("Added [LOA] exemption tag to %s's note.", ColorText(m.name, "00FFCC")))
+            -- Read live guild note from ESO API before appending [LOA] (prevents clobbering concurrent officer edits)
+            local _, liveNote = GetGuildMemberInfo(guildId, mIdx)
+            local curNote = liveNote or ""
+            if string.find(string.lower(curNote), "%[loa%]") then
+                self.PrintChat(string.format("%s already has [LOA] in their guild note (%s).", ColorText(m.name, "00FFCC"), ColorText(guildName, "FF9900")))
+            else
+                local maxNoteLen = MAX_GUILD_MEMBER_NOTE_LENGTH or 254
+                local suffix = (curNote ~= "") and " [LOA]" or "[LOA]"
+                local newNote = curNote .. suffix
+                if #newNote > maxNoteLen then
+                    local keepBytes = math.max(0, maxNoteLen - #suffix)
+                    local trimmed = self.TruncateUtf8 and self:TruncateUtf8(curNote, keepBytes) or string.sub(curNote, 1, keepBytes)
+                    newNote = (trimmed ~= "") and (trimmed .. suffix) or "[LOA]"
+                end
+                SetGuildMemberNote(guildId, mIdx, newNote)
+                self.PrintChat(string.format("Added [LOA] exemption tag to %s's note in %s.", ColorText(m.name, "00FFCC"), ColorText(guildName, "FF9900")))
+            end
             if not isBatch then
                 zo_callLater(function()
-                    FR:RunRosterAudit()
                     FR:UpdateAuditorUI()
                 end, 500)
             end
         else
             self.PrintChat(string.format("|cFF5555Error:|r Could not find member index for %s to edit note.", m.name))
+            return false, false, "Member index not found"
         end
 
     elseif action == "Void / Hide" then
@@ -1324,15 +1440,16 @@ function FR:ApplyAuditAction(m, action, isBatch)
             reason = "Staff Void",
             date = GetTimeStamp(),
         }
-        self.PrintChat(string.format("|c59E08AVoided:|r Added %s to permanent audit exclusion list.", ColorText(m.name, "00FFCC")))
+        self.PrintChat(string.format("|c59E08AVoided:|r Added %s to permanent audit exclusion list (%s).", ColorText(m.name, "00FFCC"), ColorText(guildName, "FF9900")))
         if not isBatch then
-            self:RunRosterAudit()
             self:UpdateAuditorUI()
             if self.auditExclusionsDrawer and not self.auditExclusionsDrawer:IsHidden() then
                 self:RefreshAuditExclusionsDrawer()
             end
         end
     end
+
+    return true, false, nil
 end
 
 --[[ =========================================================================
@@ -1548,15 +1665,8 @@ end
 function FR:SetAuditTableHidden(hidden)
     if self.auditColHeader then self.auditColHeader:SetHidden(hidden) end
     if self.auditScrollList then self.auditScrollList:SetHidden(hidden) end
-    if self.auditRows then
-        for _, r in ipairs(self.auditRows) do
-            if r.SetHidden then r:SetHidden(hidden) elseif r.row then r.row:SetHidden(hidden) end
-        end
-    end
     if self.auditExportBtn then self.auditExportBtn:SetHidden(hidden) end
-    if self.auditPrevBtn then self.auditPrevBtn:SetHidden(hidden) end
     if self.auditPageLbl then self.auditPageLbl:SetHidden(hidden) end
-    if self.auditNextBtn then self.auditNextBtn:SetHidden(hidden) end
     if self.auditStatLbl then self.auditStatLbl:SetHidden(hidden) end
 
     -- Hide 2-row toolbar controls so nothing bleeds through
@@ -1646,7 +1756,7 @@ function FR:RefreshAuditExclusionsDrawer()
 
                 local dateStr = "Unknown"
                 if entry.date and entry.date > 0 then
-                    local ago = GetTimeStamp() - entry.date
+                    local ago = math.max(0, GetTimeStamp() - entry.date)
                     if ago < 3600 then dateStr = string.format("%dm ago", math.floor(ago / 60))
                     elseif ago < 86400 then dateStr = string.format("%dh ago", math.floor(ago / 3600))
                     else dateStr = string.format("%dd ago", math.floor(ago / 86400)) end
@@ -1659,7 +1769,6 @@ function FR:RefreshAuditExclusionsDrawer()
                         FR.savedVars.auditExclusions[guildId][entry.clean] = nil
                         FR.PrintChat(string.format("|c59E08ARestored:|r %s returned to standard auditing.", ColorText(entry.displayName, "00FFCC")))
                         FR:RunRosterAudit()
-                        FR:UpdateAuditorUI()
                         FR:RefreshAuditExclusionsDrawer()
                     end
                 end)
@@ -1737,28 +1846,31 @@ function FR:StartAuditBatch()
     end
 
     local guildId = self:ResolveGuildId(self.selectedGuildIndex)
-    local guildName = GetGuildName(guildId)
+    if not guildId or guildId == 0 then return end
+    local guildName = GetGuildName(guildId) or "Guild"
 
     local queue = {}
     local firstMailItem = nil
     local warnCount, kickMailCount, kickCount, loaCount, voidCount = 0, 0, 0, 0, 0
     for _, m in ipairs(members) do
-        local act = m.stagedAction or "Warn Mail"
-        if act == "Warn Mail" then
-            warnCount = warnCount + 1
-            if not firstMailItem then firstMailItem = { member = m, action = act } end
-        elseif act == "Kick & Mail" then
-            kickMailCount = kickMailCount + 1
-            if not firstMailItem then firstMailItem = { member = m, action = act } end
-        elseif act == "Kick Only" then
-            kickCount = kickCount + 1
-            table.insert(queue, { member = m, action = act })
-        elseif act == "Exempt [LOA]" then
-            loaCount = loaCount + 1
-            table.insert(queue, { member = m, action = act })
-        elseif act == "Void / Hide" then
-            voidCount = voidCount + 1
-            table.insert(queue, { member = m, action = act })
+        if not m.guildId or m.guildId == guildId then
+            local act = m.stagedAction or "Warn Mail"
+            if act == "Warn Mail" then
+                warnCount = warnCount + 1
+                if not firstMailItem then firstMailItem = { member = m, action = act } end
+            elseif act == "Kick & Mail" then
+                kickMailCount = kickMailCount + 1
+                if not firstMailItem then firstMailItem = { member = m, action = act } end
+            elseif act == "Kick Only" then
+                kickCount = kickCount + 1
+                table.insert(queue, { member = m, action = act })
+            elseif act == "Exempt [LOA]" then
+                loaCount = loaCount + 1
+                table.insert(queue, { member = m, action = act })
+            elseif act == "Void / Hide" then
+                voidCount = voidCount + 1
+                table.insert(queue, { member = m, action = act })
+            end
         end
     end
 
@@ -1767,7 +1879,7 @@ function FR:StartAuditBatch()
             self.PrintChat(string.format("|cFFCC00[Mail Safety]|r ESO requires manual confirmation per outgoing letter. Staging first %s for %s — use each row's Apply button to send letters one at a time.",
                 ColorText(firstMailItem.action, "FFD700"),
                 ColorText(firstMailItem.member.name, "00FFCC")))
-            self:ApplyAuditAction(firstMailItem.member, firstMailItem.action, false)
+            self:ApplyAuditAction(firstMailItem.member, firstMailItem.action, false, guildId)
         else
             self.PrintChat("|cFFCC00Notice:|r No batchable actions selected.")
         end
@@ -1783,7 +1895,7 @@ function FR:StartAuditBatch()
     local summaryStr = string.format(
         "|cE6C387Guild:|r |cFFFFFF%s|r  •  |cE6C387Queued Actions:|r |c00FFCC%d|r\n" ..
         "• Kick Only: |cFF4444%d|r   • Exempt [LOA]: |c59E08A%d|r   • Void / Hide: |cAA66FF%d|r%s\n\n" ..
-        "|cAAAAAAPolite 1.85s server pacing per action to prevent ESO rate-limiting.|r",
+        "|cAAAAAAPolite 1.85s ACK-gated server pacing + breather every 5 kicks to prevent ESO rate-limiting.|r",
         guildName, total, kickCount, loaCount, voidCount, mailNotice
     )
 
@@ -1811,20 +1923,29 @@ function FR:StartAuditBatch()
     end
 end
 
-function FR:AbortAuditBatch()
+function FR:AbortAuditBatch(reason)
     if not self.isAuditBatchRunning then return end
     self.isAuditBatchRunning = false
     EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditBatchPacer")
+    if EVENT_GUILD_MEMBER_REMOVED then
+        EVENT_MANAGER:UnregisterForEvent("FissalRelay_AuditBatchRemoveAck", EVENT_GUILD_MEMBER_REMOVED)
+    end
     if self.auditBatchProgressPanel then
         self.auditBatchProgressPanel:SetHidden(true)
     end
-    self.PrintChat("|cFF5555Audit Batch ABORTED by user.|r")
-    self:RunRosterAudit()
+    if reason and reason ~= "" then
+        self.PrintChat(string.format("|cFF5555Audit Batch ABORTED:|r %s", tostring(reason)))
+    else
+        self.PrintChat("|cFF5555Audit Batch ABORTED by user.|r")
+    end
     self:UpdateAuditorUI()
 end
 
 function FR:ExecuteAuditBatchQueue(guildId, queue, firstMailItem)
-    if not queue or #queue == 0 then return end
+    if not guildId or guildId == 0 or not queue or #queue == 0 then return end
+    local lockedGuildId = guildId
+    local lockedGuildName = GetGuildName(lockedGuildId) or ("Guild " .. tostring(lockedGuildId))
+
     self.isAuditBatchRunning = true
     self.auditBatchQueue = queue
     self.auditBatchIndex = 0
@@ -1837,21 +1958,85 @@ function FR:ExecuteAuditBatchQueue(guildId, queue, firstMailItem)
         end
     end
 
-    local function ProcessNext()
-        if not self.isAuditBatchRunning then return end
+    local SERVER_SPACING_MS = 1850
+    local LOCAL_SPACING_MS = 50
+    local KICK_BREATHER_EVERY = 5
+    local KICK_BREATHER_MS = 4000
+    local KICK_ACK_TIMEOUT_MS = 4500
+
+    local awaitingKickLower = nil
+    local kickSentAtMs = 0
+    local kicksSent = 0
+    local executedCount = 0
+    local nextAllowedAtMs = 0
+
+    local function CleanupBatchEvents()
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditBatchPacer")
+        if EVENT_GUILD_MEMBER_REMOVED then
+            EVENT_MANAGER:UnregisterForEvent("FissalRelay_AuditBatchRemoveAck", EVENT_GUILD_MEMBER_REMOVED)
+        end
+    end
+
+    local function SchedulePostKickSpacing(nowMs)
+        if kicksSent > 0 and (kicksSent % KICK_BREATHER_EVERY == 0) then
+            nextAllowedAtMs = nowMs + KICK_BREATHER_MS
+        else
+            nextAllowedAtMs = nowMs + SERVER_SPACING_MS
+        end
+    end
+
+    if EVENT_GUILD_MEMBER_REMOVED then
+        EVENT_MANAGER:RegisterForEvent("FissalRelay_AuditBatchRemoveAck", EVENT_GUILD_MEMBER_REMOVED, function(_, evGuildId, displayName)
+            if not self.isAuditBatchRunning or not awaitingKickLower then return end
+            if evGuildId ~= lockedGuildId then return end
+            local cleanEv = string.gsub(string.lower(tostring(displayName or "")), "^@", "")
+            if cleanEv == awaitingKickLower then
+                awaitingKickLower = nil
+                SchedulePostKickSpacing(GetGameTimeMilliseconds())
+            end
+        end)
+    end
+
+    local function ProcessTick()
+        if not self.isAuditBatchRunning then
+            CleanupBatchEvents()
+            return
+        end
+
+        local nowMs = GetGameTimeMilliseconds()
+
+        -- Wait for server ACK on in-flight kick before sending the next mutation
+        if awaitingKickLower then
+            if (nowMs - kickSentAtMs) < KICK_ACK_TIMEOUT_MS then
+                return
+            end
+            awaitingKickLower = nil
+            SchedulePostKickSpacing(nowMs)
+        end
+
+        if nowMs < nextAllowedAtMs then
+            return
+        end
+
+        -- Verify we are still in the locked guild
+        if not GetGuildName or (GetGuildName(lockedGuildId) or "") == "" then
+            self:AbortAuditBatch("Lost membership in " .. lockedGuildName)
+            return
+        end
+
         self.auditBatchIndex = self.auditBatchIndex + 1
 
         if self.auditBatchIndex > self.auditBatchTotal then
             self.isAuditBatchRunning = false
-            EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditBatchPacer")
+            CleanupBatchEvents()
             if self.auditBatchProgressPanel then
                 self.auditBatchProgressPanel:SetHidden(true)
             end
-            self.PrintChat(string.format("|c59E08ABatch Processing Complete:|r Successfully executed actions for %d member(s).", self.auditBatchTotal))
-            self:RunRosterAudit()
+            self.PrintChat(string.format("|c59E08ABatch Processing Complete (%s):|r Executed actions for %d / %d member(s).",
+                lockedGuildName, executedCount, self.auditBatchTotal))
             self:UpdateAuditorUI()
             if firstMailItem and firstMailItem.member then
-                self:ApplyAuditAction(firstMailItem.member, firstMailItem.action, false)
+                self:ApplyAuditAction(firstMailItem.member, firstMailItem.action, false, lockedGuildId)
             end
             return
         end
@@ -1859,34 +2044,61 @@ function FR:ExecuteAuditBatchQueue(guildId, queue, firstMailItem)
         local item = self.auditBatchQueue[self.auditBatchIndex]
         if item and item.member then
             if self.auditBatchStatusLbl then
-                self.auditBatchStatusLbl:SetText(string.format("[BATCH] Processing (%d/%d): |c00FFCC%s|r [%s]...",
-                    self.auditBatchIndex, self.auditBatchTotal, item.member.name, item.action))
+                self.auditBatchStatusLbl:SetText(string.format("[BATCH %s] (%d/%d): |c00FFCC%s|r [%s]...",
+                    lockedGuildName, self.auditBatchIndex, self.auditBatchTotal, item.member.name, item.action))
             end
-            self:ApplyAuditAction(item.member, item.action, true)
+            local ok, isAuthFailure, errMsg = self:ApplyAuditAction(item.member, item.action, true, lockedGuildId)
+            if not ok then
+                if isAuthFailure then
+                    self:AbortAuditBatch(string.format("Permission failed in %s: %s", lockedGuildName, tostring(errMsg or "Unauthorized")))
+                    return
+                end
+                nextAllowedAtMs = nowMs + LOCAL_SPACING_MS
+                return
+            end
+
+            executedCount = executedCount + 1
+            if item.action == "Kick Only" then
+                kicksSent = kicksSent + 1
+                awaitingKickLower = string.gsub(string.lower(item.member.name or ""), "^@", "")
+                kickSentAtMs = nowMs
+                SchedulePostKickSpacing(nowMs)
+            elseif item.action == "Void / Hide" then
+                -- Purely local exclusion; skip 1.85s server delay
+                nextAllowedAtMs = nowMs + LOCAL_SPACING_MS
+            else
+                -- Server note write (Exempt [LOA])
+                nextAllowedAtMs = nowMs + SERVER_SPACING_MS
+            end
         end
     end
 
-    ProcessNext()
-    EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditBatchPacer")
-    EVENT_MANAGER:RegisterForUpdate("FissalRelay_AuditBatchPacer", 1850, ProcessNext)
+    CleanupBatchEvents()
+    ProcessTick()
+    if self.isAuditBatchRunning then
+        EVENT_MANAGER:RegisterForUpdate("FissalRelay_AuditBatchPacer", 100, ProcessTick)
+    end
 end
 
 function FR:BindAuditorRow(row, m)
     if not row or not m then return end
-    local guildId = self:ResolveGuildId(self.selectedGuildIndex)
+    local rowGuildId = m.guildId or self:ResolveGuildId(self.selectedGuildIndex)
     local mailCount, lastMailTime = self:GetMemberMailInfo(m.name)
-    local noteLower = string.lower(m.note or "")
-    local isPerm = string.find(noteLower, "perm") or string.find(noteLower, "founder") or string.find(noteLower, "core") or string.find(noteLower, "vip") or string.find(noteLower, "staff")
+    local isPerm = (m.isPerm == true) or IsAuditPermNote(m.note)
 
     -- Name & Rich Tooltip
     row.nameLbl:SetText(m.name)
     row.nameLbl:SetMouseEnabled(true)
     row.nameLbl:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        if m.detailedSales == nil and FR.GetMemberDetailedSales then
-            m.detailedSales = FR:GetMemberDetailedSales(guildId, m.name) or false
+        self._auditDetailedSalesCache = self._auditDetailedSalesCache or {}
+        local dsKey = tostring(rowGuildId or 0) .. "|" .. string.lower(m.name or "")
+        local sDetails = self._auditDetailedSalesCache[dsKey]
+        if sDetails == nil and FR.GetMemberDetailedSales then
+            sDetails = FR:GetMemberDetailedSales(rowGuildId, m.name) or false
+            self._auditDetailedSalesCache[dsKey] = sDetails
         end
-        local sDetails = m.detailedSales or nil
+        if sDetails == false then sDetails = nil end
         local statusTag = m.isOnline and "Online" or string.format("%d days offline", m.days or 0)
         local lines = {
             string.format("|c00FFCC%s|r  |c888888(Rank: %s • %s)|r", m.name, m.rank, statusTag),
@@ -1900,7 +2112,7 @@ function FR:BindAuditorRow(row, m)
 
         if mailCount > 0 then
             local agoStr = "just now"
-            local ago = GetTimeStamp() - lastMailTime
+            local ago = math.max(0, GetTimeStamp() - lastMailTime)
             if ago < 3600 then agoStr = string.format("%dm ago", math.floor(ago / 60))
             elseif ago < 86400 then agoStr = string.format("%dh ago", math.floor(ago / 3600))
             else agoStr = string.format("%dd ago", math.floor(ago / 86400)) end
@@ -1919,7 +2131,7 @@ function FR:BindAuditorRow(row, m)
             table.insert(lines, string.format("• Total Recorded:     |c00FFCC%d sales|r (|cFFD700%sg|r)",
                 sDetails.totalCount, ZO_LocalizeDecimalNumber(sDetails.totalGold)))
             if sDetails.lastSaleTs > 0 then
-                local ago = GetTimeStamp() - sDetails.lastSaleTs
+                local ago = math.max(0, GetTimeStamp() - sDetails.lastSaleTs)
                 local agoStr = (ago < 86400) and string.format("%dh ago", math.floor(ago / 3600)) or string.format("%dd ago", math.floor(ago / 86400))
                 table.insert(lines, string.format("• Last Recorded Sale: |c00FFCC%s|r", agoStr))
             else
@@ -2024,7 +2236,7 @@ function FR:BindAuditorRow(row, m)
 
     -- Apply button handler
     row.applyBtn:SetHandler("OnClicked", function()
-        self:ApplyAuditAction(m, row.selectedAction or "Warn Mail")
+        self:ApplyAuditAction(m, row.selectedAction or "Warn Mail", false, rowGuildId)
     end)
 end
 
@@ -2051,8 +2263,8 @@ function FR:RenderAuditorRows(keepScrollPos)
     end
 end
 
-function FR:TriggerInactivityMailHandoff(memberName, daysOffline)
-    local guildId = self:ResolveGuildId(self.selectedGuildIndex)
+function FR:TriggerInactivityMailHandoff(memberName, daysOffline, targetGuildId)
+    local guildId = targetGuildId or self:ResolveGuildId(self.selectedGuildIndex)
     local guildName = GetGuildName(guildId) or "Guild"
 
     if self.StageInactivityWarning then
@@ -2064,9 +2276,16 @@ function FR:TriggerInactivityMailHandoff(memberName, daysOffline)
         end
         SCENE_MANAGER:Show("mailSend")
         zo_callLater(function()
-            if ClearQueuedMail then pcall(ClearQueuedMail) end
-            if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
-            if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+            if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then return end
+            if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then return end
+            if self.ResetMailComposeForm then
+                self:ResetMailComposeForm()
+            else
+                if ClearQueuedMail then pcall(ClearQueuedMail) end
+                if QueueMoneyAttachment then pcall(QueueMoneyAttachment, 0) end
+                if QueueCOD then pcall(QueueCOD, 0) end
+                if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
+            end
             local subj = string.format("[%s] Roster Check-in", guildName)
             local body = string.format("Greetings %s,\n\nThis is a friendly check-in from %s! We noticed you haven't logged in for %d days. If you are taking a break, please let an officer know so we can safeguard your roster spot!\n\nWarm regards,\n%s Staff",
                 memberName, guildName, daysOffline, guildName)
@@ -2109,21 +2328,41 @@ end
 
 --[[ =========================================================================
      CHUNKED AUDIT REBUILD & SHADOW RECONCILIATION ENGINE
-     (Rulings 4.5 & 4.7 - Claude Fable 5.1)
+     Volatile RAM scan state (FR._auditScans) — never persisted in SavedVars!
 ========================================================================= ]]--
 
 local FRAME_BUDGET_MS = 2.0
 local MAX_PER_TICK    = 2000
 
+function FR:CancelAuditRebuild(domain)
+    if domain then
+        EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. tostring(domain))
+        if self._auditScans then
+            self._auditScans[domain] = nil
+        end
+    else
+        for d in pairs(self._auditScans or {}) do
+            EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. tostring(d))
+        end
+        self._auditScans = {}
+    end
+end
+
 function FR:BeginRebuild(domain)
     if not self.savedVars or not self.savedVars.audit or not self.savedVars.audit.domains then return end
     local a = self.savedVars.audit.domains[domain]
-    if not a or a.scan then return end -- already running
+    if not a then return end
+
+    -- Always scrub any legacy persisted a.scan from SavedVariables so reloads can never deadlock rebuilds
+    a.scan = nil
+
+    self._auditScans = self._auditScans or {}
+    if self._auditScans[domain] then return end -- already running in volatile RAM
 
     local records = (domain == "sales") and self.savedVars.sales or (self.savedVars.staff and self.savedVars.staff.bankDeposits)
     if not records then return end
 
-    a.scan = {
+    self._auditScans[domain] = {
         ceiling  = self.savedVars.nextSeq or 0,
         count    = 0,
         iter     = nil,
@@ -2132,29 +2371,48 @@ function FR:BeginRebuild(domain)
     }
     a.valid = false
 
-    local updateEventName = "FissalAuditRebuild_" .. domain
+    local updateEventName = "FissalAuditRebuild_" .. tostring(domain)
+    EVENT_MANAGER:UnregisterForUpdate(updateEventName)
     EVENT_MANAGER:RegisterForUpdate(updateEventName, 0, function()
         self:RebuildTick(domain)
     end)
 end
 
 function FR:RebuildTick(domain)
-    local a = self.savedVars.audit.domains[domain]
-    if not a or not a.scan then return end
-    local s = a.scan
+    local updateEventName = "FissalAuditRebuild_" .. tostring(domain)
+    local a = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains and self.savedVars.audit.domains[domain]
+    local s = self._auditScans and self._auditScans[domain]
+    if not a or not s then
+        EVENT_MANAGER:UnregisterForUpdate(updateEventName)
+        if self._auditScans then self._auditScans[domain] = nil end
+        return
+    end
+
     local records = (domain == "sales") and self.savedVars.sales or (self.savedVars.staff and self.savedVars.staff.bankDeposits)
     if not records then
-        EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. domain)
-        a.scan = nil
+        EVENT_MANAGER:UnregisterForUpdate(updateEventName)
+        self._auditScans[domain] = nil
         return
+    end
+
+    -- Check generation BEFORE calling next(records, s.iter) so concurrent PruneExpiredData never causes invalid key to 'next'
+    if (a.generation or 0) ~= s.startGen then
+        EVENT_MANAGER:UnregisterForUpdate(updateEventName)
+        self._auditScans[domain] = nil
+        return self:BeginRebuild(domain)
     end
 
     local t0 = GetGameTimeMilliseconds()
     local n = 0
-    local k, v = next(records, s.iter)
+    local ok, k, v = pcall(next, records, s.iter)
+    if not ok then
+        EVENT_MANAGER:UnregisterForUpdate(updateEventName)
+        self._auditScans[domain] = nil
+        return self:BeginRebuild(domain)
+    end
 
     while k ~= nil do
-        local seq = v.seq or 0
+        local seq = (type(v) == "table" and v.seq) or 0
         if seq <= s.ceiling then
             s.count = s.count + 1
         end
@@ -2163,15 +2421,21 @@ function FR:RebuildTick(domain)
             s.iter = k
             return
         end
-        k, v = next(records, k)
+        local okNext
+        okNext, k, v = pcall(next, records, k)
+        if not okNext then
+            EVENT_MANAGER:UnregisterForUpdate(updateEventName)
+            self._auditScans[domain] = nil
+            return self:BeginRebuild(domain)
+        end
     end
 
     -- Scan complete
-    EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. domain)
+    EVENT_MANAGER:UnregisterForUpdate(updateEventName)
 
     if (a.generation or 0) ~= s.startGen then
         -- Something pruned/mutated mid-scan; restart cleanly
-        a.scan = nil
+        self._auditScans[domain] = nil
         return self:BeginRebuild(domain)
     end
 
@@ -2179,9 +2443,9 @@ function FR:RebuildTick(domain)
 end
 
 function FR:CommitRebuild(domain)
-    local a = self.savedVars.audit.domains[domain]
-    if not a or not a.scan then return end
-    local s = a.scan
+    local a = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains and self.savedVars.audit.domains[domain]
+    local s = self._auditScans and self._auditScans[domain]
+    if not a or not s then return end
 
     -- Step 1: adopt scan result. Everything <= ceiling is now counted.
     a.counter   = s.count
@@ -2196,21 +2460,12 @@ function FR:CommitRebuild(domain)
         end
     end
 
+    self._auditScans[domain] = nil
     a.scan  = nil
     a.valid = true
 
     if self.UpdateHUD then self:UpdateHUD() end
     if self.UpdateConsoleStatus then self:UpdateConsoleStatus() end
-end
-
--- Slow count strictly for shadow reconciliation (never used in UI or frame loops)
-function FR:_SlowCount(tbl)
-    if not tbl then return 0 end
-    local count = 0
-    for _ in pairs(tbl) do
-        count = count + 1
-    end
-    return count
 end
 
 function FR:ScheduleShadowReconciliation()

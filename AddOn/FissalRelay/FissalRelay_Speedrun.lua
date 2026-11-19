@@ -416,7 +416,7 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "Sprint NE into Dhalmora center (Galam Seleth)",
     },
     ["bangkorai|bangorai pass"] = {
-        wayshrines = { "Bangkorai Pass Wayshrine", "Bangorai Pass Wayshrine" },
+        wayshrines = { "Bangkorai Pass Wayshrine" },
         shrineHint = "Malirzzaka stands beside Bangkorai Pass Wayshrine",
     },
     ["bangkorai|evermore"] = {
@@ -907,43 +907,54 @@ local function BuildOwnedHousesCache(cache)
     cache.housesByNorm = {}
     cache.housesByZoneNorm = {}
 
-    if not GetCollectibleIdForHouse then return end
-
-    local function RegisterHouse(houseId)
-        local collId = GetCollectibleIdForHouse(houseId)
-        if not collId or collId == 0 then return false end
+    local function RegisterHouseByCollectible(houseId, collId)
+        if not houseId or houseId == 0 or not collId or collId == 0 then return false end
 
         local unlocked = IsCollectibleUnlocked and IsCollectibleUnlocked(collId) or false
+        if not unlocked then return true end
+
         local rawName = GetCollectibleName and GetCollectibleName(collId) or ""
         local cleanName = CleanEsoStr(rawName)
+        if cleanName == "" then return true end
+
         local normName = NormKey(cleanName)
         local zoneId = GetHouseFoundInZoneId and GetHouseFoundInZoneId(houseId) or (GetHouseZoneId and GetHouseZoneId(houseId)) or 0
         local zoneName = (zoneId and zoneId > 0 and GetZoneNameById) and CleanEsoStr(GetZoneNameById(zoneId) or "") or ""
         local zoneNorm = NormKey(zoneName)
 
-        if unlocked and cleanName ~= "" then
-            local rec = {
-                houseId = houseId,
-                collectibleId = collId,
-                name = cleanName,
-                normName = normName,
-                zoneId = zoneId,
-                zoneName = zoneName,
-                zoneNorm = zoneNorm,
-            }
-            cache.housesByNorm[normName] = rec
-            if zoneNorm ~= "" then
-                if not cache.housesByZoneNorm[zoneNorm] then
-                    cache.housesByZoneNorm[zoneNorm] = {}
-                end
-                table.insert(cache.housesByZoneNorm[zoneNorm], rec)
+        local rec = {
+            houseId = houseId,
+            collectibleId = collId,
+            name = cleanName,
+            normName = normName,
+            zoneId = zoneId,
+            zoneName = zoneName,
+            zoneNorm = zoneNorm,
+        }
+        cache.housesByNorm[normName] = rec
+        if zoneNorm ~= "" then
+            if not cache.housesByZoneNorm[zoneNorm] then
+                cache.housesByZoneNorm[zoneNorm] = {}
             end
+            table.insert(cache.housesByZoneNorm[zoneNorm], rec)
         end
         return true
     end
 
-    for houseId = 1, 250 do
-        RegisterHouse(houseId)
+    if GetTotalCollectiblesByCategoryType and GetCollectibleIdFromType and GetCollectibleReferenceId and COLLECTIBLE_CATEGORY_TYPE_HOUSE then
+        local total = GetTotalCollectiblesByCategoryType(COLLECTIBLE_CATEGORY_TYPE_HOUSE) or 0
+        for idx = 1, total do
+            local collId = GetCollectibleIdFromType(COLLECTIBLE_CATEGORY_TYPE_HOUSE, idx)
+            if collId and collId > 0 then
+                local houseId = GetCollectibleReferenceId(collId)
+                RegisterHouseByCollectible(houseId, collId)
+            end
+        end
+    elseif GetCollectibleIdForHouse then
+        for houseId = 1, 250 do
+            local collId = GetCollectibleIdForHouse(houseId)
+            RegisterHouseByCollectible(houseId, collId)
+        end
     end
 end
 
@@ -981,22 +992,23 @@ local function BuildOnlineZonePlayersCache(cache)
     cache.playersByZoneNorm = {}
 
     local myAccount = string.lower(GetDisplayName and GetDisplayName() or "")
+    local seenByZone = {}
 
     local function AddCandidate(displayName, rawZone, sourceKind, priority)
         if not displayName or displayName == "" then return end
-        if string.lower(displayName) == myAccount then return end
+        local lowerName = string.lower(displayName)
+        if lowerName == myAccount then return end
         local zNorm = NormKey(rawZone or "")
         if zNorm == "" then return end
-        if not cache.playersByZoneNorm[zNorm] then
+        local zSeen = seenByZone[zNorm]
+        if not zSeen then
+            zSeen = {}
+            seenByZone[zNorm] = zSeen
             cache.playersByZoneNorm[zNorm] = {}
         end
-        local list = cache.playersByZoneNorm[zNorm]
-        for i = 1, #list do
-            if string.lower(list[i].displayName) == string.lower(displayName) then
-                return
-            end
-        end
-        table.insert(list, {
+        if zSeen[lowerName] then return end
+        zSeen[lowerName] = true
+        table.insert(cache.playersByZoneNorm[zNorm], {
             displayName = displayName,
             zoneName = CleanEsoStr(rawZone or ""),
             playerType = sourceKind,
@@ -1178,9 +1190,9 @@ local function MatchOnlinePlayer(cache, zoneAliases)
     return best
 end
 
-function FR:ResolveBestHubTeleport(hub)
+function FR:ResolveBestHubTeleport(hub, prebuiltCache)
     if not hub then return nil, {} end
-    local cache = self:RefreshTravelCaches(false)
+    local cache = prebuiltCache or self:RefreshTravelCaches(false)
     local route = self.HUB_SPEEDRUN_ROUTES[hub.hubKey]
     local zoneAliases = self.ZONE_ESO_ALIASES[string.upper(hub.zone or "")] or { hub.zone or "" }
 
@@ -1193,6 +1205,8 @@ function FR:ResolveBestHubTeleport(hub)
     if not atShrine and GetRecallCost then
         recallCost = tonumber(GetRecallCost()) or 0
     end
+    local currentMoney = GetCurrentMoney and (tonumber(GetCurrentMoney()) or 0) or nil
+    local canAffordShrine = (recallCost <= 0) or (currentMoney == nil) or (currentMoney >= recallCost)
 
     local shrineMethod = nil
     if knownShrine then
@@ -1222,9 +1236,14 @@ function FR:ResolveBestHubTeleport(hub)
 
     local methods = {}
     if fasterHouse then table.insert(methods, fasterHouse) end
-    if shrineMethod then table.insert(methods, shrineMethod) end
+    if shrineMethod and canAffordShrine then table.insert(methods, shrineMethod) end
     if backupHouse then table.insert(methods, backupHouse) end
     if playerMethod then table.insert(methods, playerMethod) end
+    if shrineMethod and not canAffordShrine then
+        shrineMethod.insufficientGold = true
+        shrineMethod.label = string.format("|cFF5555[Shrine - %sg]|r %s", ZO_LocalizeDecimalNumber(recallCost), shrineMethod.name)
+        table.insert(methods, shrineMethod)
+    end
 
     local primary = methods[1]
     if not primary then
@@ -1508,7 +1527,7 @@ function FR:CollectSpeedrunData()
                 local cachedAttr = DoesGuildDataHaveInitializedAttributes and GUILD_META_DATA_ATTRIBUTE_KIOSK
                     and DoesGuildDataHaveInitializedAttributes(priorGuildId, GUILD_META_DATA_ATTRIBUTE_KIOSK)
                 local gNameAttr = GetGuildNameAttribute and GetGuildNameAttribute(priorGuildId) or ""
-                if cachedAttr and gNameAttr ~= "" and probeVal >= 0 and not curWeekGuildIdToTrader[priorGuildId] then
+                if cachedAttr and gNameAttr ~= "" and probeVal > 0 and not curWeekGuildIdToTrader[priorGuildId] then
                     local kAttr = GetGuildKioskAttribute and GetGuildKioskAttribute(priorGuildId) or ""
                     local defAttr = GetString and SI_GUILD_FINDER_GUILD_INFO_DEFAULT_ATTRIBUTE_VALUE and GetString(SI_GUILD_FINDER_GUILD_INFO_DEFAULT_ATTRIBUTE_VALUE) or ""
                     if kAttr == "" or (defAttr ~= "" and kAttr == defAttr) then
@@ -1557,6 +1576,9 @@ function FR:CollectSpeedrunData()
     local filt = self.speedrunFilter or "LIKELY"
     local hideRefuges = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunHideRefuges ~= false)
     local searchQ = string.lower(tostring(self.speedrunSearchQuery or "")):gsub("^%s+", ""):gsub("%s+$", "")
+
+    -- Hoist travel cache refresh ONCE per CollectSpeedrunData() instead of calling it 113x inside the hub loop
+    local travelCache = self:RefreshTravelCaches(false)
 
     local out = {}
     for _, hub in pairs(hubsMap) do
@@ -1616,7 +1638,7 @@ function FR:CollectSpeedrunData()
         end
 
         if passFilter then
-            local primaryMethod, altMethods, tipNote = self:ResolveBestHubTeleport(hub)
+            local primaryMethod, altMethods, tipNote = self:ResolveBestHubTeleport(hub, travelCache)
             hub.teleport = primaryMethod
             hub.altMethods = altMethods
             hub.tipNote = tipNote
@@ -1684,7 +1706,7 @@ function FR:ToggleHubChecked(hubKey, forceState)
     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
         self:UpdateBidsUI()
     end
-    if self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD() end
+    if self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
 end
 
 function FR:ResetSpeedrunChecks()
@@ -1696,7 +1718,7 @@ function FR:ResetSpeedrunChecks()
     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
         self:UpdateBidsUI()
     end
-    if self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD() end
+    if self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
     self.PrintChat("Flip Speedrun checklist checks reset!")
 end
 
@@ -1714,6 +1736,22 @@ end
      PASSIVE RETICLE / SWEEP AUTO-ADVANCE & VACANT ALERT HOOK
 ========================================================================= ]]--
 
+local function SafeAddSpeedrunFragment(scene, fragment)
+    if scene and fragment then
+        if not scene.HasFragment or not scene:HasFragment(fragment) then
+            scene:AddFragment(fragment)
+        end
+    end
+end
+
+local function SafeRemoveSpeedrunFragment(scene, fragment)
+    if scene and fragment then
+        if not scene.HasFragment or scene:HasFragment(fragment) then
+            scene:RemoveFragment(fragment)
+        end
+    end
+end
+
 function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
     self._speedrunCache = nil
     if not resolved then return end
@@ -1729,27 +1767,70 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
         end
     end
 
-    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
-        self:CollectSpeedrunData()
-        self:UpdateBidsUI()
-    elseif self.speedrunHud and not self.speedrunHud:IsHidden() then
-        self:CollectSpeedrunData()
-        -- Auto-advance check: if all stalls at target hub are now confirmed owned, mark hub checked
-        if not isVacant and self.speedrunTargetHubKey == hubKey then
-            local allOwned = true
-            for i = 1, #(self.speedrunList or {}) do
-                if self.speedrunList[i].hubKey == hubKey and #(self.speedrunList[i].candidates or {}) > 0 then
-                    allOwned = false
-                    break
+    if not isVacant and self.speedrunTargetHubKey and self.speedrunTargetHubKey == hubKey then
+        self._pendingSpeedrunAutoAdvanceHubKey = hubKey
+        self._pendingSpeedrunAutoAdvanceCity = resolved.city or "?"
+    end
+
+    local consoleVisible = self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun"
+    local hudVisible = self.speedrunHud and not self.speedrunHud:IsHidden()
+    if not consoleVisible and not hudVisible and not self._pendingSpeedrunAutoAdvanceHubKey then
+        return
+    end
+
+    -- Debounce recon-driven refreshes to 200ms so Guild Finder sweeps never cause per-kiosk rebuild storms
+    EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunRefresh")
+    EVENT_MANAGER:RegisterForUpdate("FissalRelay_SpeedrunRefresh", 200, function()
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunRefresh")
+
+        -- Auto-advance check against UNFILTERED EnsureReconMasterCache().rows (never filtered speedrunList)
+        local checkHubKey = self._pendingSpeedrunAutoAdvanceHubKey
+        local checkCity = self._pendingSpeedrunAutoAdvanceCity
+        self._pendingSpeedrunAutoAdvanceHubKey = nil
+        self._pendingSpeedrunAutoAdvanceCity = nil
+
+        if checkHubKey and self.speedrunTargetHubKey == checkHubKey then
+            local srState = self:EnsureSpeedrunState()
+            local alreadyChecked = srState and srState.checkedHubs and srState.checkedHubs[checkHubKey]
+            if not alreadyChecked then
+                local masterCache = self.EnsureReconMasterCache and self:EnsureReconMasterCache() or { rows = {} }
+                local masterRows = masterCache.rows or {}
+                local hubStallCount = 0
+                local allOwned = true
+                for i = 1, #masterRows do
+                    local row = masterRows[i]
+                    local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[row.trader]) or {}
+                    local rZone = dirInfo.zone or row.zone or "TAMRIEL"
+                    local rCity = dirInfo.city or row.city or "Tamriel"
+                    local rHubKey = string.lower(rZone) .. "|" .. string.lower(rCity)
+                    if rHubKey == checkHubKey then
+                        hubStallCount = hubStallCount + 1
+                        if not (row.isCurrentWeek and not row.isOpen) then
+                            allOwned = false
+                            break
+                        end
+                    end
+                end
+                if hubStallCount > 0 and allOwned then
+                    self:ToggleHubChecked(checkHubKey, true)
+                    self.PrintChat(string.format("|c00FFCCSpeedrun:|r All stalls in |cFFD700%s|r verified owned -> advancing to next stop!", checkCity or "?"))
+                    return
                 end
             end
-            if allOwned then
-                self:ToggleHubChecked(hubKey, true)
-                self.PrintChat(string.format("|c00FFCCSpeedrun:|r All stalls in |cFFD700%s|r verified owned -> advancing to next stop!", resolved.city or "?"))
+        end
+
+        local isConsoleOpen = self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun"
+        local isHudOpen = self.speedrunHud and not self.speedrunHud:IsHidden()
+        if isConsoleOpen or isHudOpen then
+            self:CollectSpeedrunData()
+            if isConsoleOpen and self.UpdateBidsUI then
+                self:UpdateBidsUI()
+            end
+            if isHudOpen then
+                self:UpdateSpeedrunHUD(true)
             end
         end
-        self:UpdateSpeedrunHUD()
-    end
+    end)
 end
 
 --[[ =========================================================================
@@ -1766,7 +1847,6 @@ function FR:CreateSpeedrunHUD()
     hud:SetClampedToScreen(true)
     hud:SetMouseEnabled(true)
     hud:SetMovable(true)
-    hud:SetDrawTier(DT_HIGH)
     hud:SetHidden(true)
 
     local pos = self.savedVars.settings.speedrunHudPos
@@ -1806,7 +1886,7 @@ function FR:CreateSpeedrunHUD()
     closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
     closeBtn:SetText("×")
     closeBtn:SetHandler("OnClicked", function()
-        hud:SetHidden(true)
+        self:ToggleSpeedrunHUD(false)
     end)
 
     local consoleBtn = wm:CreateControl("$(parent)_Console", hud, CT_BUTTON)
@@ -1932,12 +2012,20 @@ function FR:CreateSpeedrunHUD()
     hud.sweepBtn = sweepBtn
 
     self.speedrunHud = hud
+    if ZO_HUDFadeSceneFragment then
+        self.speedrunHudFragment = ZO_HUDFadeSceneFragment:New(hud)
+    end
+    hud:SetHandler("OnEffectivelyShown", function()
+        self:UpdateSpeedrunHUD()
+    end)
 end
 
-function FR:UpdateSpeedrunHUD()
+function FR:UpdateSpeedrunHUD(skipCollect)
     if not self.speedrunHud or self.speedrunHud:IsHidden() then return end
     local hud = self.speedrunHud
-    self:CollectSpeedrunData()
+    if not skipCollect then
+        self:CollectSpeedrunData()
+    end
 
     local stats = self.speedrunStats or {}
     local missingGuilds = self:GetMissingKioskGuilds()
@@ -1945,8 +2033,9 @@ function FR:UpdateSpeedrunHUD()
         and string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, missingGuilds[1].guildName)
         or "|c59E08AAll officer guilds hold kiosks|r"
 
-    hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/288|r  |  Open: |c59E08A%d|r",
-        missTxt, stats.verifiedWeekCount or 0, stats.vacantTotal or 0))
+    local totalDir = self.KIOSK_DIRECTORY_COUNT or 288
+    hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/%d|r  |  Open: |c59E08A%d|r",
+        missTxt, stats.verifiedWeekCount or 0, totalDir, stats.vacantTotal or 0))
 
     local hub = self:GetNextSpeedrunHub()
     if not hub then
@@ -1979,19 +2068,53 @@ end
 
 function FR:ShowSpeedrunHUD()
     self:CreateSpeedrunHUD()
-    if self.speedrunHud then
+    if not self.speedrunHud then return end
+    self._speedrunHudEnabled = true
+    SafeAddSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
+    SafeAddSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
+    local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
+        or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
+    if inHudScene then
+        local wasHidden = self.speedrunHud:IsHidden()
         self.speedrunHud:SetHidden(false)
-        self:UpdateSpeedrunHUD()
+        if not wasHidden then
+            self:UpdateSpeedrunHUD()
+        end
+    else
+        self.speedrunHud:SetHidden(true)
     end
 end
 
 function FR:ToggleSpeedrunHUD(forceState)
     self:CreateSpeedrunHUD()
     if not self.speedrunHud then return end
-    local show = (forceState ~= nil) and (forceState == true) or self.speedrunHud:IsHidden()
-    self.speedrunHud:SetHidden(not show)
+    local isActive = (self._speedrunHudEnabled == true) or (not self.speedrunHud:IsHidden())
+    local show = (forceState ~= nil) and (forceState == true) or (not isActive)
+    self._speedrunHudEnabled = show
     if show then
-        self:UpdateSpeedrunHUD()
+        SafeAddSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
+        SafeAddSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
+        -- Enable cursor mode when toggled via keybind while in world camera mode so buttons are clickable
+        if forceState == nil and SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
+            if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing or SCENE_MANAGER:IsShowing("hud") then
+                SetGameCameraUIMode(true)
+            end
+        end
+        local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
+            or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
+        if inHudScene then
+            local wasHidden = self.speedrunHud:IsHidden()
+            self.speedrunHud:SetHidden(false)
+            if not wasHidden then
+                self:UpdateSpeedrunHUD()
+            end
+        else
+            self.speedrunHud:SetHidden(true)
+        end
+    else
+        SafeRemoveSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
+        SafeRemoveSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
+        self.speedrunHud:SetHidden(true)
     end
 end
 

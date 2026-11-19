@@ -19,8 +19,6 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
-local ROWS_PER_PAGE = 10
-
 FR.bidsSubView = "bids" -- "bids", "recon", or "speedrun"
 FR.bidsGuildFilter = "ALL" -- "ALL" or specific guildId (number)
 FR.bidsRoundFilter = "CURRENT" -- "CURRENT", "PRIOR", or "ALL"
@@ -28,9 +26,40 @@ FR.reconStatusFilter = "ALL" -- "ALL", "VERIFIED", "UNVERIFIED", "VACANT", "OUTL
 FR.reconSearchQuery = ""
 FR.bidsSortCol = "timestamp"
 FR.bidsSortAsc = false
-FR.bidsCurrentPage = 1
 FR.bidsList = {}
 FR.reconList = {}
+
+local function FormatTimestampESO(ts)
+    ts = tonumber(ts) or 0
+    if ts <= 0 then return "Recorded" end
+    if GetDateStringFromTimestamp then
+        local ok, dStr = pcall(GetDateStringFromTimestamp, ts)
+        if ok and dStr and dStr ~= "" then
+            if ZO_FormatTime and TIME_FORMAT_STYLE_CLOCK_TIME and TIME_FORMAT_PRECISION_TWENTY_FOUR_HOUR then
+                local okT, tStr = pcall(ZO_FormatTime, ts % 86400, TIME_FORMAT_STYLE_CLOCK_TIME, TIME_FORMAT_PRECISION_TWENTY_FOUR_HOUR)
+                if okT and tStr and tStr ~= "" then
+                    return string.format("%s %s UTC", dStr, tStr)
+                end
+            end
+            return dStr
+        end
+    end
+    local ago = math.max(0, (GetTimeStamp and GetTimeStamp() or 0) - ts)
+    if ZO_FormatDurationAgo then
+        return ZO_FormatDurationAgo(ago)
+    end
+    return "Recorded"
+end
+
+local function PreserveOutlawNotes(existing, newNotes)
+    local merged = (newNotes and newNotes ~= "") and newNotes or (existing and existing.notes) or ""
+    if existing and existing.notes and string.find(string.lower(existing.notes), "outlaw", 1, true)
+        and not string.find(string.lower(merged), "outlaw", 1, true)
+    then
+        merged = (merged ~= "") and (existing.notes .. " • " .. merged) or existing.notes
+    end
+    return merged
+end
 
 --[[ =========================================================================
      DATA GATHERING & STATUS RESOLUTION
@@ -169,7 +198,7 @@ function FR:EnsureReconMasterCache()
         return false
     end
 
-    -- 0. Seed all 291 canonical Tamriel kiosks from KIOSK_DIRECTORY
+    -- 0. Seed all canonical Tamriel kiosks from KIOSK_DIRECTORY
     if self.KIOSK_DIRECTORY then
         for traderName, dirInfo in pairs(self.KIOSK_DIRECTORY) do
             local traderKey = string.lower(traderName)
@@ -190,21 +219,24 @@ function FR:EnsureReconMasterCache()
         end
     end
 
-    -- 1. Ingest synced spreadsheet kiosks from Fissal Relay
+    -- 1. Ingest synced spreadsheet kiosks from Fissal Relay (blacklist & directory guarded, preserving Outlaws Refuge notes)
     local sheetKiosks = sheetRef or {}
     for key, sk in pairs(sheetKiosks) do
         local rawName = sk.trader or key
         local resolved = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawName, sk.city, sk.zone) or nil
-        if not resolved or resolved.matchedDirectory then
-            local canonicalName = (resolved and resolved.trader) or rawName
+        local canonicalName = (resolved and resolved.trader) or rawName
+        local isBlacklisted = self.IsBlacklistedTrader and self:IsBlacklistedTrader(canonicalName)
+        local isAllowed = (not isBlacklisted) and (not self.ResolveCanonicalKiosk or (resolved and resolved.matchedDirectory))
+        if isAllowed then
             local traderKey = string.lower(canonicalName)
+            local existing = reconMap[traderKey]
             local isOpen = IsKioskVacant(sk)
             local ts = tonumber(sk.timestamp or sk.updatedAt) or 0
             local isCur = (ts >= curWeekStart and curWeekStart > 0)
             reconMap[traderKey] = {
                 trader = canonicalName,
-                city = (resolved and resolved.city) or sk.city or "Unknown",
-                zone = (resolved and resolved.zone) or sk.zone or "Unknown",
+                city = (resolved and resolved.city) or sk.city or (existing and existing.city) or "Unknown",
+                zone = (resolved and resolved.zone) or sk.zone or (existing and existing.zone) or "Unknown",
                 guildId = tonumber(sk.guildId) or 0,
                 guildName = isOpen and "None (Open Spot)" or (sk.guildName or "Unknown"),
                 timestamp = ts,
@@ -213,7 +245,7 @@ function FR:EnsureReconMasterCache()
                 isPriorWeek = (ts > 0 and not isCur),
                 isUnverified = (ts == 0),
                 source = sk.source or "Spreadsheet",
-                notes = sk.notes or "",
+                notes = PreserveOutlawNotes(existing, sk.notes),
             }
         end
     end
@@ -223,8 +255,10 @@ function FR:EnsureReconMasterCache()
         for trader, k in pairs(self.savedVars.kiosks) do
             local rawName = k.trader or trader
             local resolved = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawName, k.city, k.zone) or nil
-            if not self.ResolveCanonicalKiosk or (resolved and resolved.matchedDirectory and not self:IsBlacklistedTrader(resolved.trader)) then
-                local canonicalName = (resolved and resolved.trader) or rawName
+            local canonicalName = (resolved and resolved.trader) or rawName
+            local isBlacklisted = self.IsBlacklistedTrader and self:IsBlacklistedTrader(canonicalName)
+            local isAllowed = (not isBlacklisted) and (not self.ResolveCanonicalKiosk or (resolved and resolved.matchedDirectory))
+            if isAllowed then
                 local traderKey = string.lower(canonicalName)
                 local isOpen = IsKioskVacant(k)
                 local existing = reconMap[traderKey]
@@ -248,7 +282,7 @@ function FR:EnsureReconMasterCache()
                         isPriorWeek = (ts > 0 and not isCur),
                         isUnverified = (ts == 0),
                         source = k.source or "Scouted",
-                        notes = k.notes or (existing and existing.notes) or "",
+                        notes = PreserveOutlawNotes(existing, k.notes),
                     }
                 end
             end
@@ -300,7 +334,7 @@ function FR:EnsureReconMasterCache()
         weekStart = curWeekStart,
         sheetRef = sheetRef,
         rows = masterRows,
-        totalDirectoryCount = #masterRows > 0 and #masterRows or 291,
+        totalDirectoryCount = #masterRows > 0 and #masterRows or (self.KIOSK_DIRECTORY_COUNT or 288),
         verifiedThisWeekCount = verifiedThisWeekCount,
         vacantCount = vacantCount,
         unverifiedCount = unverifiedCount,
@@ -447,7 +481,6 @@ function FR:BuildBidsReconUI(parent)
     })
     bidsBtn:SetHandler("OnClicked", function()
         self.bidsSubView = "bids"
-        self.bidsCurrentPage = 1
         self:UpdateBidsUI()
     end)
     self.bidsTabBtn = bidsBtn
@@ -469,7 +502,6 @@ function FR:BuildBidsReconUI(parent)
     })
     reconBtn:SetHandler("OnClicked", function()
         self.bidsSubView = "recon"
-        self.bidsCurrentPage = 1
         self:UpdateBidsUI()
     end)
     self.reconTabBtn = reconBtn
@@ -491,7 +523,6 @@ function FR:BuildBidsReconUI(parent)
     })
     speedrunBtn:SetHandler("OnClicked", function()
         self.bidsSubView = "speedrun"
-        self.bidsCurrentPage = 1
         self:UpdateBidsUI()
     end)
     self.speedrunTabBtn = speedrunBtn
@@ -556,8 +587,9 @@ function FR:BuildBidsReconUI(parent)
     filterBar:SetHeight(28)
     self.bidsFilterBar = filterBar
 
-    -- Guild Filter Buttons: [All Guilds] [Post] [Caravan] [Dealers] ...
+    -- Guild Filter Buttons: [All Guilds] + 5 dynamic guild slots (refreshed on membership changes)
     self.bidsGuildBtns = {}
+    self.bidsGuildSlotBtns = {}
     local allGuildBtn = wm:CreateControl("$(parent)_G_ALL", filterBar, CT_BUTTON)
     allGuildBtn:SetAnchor(LEFT, filterBar, LEFT, 0, 0)
     allGuildBtn:SetDimensions(74, 22)
@@ -571,47 +603,39 @@ function FR:BuildBidsReconUI(parent)
     })
     allGuildBtn:SetHandler("OnClicked", function()
         self.bidsGuildFilter = "ALL"
-        self.bidsCurrentPage = 1
         self:UpdateBidsFilterButtons()
         self:UpdateBidsUI()
     end)
+    self.bidsAllGuildBtn = allGuildBtn
     self.bidsGuildBtns["ALL"] = allGuildBtn
 
     local prevCtrl = allGuildBtn
-    local numGuilds = GetNumGuilds()
-    for g = 1, math.min(numGuilds, 5) do
-        local gId = GetGuildId(g)
-        local gName = GetGuildName(gId) or ("Guild " .. tostring(g))
-        local shortName = gName
-        if string.find(string.lower(gName), "post") then shortName = "Post"
-        elseif string.find(string.lower(gName), "caravan") then shortName = "Caravan"
-        elseif string.find(string.lower(gName), "dealer") then shortName = "Dealers"
-        else
-            shortName = string.sub(gName, 1, 9)
-        end
-
-        local gBtn = wm:CreateControl("$(parent)_G_" .. gId, filterBar, CT_BUTTON)
+    for slot = 1, 5 do
+        local gBtn = wm:CreateControl("$(parent)_GSlot_" .. slot, filterBar, CT_BUTTON)
         gBtn:SetAnchor(LEFT, prevCtrl, RIGHT, 6, 0)
         gBtn:SetDimensions(72, 22)
         gBtn:SetFont("ZoFontGameSmall")
-        gBtn:SetText(shortName)
+        gBtn:SetText("")
+        gBtn:SetHidden(true)
         self:StyleTactileButton(gBtn, {
             normalBg = { 0.08, 0.08, 0.12, 0.85 },
             hoverBg = { 0.12, 0.18, 0.22, 0.95 },
             normalEdge = { 0.30, 0.30, 0.35, 0.65 },
             hoverEdge = { 0, 0.85, 0.75, 1.0 },
-            tooltipTitle = gName,
-            tooltipText = "Filter kiosk bids exclusively for " .. gName,
+            tooltipTitle = function(ctrl) return ctrl._guildFullName or "Guild" end,
+            tooltipText = function(ctrl) return "Filter kiosk bids exclusively for " .. (ctrl._guildFullName or "this guild") end,
         })
-        gBtn:SetHandler("OnClicked", function()
-            self.bidsGuildFilter = gId
-            self.bidsCurrentPage = 1
-            self:UpdateBidsFilterButtons()
-            self:UpdateBidsUI()
+        gBtn:SetHandler("OnClicked", function(ctrl)
+            if ctrl._guildId then
+                self.bidsGuildFilter = ctrl._guildId
+                self:UpdateBidsFilterButtons()
+                self:UpdateBidsUI()
+            end
         end)
-        self.bidsGuildBtns[gId] = gBtn
+        self.bidsGuildSlotBtns[slot] = gBtn
         prevCtrl = gBtn
     end
+    self:RefreshBidsGuildFilterBar()
 
     -- Round / Week Filters on the Right: [Active Round] [Prior Round] [All Rounds]
     local allRoundsBtn = wm:CreateControl("$(parent)_R_ALL", filterBar, CT_BUTTON)
@@ -627,7 +651,6 @@ function FR:BuildBidsReconUI(parent)
     })
     allRoundsBtn:SetHandler("OnClicked", function()
         self.bidsRoundFilter = "ALL"
-        self.bidsCurrentPage = 1
         self:UpdateBidsFilterButtons()
         self:UpdateBidsUI()
     end)
@@ -649,7 +672,6 @@ function FR:BuildBidsReconUI(parent)
     })
     priorRoundBtn:SetHandler("OnClicked", function()
         self.bidsRoundFilter = "PRIOR"
-        self.bidsCurrentPage = 1
         self:UpdateBidsFilterButtons()
         self:UpdateBidsUI()
     end)
@@ -670,7 +692,6 @@ function FR:BuildBidsReconUI(parent)
     })
     activeRoundBtn:SetHandler("OnClicked", function()
         self.bidsRoundFilter = "CURRENT"
-        self.bidsCurrentPage = 1
         self:UpdateBidsFilterButtons()
         self:UpdateBidsUI()
     end)
@@ -685,8 +706,9 @@ function FR:BuildBidsReconUI(parent)
     self.reconFilterBar = reconFilterBar
 
     self.reconStatusBtns = {}
+    local dirTotal = self.KIOSK_DIRECTORY_COUNT or 288
     local reconFilters = {
-        { id = "ALL", label = "All (291)", width = 76, tip = "Show all 291 canonical Tamriel guild traders." },
+        { id = "ALL", label = string.format("All (%d)", dirTotal), width = 76, tip = string.format("Show all %d canonical Tamriel guild traders.", dirTotal) },
         { id = "VERIFIED", label = "Verified", width = 72, tip = "Show only kiosks verified for the current Tuesday trade week." },
         { id = "UNVERIFIED", label = "Unverified", width = 82, tip = "Show only kiosks not yet verified this trade week (ideal for targeted scouting!)." },
         { id = "VACANT", label = "Vacant ⭐", width = 78, tip = "Show only verified Vacant / Open Spot kiosks available for immediate hire." },
@@ -713,7 +735,6 @@ function FR:BuildBidsReconUI(parent)
         })
         rBtn:SetHandler("OnClicked", function()
             self.reconStatusFilter = rf.id
-            self.bidsCurrentPage = 1
             self:UpdateBidsFilterButtons()
             self:UpdateBidsUI()
         end)
@@ -760,7 +781,6 @@ function FR:BuildBidsReconUI(parent)
         local txt = eb:GetText() or ""
         if self.reconSearchQuery ~= txt then
             self.reconSearchQuery = txt
-            self.bidsCurrentPage = 1
             EVENT_MANAGER:UnregisterForUpdate("FissalRelay_ReconSearchDebounce")
             EVENT_MANAGER:RegisterForUpdate("FissalRelay_ReconSearchDebounce", 120, function()
                 EVENT_MANAGER:UnregisterForUpdate("FissalRelay_ReconSearchDebounce")
@@ -769,7 +789,7 @@ function FR:BuildBidsReconUI(parent)
                     local verifiedWk = self.reconVerifiedThisWeekCount or 0
                     local vacantCnt = self.reconVacantCount or 0
                     local unverifiedCnt = self.reconUnverifiedCount or 0
-                    local totalDir = self.reconTotalDirectoryCount or 291
+                    local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
                     self.bidsRibbonLbl:SetText(string.format(
                         "• |c00FFCCGround Recon:|r Verified This Week: |c59E08A%d / %d|r  |  Vacant: |cFFD700%d|r  |  Unverified: |c888888%d|r  |  Showing: |cFFFFFF%d|r",
                         verifiedWk, totalDir, vacantCnt, unverifiedCnt, #(self.reconList or {})
@@ -794,7 +814,6 @@ function FR:BuildBidsReconUI(parent)
             self.reconSearchEdit:SetText("")
             self.reconSearchEdit:LoseFocus()
         end
-        self.bidsCurrentPage = 1
         self:UpdateBidsUI()
     end)
 
@@ -834,7 +853,6 @@ function FR:BuildBidsReconUI(parent)
         })
         sBtn:SetHandler("OnClicked", function()
             self.speedrunFilter = sf.id
-            self.bidsCurrentPage = 1
             self:UpdateBidsUI()
         end)
         self.speedrunFilterBtns[sf.id] = sBtn
@@ -855,6 +873,7 @@ function FR:BuildBidsReconUI(parent)
         tooltipText = "Hide Outlaws Refuge single-stall hubs unless a Vacant spot is confirmed there.",
     })
     srHideRefugesBtn:SetHandler("OnClicked", function()
+        if not self.savedVars then return end
         if not self.savedVars.settings then self.savedVars.settings = {} end
         local cur = (self.savedVars.settings.speedrunHideRefuges ~= false)
         self.savedVars.settings.speedrunHideRefuges = not cur
@@ -943,7 +962,6 @@ function FR:BuildBidsReconUI(parent)
         local txt = eb:GetText() or ""
         if self.speedrunSearchQuery ~= txt then
             self.speedrunSearchQuery = txt
-            self.bidsCurrentPage = 1
             EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SrSearchDebounce")
             EVENT_MANAGER:RegisterForUpdate("FissalRelay_SrSearchDebounce", 120, function()
                 EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SrSearchDebounce")
@@ -964,7 +982,6 @@ function FR:BuildBidsReconUI(parent)
             self.speedrunSearchEdit:SetText("")
             self.speedrunSearchEdit:LoseFocus()
         end
-        self.bidsCurrentPage = 1
         self:UpdateBidsUI()
     end)
 
@@ -1227,11 +1244,10 @@ function FR:BuildBidsReconUI(parent)
                     InformationTooltip:AddLine(string.format("• Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("• Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
                     if b.refundTime and b.refundTime > 0 then
-                        local refAgo = ZO_FormatDurationAgo(GetTimeStamp() - b.refundTime)
+                        local refAgo = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - b.refundTime))
                         InformationTooltip:AddLine(string.format("• Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
                     end
-                    local okD, dateStr = pcall(os.date, "!%A, %b %d at %H:%M UTC", b.timestamp or 0)
-                    InformationTooltip:AddLine(string.format("• Timestamp: |c888888%s|r", (okD and dateStr) or "Recorded"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("• Timestamp: |c888888%s|r", FormatTimestampESO(b.timestamp)), "ZoFontGameSmall")
                 elseif control.reconData then
                     local rData = control.reconData
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
@@ -1243,8 +1259,7 @@ function FR:BuildBidsReconUI(parent)
                         InformationTooltip:AddLine(string.format("• Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
                     end
                     if rData.timestamp and rData.timestamp > 0 then
-                        local okR, dateStr = pcall(os.date, "!%A, %b %d at %H:%M UTC", rData.timestamp)
-                        InformationTooltip:AddLine(string.format("• Scouted: |c888888%s|r", (okR and dateStr) or "Recorded"), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("• Scouted: |c888888%s|r", FormatTimestampESO(rData.timestamp)), "ZoFontGameSmall")
                     else
                         InformationTooltip:AddLine("• Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
                     end
@@ -1329,6 +1344,56 @@ end
 --[[ =========================================================================
      FILTER & HEADER BUTTON HIGHLIGHTS
 ========================================================================= ]]--
+
+function FR:RefreshBidsGuildFilterBar()
+    if not self.bidsGuildSlotBtns then return end
+    local numGuilds = math.min((GetNumGuilds and GetNumGuilds()) or 0, 5)
+    local sigParts = { tostring(numGuilds) }
+    local guildInfos = {}
+    for g = 1, numGuilds do
+        local gId = GetGuildId(g)
+        local gName = GetGuildName(gId) or ("Guild " .. tostring(g))
+        sigParts[#sigParts + 1] = tostring(gId) .. ":" .. gName
+        guildInfos[g] = { id = gId, name = gName }
+    end
+    local sig = table.concat(sigParts, "|")
+    if self._bidsGuildBarSig == sig then return end
+    self._bidsGuildBarSig = sig
+
+    self.bidsGuildBtns = {}
+    if self.bidsAllGuildBtn then
+        self.bidsGuildBtns["ALL"] = self.bidsAllGuildBtn
+    end
+
+    for slot = 1, 5 do
+        local gBtn = self.bidsGuildSlotBtns[slot]
+        if gBtn then
+            local info = guildInfos[slot]
+            if info then
+                local lowerName = string.lower(info.name)
+                local shortName = info.name
+                if string.find(lowerName, "post", 1, true) then shortName = "Post"
+                elseif string.find(lowerName, "caravan", 1, true) then shortName = "Caravan"
+                elseif string.find(lowerName, "dealer", 1, true) then shortName = "Dealers"
+                else shortName = string.sub(info.name, 1, 9) end
+
+                gBtn._guildId = info.id
+                gBtn._guildFullName = info.name
+                gBtn:SetText(shortName)
+                gBtn:SetHidden(false)
+                self.bidsGuildBtns[info.id] = gBtn
+            else
+                gBtn._guildId = nil
+                gBtn._guildFullName = nil
+                gBtn:SetHidden(true)
+            end
+        end
+    end
+
+    if self.bidsGuildFilter ~= "ALL" and not self.bidsGuildBtns[self.bidsGuildFilter] then
+        self.bidsGuildFilter = "ALL"
+    end
+end
 
 function FR:UpdateBidsFilterButtons()
     -- Guild Buttons
@@ -1449,6 +1514,7 @@ end
 ========================================================================= ]]--
 
 function FR:UpdateBidsUI()
+    self:RefreshBidsGuildFilterBar()
     local isBids = (self.bidsSubView == "bids")
     local isSpeedrun = (self.bidsSubView == "speedrun")
     local isRecon = (not isBids and not isSpeedrun)
@@ -1459,6 +1525,10 @@ function FR:UpdateBidsUI()
         self:CollectSpeedrunData()
     else
         self:CollectReconData()
+    end
+    if self.reconStatusBtns and self.reconStatusBtns["ALL"] then
+        local dirTotal = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
+        self.reconStatusBtns["ALL"]:SetText(string.format("All (%d)", dirTotal))
     end
     self:UpdateBidsFilterButtons()
     self:UpdateHeaderArrows()
@@ -1517,15 +1587,30 @@ function FR:UpdateBidsUI()
             local totalBids = #self.bidsList
             local totalCommitted = 0
             local totalRefunded = 0
-            local wonTrader = "None"
+            local wonTraders = {}
+            local wonSeen = {}
 
             for _, b in ipairs(self.bidsList) do
                 totalCommitted = totalCommitted + b.amount
                 if string.find(b.statusText, "Won") then
-                    wonTrader = b.kioskName
+                    local kName = b.kioskName or "Kiosk"
+                    local wKey = tostring(b.guildId or "") .. "|" .. kName
+                    if not wonSeen[wKey] then
+                        wonSeen[wKey] = true
+                        table.insert(wonTraders, kName)
+                    end
                 elseif string.find(b.statusText, "Refund") then
                     totalRefunded = totalRefunded + b.amount
                 end
+            end
+
+            local wonSummary = "None"
+            if #wonTraders == 1 then
+                wonSummary = wonTraders[1]
+            elseif #wonTraders == 2 then
+                wonSummary = string.format("2 (%s, %s)", wonTraders[1], wonTraders[2])
+            elseif #wonTraders > 2 then
+                wonSummary = string.format("%d (%s, +%d)", #wonTraders, wonTraders[1], #wonTraders - 1)
             end
 
             local roundLabel = (self.bidsRoundFilter == "CURRENT" and "Active Round")
@@ -1534,7 +1619,7 @@ function FR:UpdateBidsUI()
 
             self.bidsRibbonLbl:SetText(string.format(
                 "• |cE6C387%s:|r |cFFFFFF%d|r bids  |  Committed: |cFFD700%sg|r  |  Won: |c59E08A%s|r  |  Refunded: |c888888%sg|r",
-                roundLabel, totalBids, ZO_LocalizeDecimalNumber(totalCommitted), wonTrader, ZO_LocalizeDecimalNumber(totalRefunded)
+                roundLabel, totalBids, ZO_LocalizeDecimalNumber(totalCommitted), wonSummary, ZO_LocalizeDecimalNumber(totalRefunded)
             ))
         elseif isSpeedrun then
             local missingGuilds = (self.GetMissingKioskGuilds and self:GetMissingKioskGuilds()) or {}
@@ -1554,7 +1639,7 @@ function FR:UpdateBidsUI()
             local verifiedWk = stats.verifiedWeekCount or 0
             local vacantCnt = stats.vacantTotal or 0
             local vacatedCnt = stats.vacatedTotal or 0
-            local totalDir = self.reconTotalDirectoryCount or 288
+            local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
 
             self.bidsRibbonLbl:SetText(string.format(
                 "• |cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
@@ -1578,7 +1663,7 @@ function FR:UpdateBidsUI()
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
             local vacantCnt = self.reconVacantCount or 0
             local unverifiedCnt = self.reconUnverifiedCount or 0
-            local totalDir = self.reconTotalDirectoryCount or 291
+            local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
             self.bidsRibbonLbl:SetText(string.format(
                 "• |c00FFCCGround Recon:|r Verified This Week: |c59E08A%d / %d|r  |  Vacant: |cFFD700%d|r  |  Unverified: |c888888%d|r  |  Showing: |cFFFFFF%d|r",
                 verifiedWk, totalDir, vacantCnt, unverifiedCnt, #(self.reconList or {})
@@ -1634,7 +1719,7 @@ function FR:BindBidsReconRow(row, item, idx)
         row.col4:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
         row.col5:SetText(string.format("|c%s● %s|r", item.statusColor or "FFFFFF", item.statusText or "Pending"))
 
-        local timeAgo = item.timestamp and ZO_FormatDurationAgo(GetTimeStamp() - item.timestamp) or "--"
+        local timeAgo = (item.timestamp and item.timestamp > 0) and ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - item.timestamp)) or "--"
         row.col6:SetText(timeAgo)
     elseif isSpeedrun then
         local isChecked = (item.checked == true)
@@ -1754,7 +1839,7 @@ function FR:BindBidsReconRow(row, item, idx)
             end
         end
     else
-        local timeAgo = (item.timestamp and item.timestamp > 0) and ZO_FormatDurationAgo(GetTimeStamp() - item.timestamp) or "--"
+        local timeAgo = (item.timestamp and item.timestamp > 0) and ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - item.timestamp)) or "--"
         if item.isOpen and item.isCurrentWeek then
             row._isVacantHighlight = true
             if row.rowBg then
@@ -1814,7 +1899,7 @@ function FR:RenderBidsRows(keepScrollPos)
                 total, stats.candidateTotal or 0, stats.vacantTotal or 0))
         else
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
-            local totalDir = self.reconTotalDirectoryCount or 291
+            local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
             local knownGuilds = self.reconKnownGuildsCount or 0
             self.bidsStatLbl:SetText(string.format("Ground Recon: %d/%d Tamriel kiosks verified this week  •  %d trading guilds indexed", verifiedWk, totalDir, knownGuilds))
         end

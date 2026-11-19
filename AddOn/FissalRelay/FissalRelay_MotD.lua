@@ -19,48 +19,140 @@ local FR = FissalRelay
 
 local MAX_MOTD_CHARS = MAX_GUILD_MOTD_LENGTH or 2048
 
--- Clean UTF-8 byte boundary & tag-aware truncation preventing mojibake & leaked color tags (Fable 5.1 S3 & S4)
-function FR:TruncateUtf8(str, maxBytes)
-    if not str then return "" end
-    maxBytes = maxBytes or MAX_MOTD_CHARS
-    if #str <= maxBytes then return str end
-
-    -- Reserve 2 bytes in budget in case we need to append |r for an open color tag
-    local budget = math.max(1, maxBytes - 2)
-    local cut = budget
-
-    -- Fable 5.1 S4: Inspect byte after cut to prevent mid-character splits without dropping valid multi-byte chars
-    while cut > 0 do
-        local nextB = string.byte(str, cut + 1)
-        if nextB and nextB >= 0x80 and nextB < 0xC0 then
-            cut = cut - 1
-        else
-            break
-        end
+-- Lightweight fallback only if canonical FR:TruncateUtf8 (defined in FissalRelay.lua) is unavailable
+if not FR.TruncateUtf8 then
+    function FR:TruncateUtf8(str, maxBytes)
+        if not str then return "" end
+        maxBytes = tonumber(maxBytes) or MAX_MOTD_CHARS
+        if #str <= maxBytes then return str end
+        return string.sub(str, 1, maxBytes)
     end
-    local result = string.sub(str, 1, cut)
+end
 
-    -- Check if cut occurred inside or right after an unclosed |c tag (e.g. |c, |c1, |c123456)
-    local lastPipeC = string.find(result, "|c[^|]*$")
-    if lastPipeC and (#result - lastPipeC) < 8 then
-        -- Cut occurred inside a |c tag! Back off before the |c
-        result = string.sub(result, 1, lastPipeC - 1)
+local function GetGuildKeySafe(guildId)
+    if FR.GetGuildKey then
+        return FR:GetGuildKey(guildId)
     end
+    local gName = string.lower((guildId and GetGuildName and GetGuildName(guildId)) or "")
+    if gName:find("post", 1, true) then return "post" end
+    if gName:find("dealer", 1, true) then return "dealers" end
+    if gName:find("caravan", 1, true) then return "caravan" end
+    return nil
+end
 
-    -- Fable 5.1 S3 & P2: Remove lone trailing pipe (if odd count of trailing pipes) so appending |r does not produce escaped ||r
-    local trailing = #string.match(result, "|*$")
-    if trailing % 2 == 1 then
-        result = string.sub(result, 1, -2)
+local function IsRaffleGuildSafe(guildKeyOrId)
+    if FR.IsRaffleGuild then
+        return FR:IsRaffleGuild(guildKeyOrId)
     end
+    local k = guildKeyOrId
+    if type(k) == "number" then
+        k = GetGuildKeySafe(k)
+    end
+    return k == "post" or k == "dealers"
+end
 
-    -- Auto-balance unclosed |c color tags (stripping || escapes first so ||c is not counted)
-    local unescaped = string.gsub(result, "||", "")
+local function GetRaffleSplitsSafe(guildKeyOrId)
+    if FR.GetRaffleSplits then
+        return FR:GetRaffleSplits(guildKeyOrId)
+    end
+    local k = guildKeyOrId
+    if type(k) == "number" then
+        k = GetGuildKeySafe(k)
+    end
+    if k == "post" then
+        return { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
+    elseif k == "dealers" then
+        return { first = 0.25, second = 0.15, third = 0.10, guild = 0.50 }
+    end
+    return nil
+end
+
+local function BalanceColorTags(str)
+    if not str or str == "" then return "" end
+    local unescaped = string.gsub(str, "||", "")
     local _, colorStarts = string.gsub(unescaped, "|c", "")
     local _, colorEnds = string.gsub(unescaped, "|r", "")
     if colorStarts > colorEnds then
-        result = result .. "|r"
+        local trailing = #string.match(str, "|*$")
+        if trailing % 2 == 1 then
+            str = string.sub(str, 1, -2)
+        end
+        str = str .. string.rep("|r", colorStarts - colorEnds)
     end
-    return result
+    return str
+end
+
+local function GetRaffleDataForCycle(gKey, cycle)
+    if not gKey or not IsRaffleGuildSafe(gKey) or not FR.GetRaffleData then
+        return nil
+    end
+    if cycle == "prev" then
+        local weeks = FR.GetRaffleWeeks and FR:GetRaffleWeeks(gKey) or {}
+        -- Index 1 is the latest sealed draw (or local roll); find the next non-live sealed/archive week
+        local prevIdx = nil
+        local sealedSeen = 0
+        for i = 1, #weeks do
+            local w = weeks[i]
+            if w and w.weekStart ~= "live" then
+                sealedSeen = sealedSeen + 1
+                if sealedSeen == 2 then
+                    prevIdx = i
+                    break
+                end
+            end
+        end
+        if prevIdx then
+            return FR:GetRaffleData(gKey, prevIdx)
+        end
+        return FR:GetRaffleData(gKey, 2)
+    end
+    return FR:GetRaffleData(gKey, 1)
+end
+
+local function ResolveLiveKioskLocation(guildId, guildName)
+    -- 1. Authoritative ESO live API check first (empty string "" means no kiosk owned)
+    local ownedTrader = (guildId and GetGuildOwnedKioskInfo) and GetGuildOwnedKioskInfo(guildId) or nil
+    if ownedTrader and ownedTrader ~= "" then
+        local resolved = FR.ResolveCanonicalKiosk and FR:ResolveCanonicalKiosk(ownedTrader) or nil
+        if resolved and resolved.city and resolved.zone then
+            return string.format("%s (%s, %s)", resolved.trader or ownedTrader, resolved.city, resolved.zone)
+        end
+        local dirEntry = FR.KIOSK_DIRECTORY and FR.KIOSK_DIRECTORY[ownedTrader]
+        if dirEntry and dirEntry.city and dirEntry.zone then
+            return string.format("%s (%s, %s)", dirEntry.trader or ownedTrader, dirEntry.city, dirEntry.zone)
+        end
+        local svEntry = FR.savedVars and FR.savedVars.kiosks and FR.savedVars.kiosks[ownedTrader]
+        if svEntry and svEntry.city and svEntry.zone then
+            return string.format("%s (%s, %s)", ownedTrader, svEntry.city, svEntry.zone)
+        end
+        return ownedTrader
+    end
+
+    -- 2. Fallback strictly to current trade-week recon observations (never stale prior-week kiosks)
+    if FR.savedVars and FR.savedVars.kiosks then
+        local nowTs = GetTimeStamp and GetTimeStamp() or 0
+        local curWeekStart = (FR.GetTuesdayTradeWeek and FR:GetTuesdayTradeWeek(nowTs)) or 0
+        local bestTrader, bestData, bestTs = nil, nil, -1
+        for trader, data in pairs(FR.savedVars.kiosks) do
+            if data and not data.isOpen then
+                local ts = tonumber(data.timestamp) or 0
+                local matchesGuild = (guildId and tonumber(data.guildId) == guildId)
+                    or (guildName and guildName ~= "" and data.guildName == guildName)
+                if matchesGuild and ts >= curWeekStart and curWeekStart > 0 and ts > bestTs then
+                    bestTrader, bestData, bestTs = trader, data, ts
+                end
+            end
+        end
+        if bestTrader and bestData then
+            local resolved = FR.ResolveCanonicalKiosk and FR:ResolveCanonicalKiosk(bestTrader, bestData.city, bestData.zone) or nil
+            local dispTrader = (resolved and resolved.trader) or bestTrader
+            local city = (resolved and resolved.city) or bestData.city or "Tamriel"
+            local zone = (resolved and resolved.zone) or bestData.zone or "Tamriel"
+            return string.format("%s (%s, %s)", dispTrader, city, zone)
+        end
+    end
+
+    return "No Active Kiosk"
 end
 
 -- Default operational presets
@@ -218,17 +310,18 @@ function FR:GetRaffleDateInfo(guildId)
         and string.format("%s, %s %s (7:00 PM ET)", drawWeekday, endMonth, tostring(endDay))
         or string.format("%s (7:00 PM ET)", drawWeekday)
 
-    -- Check sealed data for specific guild
-    local guildName = guildId and GetGuildName(guildId) or ""
-    local isPost = string.find(guildName, "Post") ~= nil
-    local isDealers = string.find(guildName, "Dealer") ~= nil
-    local isCaravan = string.find(guildName, "Caravan") ~= nil
-    local gKey = isPost and "post" or (isDealers and "dealers" or (isCaravan and "caravan" or nil))
-    local sealedData = (FR.OfficialRaffleLedger and gKey and FR.OfficialRaffleLedger[gKey])
-        or (self.savedVars and self.savedVars.raffleData and gKey and self.savedVars.raffleData[gKey])
-        or (DEFAULT_RAFFLE_CACHE and gKey and DEFAULT_RAFFLE_CACHE[gKey])
-    local sealedLabel = sealedData and (sealedData.weekLabel or sealedData.weekStart)
-        or (FR.OfficialRaffleLedger and FR.OfficialRaffleLedger.weekLabel)
+    -- Check sealed data for specific raffle guild (Post / Dealers only)
+    local gKey = GetGuildKeySafe(guildId)
+    local isRaffle = gKey and IsRaffleGuildSafe(gKey) or false
+    local sealedData = nil
+    if isRaffle then
+        sealedData = (FR.OfficialRaffleLedger and FR.OfficialRaffleLedger[gKey])
+            or (self.savedVars and self.savedVars.raffleData and self.savedVars.raffleData[gKey])
+            or (self.DEFAULT_RAFFLE_CACHE and self.DEFAULT_RAFFLE_CACHE[gKey])
+    end
+    local sealedLabel = (sealedData and (sealedData.weekLabel or sealedData.weekStart))
+        or (isRaffle and FR.OfficialRaffleLedger and FR.OfficialRaffleLedger.weekLabel)
+        or nil
 
     return {
         currentRange = curRange,
@@ -398,24 +491,16 @@ function FR:ResolveMotDTokens(rawText, guildId)
     guildId = guildId or self:ResolveGuildId(self.selectedGuildIndex)
     local guildName = GetGuildName(guildId) or ""
 
-    local isPost = string.find(guildName, "Post") ~= nil
-    local isDealers = string.find(guildName, "Dealer") ~= nil
-    local isCaravan = string.find(guildName, "Caravan") ~= nil
-    local gKey = isPost and "post" or (isDealers and "dealers" or (isCaravan and "caravan" or nil))
-    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey)
-    local liveMetrics = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(guildId, 7, 1000)
+    local gKey = GetGuildKeySafe(guildId)
+    local isRaffleGuild = gKey and IsRaffleGuildSafe(gKey) or false
+    local splits = isRaffleGuild and GetRaffleSplitsSafe(gKey) or nil
+    local cycle = self.selectedMotDWeekCycle or "live"
+    local raffleData = isRaffleGuild and GetRaffleDataForCycle(gKey, cycle) or nil
+    local liveMetrics = (isRaffleGuild and self.CalculateRaffleMetrics) and self:CalculateRaffleMetrics(guildId, 7, 1000) or nil
     local dateInfo = self:GetRaffleDateInfo(guildId)
 
-    -- Kiosk lookup
-    local kioskStr = "No Active Kiosk"
-    if self.savedVars and self.savedVars.kiosks then
-        for trader, data in pairs(self.savedVars.kiosks) do
-            if data.guildName == guildName then
-                kioskStr = string.format("%s (%s, %s)", trader, data.city or "Tamriel", data.zone or "Tamriel")
-                break
-            end
-        end
-    end
+    -- Kiosk lookup: prefer live GetGuildOwnedKioskInfo(guildId), falling back only to current-week savedVars.kiosks
+    local kioskStr = ResolveLiveKioskLocation(guildId, guildName)
 
     local function FormatGoldVal(n)
         n = tonumber(n) or 0
@@ -423,61 +508,78 @@ function FR:ResolveMotDTokens(rawText, guildId)
         return tostring(n)
     end
 
-    -- Dynamic cycle selection (live bank, last sealed draw, or previous cycle)
-    local cycle = self.selectedMotDWeekCycle or "live"
-    local pot, tickets, entrants, entries, dateWeekStr
+    local potStr, tixStr, entStr, entriesStr
+    local firstStr, secondStr, thirdStr, prizesStr, winnersStr, dateWeekStr, drawingTokenVal
 
-    if cycle == "last" then
-        pot = raffleData and raffleData.pot or 0
-        tickets = raffleData and raffleData.tickets or 0
-        entrants = raffleData and raffleData.entrants or 0
-        entries = entrants
-        dateWeekStr = dateInfo.previousRange
-    elseif cycle == "prev" then
-        pot = raffleData and raffleData.pot or 0
-        tickets = raffleData and raffleData.tickets or 0
-        entrants = raffleData and raffleData.entrants or 0
-        entries = entrants
-        dateWeekStr = dateInfo.prevPrevRange or dateInfo.previousRange
-    else -- "live"
-        local isLiveBank = (liveMetrics and liveMetrics.totalGold > 0)
-        pot = isLiveBank and liveMetrics.totalGold or (raffleData and raffleData.pot or 0)
-        tickets = isLiveBank and liveMetrics.totalTickets or (raffleData and raffleData.tickets or 0)
-        entrants = isLiveBank and liveMetrics.entrants or (raffleData and raffleData.entrants or 0)
-        entries = isLiveBank and liveMetrics.entries or 0
-        dateWeekStr = dateInfo.currentRange
-    end
-
-    local potStr = FormatGoldVal(pot)
-    local tixStr = FormatGoldVal(tickets)
-    local entStr = tostring(entrants)
-    local entriesStr = tostring(entries)
-
-    local firstPrize = math.floor(pot * 0.30)
-    local secondPrize = math.floor(pot * 0.20)
-    local thirdPrize = math.floor(pot * 0.10)
-    if cycle ~= "live" and raffleData and raffleData.prizes then
-        firstPrize = raffleData.prizes.first or firstPrize
-        secondPrize = raffleData.prizes.second or secondPrize
-        thirdPrize = raffleData.prizes.third or thirdPrize
-    end
-
-    local firstStr = FormatGoldVal(firstPrize)
-    local secondStr = FormatGoldVal(secondPrize)
-    local thirdStr = FormatGoldVal(thirdPrize)
-    local prizesStr = string.format("1st: %s | 2nd: %s | 3rd: %s", firstStr, secondStr, thirdStr)
-
-    local winnersStr = ""
-    if raffleData and raffleData.winners and #raffleData.winners > 0 then
-        local parts = {}
-        for _, w in ipairs(raffleData.winners) do
-            local placeNum = tonumber(w.place) or 0
-            local winnerName = tostring(w.name or "Winner")
-            table.insert(parts, string.format("#%d %s (%s gold)", placeNum, winnerName, FormatGoldVal(w.prize)))
-        end
-        winnersStr = table.concat(parts, " | ")
+    if not isRaffleGuild or not splits then
+        -- Non-raffle guilds (e.g. Redfur Trading Caravan) resolve cleanly without faking splits or pot values
+        potStr = "N/A"
+        tixStr = "0"
+        entStr = "0"
+        entriesStr = "0"
+        firstStr = "N/A"
+        secondStr = "N/A"
+        thirdStr = "N/A"
+        prizesStr = "N/A"
+        winnersStr = "N/A"
+        dateWeekStr = dateInfo.currentRange or ""
+        drawingTokenVal = "N/A"
     else
-        winnersStr = "No winners recorded."
+        -- Dynamic cycle selection (live bank, last sealed draw, or previous archive cycle)
+        local pot, tickets, entrants, entries
+
+        if cycle == "last" then
+            pot = raffleData and raffleData.pot or 0
+            tickets = raffleData and raffleData.tickets or 0
+            entrants = raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0
+            entries = entrants
+            dateWeekStr = (raffleData and raffleData.weekLabel) or dateInfo.previousRange
+        elseif cycle == "prev" then
+            pot = raffleData and raffleData.pot or 0
+            tickets = raffleData and raffleData.tickets or 0
+            entrants = raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0
+            entries = entrants
+            dateWeekStr = (raffleData and raffleData.weekLabel) or dateInfo.prevPrevRange or dateInfo.previousRange
+        else -- "live"
+            local isLiveBank = (liveMetrics and liveMetrics.totalGold > 0)
+            pot = isLiveBank and liveMetrics.totalGold or (raffleData and raffleData.pot or 0)
+            tickets = isLiveBank and liveMetrics.totalTickets or (raffleData and raffleData.tickets or 0)
+            entrants = isLiveBank and liveMetrics.entrants or (raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0)
+            entries = isLiveBank and liveMetrics.entries or 0
+            dateWeekStr = dateInfo.currentRange
+        end
+
+        potStr = FormatGoldVal(pot)
+        tixStr = FormatGoldVal(tickets)
+        entStr = tostring(entrants)
+        entriesStr = tostring(entries)
+
+        local firstPrize = math.floor(pot * splits.first)
+        local secondPrize = math.floor(pot * splits.second)
+        local thirdPrize = math.floor(pot * splits.third)
+        if cycle ~= "live" and raffleData and raffleData.prizes then
+            firstPrize = raffleData.prizes.first or firstPrize
+            secondPrize = raffleData.prizes.second or secondPrize
+            thirdPrize = raffleData.prizes.third or thirdPrize
+        end
+
+        firstStr = FormatGoldVal(firstPrize)
+        secondStr = FormatGoldVal(secondPrize)
+        thirdStr = FormatGoldVal(thirdPrize)
+        prizesStr = string.format("1st: %s | 2nd: %s | 3rd: %s", firstStr, secondStr, thirdStr)
+
+        if raffleData and raffleData.winners and #raffleData.winners > 0 then
+            local parts = {}
+            for _, w in ipairs(raffleData.winners) do
+                local placeNum = tonumber(w.place) or 0
+                local winnerName = tostring(w.name or "Winner")
+                table.insert(parts, string.format("#%d %s (%s gold)", placeNum, winnerName, FormatGoldVal(w.prize)))
+            end
+            winnersStr = table.concat(parts, " | ")
+        else
+            winnersStr = "No winners recorded."
+        end
+        drawingTokenVal = (cycle == "live") and dateInfo.drawingDate or (cycle == "last" and "Concluded" or "Archived")
     end
 
     local tokens = {
@@ -493,10 +595,10 @@ function FR:ResolveMotDTokens(rawText, guildId)
         ["{kiosk_location}"] = kioskStr,
         ["{guild_name}"] = guildName,
         ["{raffle_dates}"] = dateWeekStr,
-        ["{raffle_prev_dates}"] = dateInfo.previousRange,
-        ["{drawing_date}"] = (cycle == "live") and dateInfo.drawingDate or (cycle == "last" and "Concluded" or "Archived"),
-        ["{raffle_start}"] = dateInfo.startDate,
-        ["{raffle_end}"] = dateInfo.endDate,
+        ["{raffle_prev_dates}"] = isRaffleGuild and dateInfo.previousRange or "",
+        ["{drawing_date}"] = drawingTokenVal,
+        ["{raffle_start}"] = isRaffleGuild and dateInfo.startDate or "",
+        ["{raffle_end}"] = isRaffleGuild and dateInfo.endDate or "",
         ["{date_week}"] = dateWeekStr,
     }
 
@@ -508,20 +610,22 @@ function FR:ResolveMotDTokens(rawText, guildId)
         resolved = string.gsub(resolved, pat, function() return val end)
     end
 
-    -- Hybrid In-Place Update: If legacy static raffle values exist in the text
-    -- (e.g. 'tickets in pool 5420', 'currently at 542,4000', 'entrants 250', 'entries 26'),
-    -- surgically replace them with the active guild's live metrics.
-    if self.ReplaceRaffleField then
-        resolved = self:ReplaceRaffleField(resolved, "currently at", potStr)
-        resolved = self:ReplaceRaffleField(resolved, "tickets in pool", tixStr)
-        resolved = self:ReplaceRaffleField(resolved, "entrants", entStr)
-        resolved = self:ReplaceRaffleField(resolved, "entries", entriesStr)
-    end
+    if isRaffleGuild then
+        -- Hybrid In-Place Update: If legacy static raffle values exist in the text
+        -- (e.g. 'tickets in pool 5420', 'currently at 542,4000', 'entrants 250', 'entries 26'),
+        -- surgically replace them with the active guild's live metrics.
+        if self.ReplaceRaffleField then
+            resolved = self:ReplaceRaffleField(resolved, "currently at", potStr)
+            resolved = self:ReplaceRaffleField(resolved, "tickets in pool", tixStr)
+            resolved = self:ReplaceRaffleField(resolved, "entrants", entStr)
+            resolved = self:ReplaceRaffleField(resolved, "entries", entriesStr)
+        end
 
-    -- Surgical Legacy Date Range & Drawing Replacement:
-    -- Automatically advance static legacy dates (e.g. "Sep 13 - 20") to the active cycle ("Sep 20 – 27").
-    if self.ReplaceMotDDateRange then
-        resolved = self:ReplaceMotDDateRange(resolved, dateInfo)
+        -- Surgical Legacy Date Range & Drawing Replacement:
+        -- Automatically advance static legacy dates (e.g. "Sep 13 - 20") to the active cycle ("Sep 20 – 27").
+        if self.ReplaceMotDDateRange then
+            resolved = self:ReplaceMotDDateRange(resolved, dateInfo)
+        end
     end
 
     return resolved
@@ -655,7 +759,7 @@ function FR:BuildMotDStudio(parent)
     editbox:SetMaxInputChars(4000)
 
     editbox:SetHandler("OnTextChanged", function(ctrl)
-        self:UpdateMotDStudioGauge()
+        self:ScheduleMotDStudioGaugeUpdate()
     end)
 
     self.motdStudioEditBox = editbox
@@ -934,32 +1038,48 @@ function FR:BuildMotDStudio(parent)
 end
 
 --[[ =========================================================================
-     MOTD STUDIO CONTROLS & ACTIONS (WITH UNDO/REDO & CONFIRMATION)
+     MOTD STUDIO CONTROLS & ACTIONS (PER-GUILD UNDO/REDO & CONFIRMATION)
 ========================================================================= ]]--
 
-FR.motdUndoStack = {}
-FR.motdRedoStack = {}
+FR.motdUndoStacks = FR.motdUndoStacks or {}
+FR.motdRedoStacks = FR.motdRedoStacks or {}
 
-function FR:PushMotDUndoState(text)
+local function GetActiveMotDGuildId()
+    return (FR.ResolveGuildId and FR:ResolveGuildId(FR.selectedGuildIndex or 1)) or GetGuildId(FR.selectedGuildIndex or 1) or 0
+end
+
+local function GetGuildMotDStacks(guildId)
+    local key = guildId or GetActiveMotDGuildId()
+    FR.motdUndoStacks = FR.motdUndoStacks or {}
+    FR.motdRedoStacks = FR.motdRedoStacks or {}
+    if not FR.motdUndoStacks[key] then FR.motdUndoStacks[key] = {} end
+    if not FR.motdRedoStacks[key] then FR.motdRedoStacks[key] = {} end
+    return FR.motdUndoStacks[key], FR.motdRedoStacks[key]
+end
+
+function FR:PushMotDUndoState(text, guildId)
     text = text or (self.motdStudioEditBox and self.motdStudioEditBox:GetText()) or ""
-    local top = self.motdUndoStack[#self.motdUndoStack]
+    local undoStack, _ = GetGuildMotDStacks(guildId)
+    local key = guildId or GetActiveMotDGuildId()
+    local top = undoStack[#undoStack]
     if top == text then return end
-    table.insert(self.motdUndoStack, text)
-    if #self.motdUndoStack > 50 then
-        table.remove(self.motdUndoStack, 1)
+    table.insert(undoStack, text)
+    if #undoStack > 50 then
+        table.remove(undoStack, 1)
     end
-    self.motdRedoStack = {}
+    self.motdRedoStacks[key] = {}
 end
 
 function FR:UndoMotD()
     if not self.motdStudioEditBox then return end
-    if #self.motdUndoStack == 0 then
-        self.PrintChat("Nothing to undo in MotD Studio.")
+    local undoStack, redoStack = GetGuildMotDStacks()
+    if #undoStack == 0 then
+        self.PrintChat("Nothing to undo in MotD Studio for this guild.")
         return
     end
     local cur = self.motdStudioEditBox:GetText() or ""
-    table.insert(self.motdRedoStack, cur)
-    local prev = table.remove(self.motdUndoStack)
+    table.insert(redoStack, cur)
+    local prev = table.remove(undoStack)
     self.motdStudioEditBox:SetText(prev)
     self:UpdateMotDStudioGauge()
     self.PrintChat("MotD action undone.")
@@ -967,58 +1087,90 @@ end
 
 function FR:RedoMotD()
     if not self.motdStudioEditBox then return end
-    if #self.motdRedoStack == 0 then
-        self.PrintChat("Nothing to redo in MotD Studio.")
+    local undoStack, redoStack = GetGuildMotDStacks()
+    if #redoStack == 0 then
+        self.PrintChat("Nothing to redo in MotD Studio for this guild.")
         return
     end
     local cur = self.motdStudioEditBox:GetText() or ""
-    table.insert(self.motdUndoStack, cur)
-    local nxt = table.remove(self.motdRedoStack)
+    table.insert(undoStack, cur)
+    local nxt = table.remove(redoStack)
     self.motdStudioEditBox:SetText(nxt)
     self:UpdateMotDStudioGauge()
     self.PrintChat("MotD action redone.")
+end
+
+function FR:ScheduleMotDStudioGaugeUpdate()
+    EVENT_MANAGER:UnregisterForUpdate("FissalRelay_MotDGaugeDebounce")
+    EVENT_MANAGER:RegisterForUpdate("FissalRelay_MotDGaugeDebounce", 150, function()
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_MotDGaugeDebounce")
+        self:UpdateMotDStudioGauge()
+    end)
 end
 
 function FR:UpdateMotDTelemetryBar(guildId)
     if not self.motdTelemetryBar and not self.motdSourceBadge then return end
     guildId = guildId or self:ResolveGuildId(self.selectedGuildIndex)
     local guildName = GetGuildName(guildId) or ""
-    local isPost = string.find(guildName, "Post") ~= nil
-    local isDealers = string.find(guildName, "Dealer") ~= nil
-    local isCaravan = string.find(guildName, "Caravan") ~= nil
-    local gKey = isPost and "post" or (isDealers and "dealers" or (isCaravan and "caravan" or nil))
+    local gKey = GetGuildKeySafe(guildId)
+    local isRaffleGuild = gKey and IsRaffleGuildSafe(gKey) or false
 
-    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey)
+    if not isRaffleGuild then
+        local kioskStr = ResolveLiveKioskLocation(guildId, guildName)
+        local badgeText = "|c888888[NO RAFFLE]|r"
+        if self.motdTelemetryBar then
+            self.motdTelemetryBar:SetText(string.format("%s |c00FFCC%s|r • Kiosk: |c59E08A%s|r • No weekly raffle configured",
+                badgeText, guildName ~= "" and guildName or "Guild", kioskStr))
+            self.motdTelemetryBar.tooltipData = {
+                title = string.format("%s MotD Telemetry", guildName ~= "" and guildName or "Guild"),
+                text = string.format("This guild does not run a weekly raffle.\nCurrent Kiosk: %s\nSupported tokens: {guild_name}, {kiosk_location}", kioskStr),
+            }
+        end
+        if self.motdSourceBadge then
+            self.motdSourceBadge:SetText(badgeText)
+        end
+        return
+    end
+
+    local cycle = self.selectedMotDWeekCycle or "live"
+    local raffleData = GetRaffleDataForCycle(gKey, cycle)
     local liveMetrics = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(guildId, 7, 1000)
     local dateInfo = self:GetRaffleDateInfo(guildId)
 
-    local cycle = self.selectedMotDWeekCycle or "live"
     local pot, tickets, entrants, rangeStr, drawStr, badgeText, winnersTooltip
 
     local FormatGold = function(n)
         return ZO_LocalizeDecimalNumber and ZO_LocalizeDecimalNumber(n or 0) or tostring(n or 0)
     end
 
+    local function ExtractEntrants(tbl)
+        if not tbl then return 0 end
+        if type(tbl.entrantCount) == "number" then return tbl.entrantCount end
+        if type(tbl.entrants) == "number" then return tbl.entrants end
+        if type(tbl.entrants) == "table" and NonContiguousCount then return NonContiguousCount(tbl.entrants) end
+        return 0
+    end
+
     if cycle == "last" then
         badgeText = "|c59E08A[SEALED DRAW]|r"
         pot = raffleData and raffleData.pot or 0
         tickets = raffleData and raffleData.tickets or 0
-        entrants = raffleData and raffleData.entrants or 0
-        rangeStr = dateInfo.previousRange or "Prior Cycle"
+        entrants = ExtractEntrants(raffleData)
+        rangeStr = (raffleData and raffleData.weekLabel) or dateInfo.previousRange or "Prior Cycle"
         drawStr = "Concluded"
     elseif cycle == "prev" then
         badgeText = "|c00FFCC[ARCHIVED]|r"
         pot = raffleData and raffleData.pot or 0
         tickets = raffleData and raffleData.tickets or 0
-        entrants = raffleData and raffleData.entrants or 0
-        rangeStr = dateInfo.prevPrevRange or "Archived Cycle"
+        entrants = ExtractEntrants(raffleData)
+        rangeStr = (raffleData and raffleData.weekLabel) or dateInfo.prevPrevRange or "Archived Cycle"
         drawStr = "Archived"
     else -- "live"
         local isLiveBank = (liveMetrics and liveMetrics.totalGold > 0)
         badgeText = isLiveBank and "|cFFD700[LIVE BANK]|r" or "|c59E08A[DISCORD SYNCED]|r"
         pot = isLiveBank and liveMetrics.totalGold or (raffleData and raffleData.pot or 0)
         tickets = isLiveBank and liveMetrics.totalTickets or (raffleData and raffleData.tickets or 0)
-        entrants = isLiveBank and liveMetrics.entrants or (raffleData and raffleData.entrants or 0)
+        entrants = isLiveBank and liveMetrics.entrants or ExtractEntrants(raffleData)
         rangeStr = dateInfo.currentRange or "Active Cycle"
         drawStr = dateInfo.drawingDate or "Sunday 7:00 PM ET"
     end
@@ -1066,26 +1218,31 @@ function FR:UpdateMotDStudioGauge()
         resBytes = #resolved
     end
 
+    local effLen = math.max(resChars, resBytes)
     local colorCode = "59E08A"
-    local statusNote = string.format("%d characters remaining", MAX_MOTD_CHARS - resChars)
+    local statusNote = string.format("%d remaining", MAX_MOTD_CHARS - effLen)
 
-    if resChars > MAX_MOTD_CHARS then
+    if effLen > MAX_MOTD_CHARS then
         colorCode = "FF5555"
-        statusNote = string.format("|cFF5555+%d OVER limit!|r", resChars - MAX_MOTD_CHARS)
-    elseif resChars > (MAX_MOTD_CHARS - 100) then
+        if resBytes > MAX_MOTD_CHARS and resChars <= MAX_MOTD_CHARS then
+            statusNote = string.format("|cFF5555+%d bytes OVER UTF-8 limit!|r", resBytes - MAX_MOTD_CHARS)
+        else
+            statusNote = string.format("|cFF5555+%d OVER limit!|r", effLen - MAX_MOTD_CHARS)
+        end
+    elseif effLen > (MAX_MOTD_CHARS - 100) then
         colorCode = "FFCC00"
-        statusNote = string.format("|cFFCC00%d characters remaining (Near limit)|r", MAX_MOTD_CHARS - resChars)
+        statusNote = string.format("|cFFCC00%d remaining (Near limit)|r", MAX_MOTD_CHARS - effLen)
     end
 
     if hasTokens then
-        local tagStatus = (charCount > MAX_MOTD_CHARS and resChars <= MAX_MOTD_CHARS)
+        local tagStatus = (math.max(charCount, byteCount) > MAX_MOTD_CHARS and effLen <= MAX_MOTD_CHARS)
             and "|c59E08A● Tags resolve within limit!|r"
-            or (resChars <= MAX_MOTD_CHARS and "|c59E08A● Ready to interpolate|r" or "|cFF5555▲ Exceeds limit after tags|r")
-        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r • Live Push: |c%s%d / %d chars|r (%s) • %s",
-            charCount, colorCode, resChars, MAX_MOTD_CHARS, statusNote, tagStatus))
+            or (effLen <= MAX_MOTD_CHARS and "|c59E08A● Ready to interpolate|r" or "|cFF5555▲ Exceeds limit after tags|r")
+        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r • Live Push: |c%s%d chars / %d bytes (max %d)|r (%s) • %s",
+            charCount, colorCode, resChars, resBytes, MAX_MOTD_CHARS, statusNote, tagStatus))
     else
-        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c888888%s bytes|r) • %s",
-            colorCode, charCount, MAX_MOTD_CHARS, ZO_LocalizeDecimalNumber(byteCount), statusNote))
+        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c%s%s bytes|r) • %s",
+            colorCode, charCount, MAX_MOTD_CHARS, (byteCount > MAX_MOTD_CHARS and "FF5555" or "888888"), ZO_LocalizeDecimalNumber(byteCount), statusNote))
     end
 end
 
@@ -1151,7 +1308,7 @@ function FR:PreviewMotDInChat()
     end
 end
 
-function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount)
+function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount, rawTemplate)
     local wm = WINDOW_MANAGER
     if not self.motdPushModal then
         local modal = wm:CreateTopLevelWindow("FissalRelay_MotDPushModal")
@@ -1163,10 +1320,6 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         modal:SetDrawLayer(DL_OVERLAY)
         modal:SetDrawTier(DT_HIGH)
         modal:SetDrawLevel(100)
-
-        if UISpecialWindows then
-            table.insert(UISpecialWindows, "FissalRelay_MotDPushModal")
-        end
 
         local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
         bg:SetAnchorFill()
@@ -1300,9 +1453,11 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
     end
 
     local modal = self.motdPushModal
+    local effLen = math.max(charCount or 0, byteCount or 0)
     modal.targetGuildLbl:SetText(string.format("Target Guild: |c00FFCC%s|r", guildName))
-    modal.charStatLbl:SetText(string.format("Length: |c%s%d / %d chars|r  (|cAAAAAA%d bytes|r)",
-        charCount > (MAX_MOTD_CHARS - 100) and "FF5555" or "59E08A", charCount, MAX_MOTD_CHARS, byteCount))
+    modal.charStatLbl:SetText(string.format("Length: |c%s%d / %d chars|r  (|c%s%d bytes|r)",
+        effLen > (MAX_MOTD_CHARS - 100) and "FF5555" or "59E08A", charCount, MAX_MOTD_CHARS,
+        (byteCount > (MAX_MOTD_CHARS - 100) and "FF5555" or "AAAAAA"), byteCount))
     modal.previewLbl:SetText(resolved)
     if modal.scrollContainer and ZO_Scroll_ResetToTop then
         ZO_Scroll_ResetToTop(modal.scrollContainer)
@@ -1310,7 +1465,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
 
     modal.confirmBtn:SetHandler("OnClicked", function()
         modal:SetHidden(true)
-        FR:BroadcastMotDToGuild(true, guildId)
+        FR:BroadcastMotDToGuild(true, guildId, resolved, rawTemplate)
     end)
 
     modal:SetHidden(false)
@@ -1322,8 +1477,8 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
     end
 end
 
-function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId)
-    if not self.motdStudioEditBox then return end
+function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId, verifiedResolved, verifiedRaw)
+    if not self.motdStudioEditBox and not verifiedResolved then return end
     local gIdx = self.selectedGuildIndex or self.motdSelectedGuildIndex or 1
     local guildId = targetGuildId or (self.ResolveGuildId and self:ResolveGuildId(gIdx)) or GetGuildId(gIdx)
     if not guildId or guildId == 0 then
@@ -1338,17 +1493,15 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId)
         return
     end
 
-    local raw = self.motdStudioEditBox:GetText() or ""
-    if string.find(raw, "{raffle_") or string.find(raw, "{guild_") or string.find(raw, "{drawing_date}") or string.find(raw, "{date_week}") or string.find(raw, "{kiosk_") then
-        self:SetGuildMotDTemplate(guildId, raw)
-    end
-    local resolved = self:ResolveMotDTokens(raw, guildId)
-
-    -- Auto-balance unclosed |c color tags before broadcast
-    local _, colorStarts = string.gsub(resolved, "|c", "")
-    local _, colorEnds = string.gsub(resolved, "|r", "")
-    if colorStarts > colorEnds then
-        resolved = resolved .. string.rep("|r", colorStarts - colorEnds)
+    local raw, resolved
+    if bypassConfirm and verifiedResolved ~= nil then
+        -- Push the exact previewed string verified by the officer (no TOCTOU re-read from edit box)
+        resolved = verifiedResolved
+        raw = verifiedRaw
+    else
+        raw = self.motdStudioEditBox and self.motdStudioEditBox:GetText() or ""
+        resolved = self:ResolveMotDTokens(raw, guildId)
+        resolved = BalanceColorTags(resolved)
     end
 
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
@@ -1360,8 +1513,17 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId)
     end
 
     if not bypassConfirm then
-        self:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount)
+        self:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount, raw)
         return
+    end
+
+    -- Persist template ONLY after user confirmation and length validation succeed
+    if type(raw) == "string" and (
+        string.find(raw, "{raffle_") or string.find(raw, "{guild_")
+        or string.find(raw, "{drawing_date}") or string.find(raw, "{date_week}")
+        or string.find(raw, "{kiosk_")
+    ) then
+        self:SetGuildMotDTemplate(guildId, raw)
     end
 
     SetGuildMotD(guildId, resolved)

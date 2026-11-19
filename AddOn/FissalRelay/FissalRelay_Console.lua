@@ -26,7 +26,7 @@ local CONSOLE_HEIGHT = 650
 FR.selectedGuildIndex = 1
 FR.activeConsoleTab = 1
 FR.consoleTabs = {}
-FR._nextPopupDrawLevel = 200
+FR._nextPopupDrawLevel = 20
 
 --[[ =========================================================================
      UTILITY & COLOR HELPERS
@@ -57,25 +57,37 @@ end
 function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
     if not rootCtrl then return end
     tier = tier or DT_HIGH
+    -- Keep popups strictly on DL_CONTROLS / DL_BACKGROUND with bounded draw levels so
+    -- InformationTooltip (DT_HIGH / DL_OVERLAY) always renders cleanly above every popup/drawer.
+    local MAX_SAFE_BASE = 180
+    local MIN_SAFE_BASE = 20
     if not baseLevel then
-        self._nextPopupDrawLevel = (self._nextPopupDrawLevel or 200) + 30
-        baseLevel = self._nextPopupDrawLevel
+        local nextLvl = (self._nextPopupDrawLevel or MIN_SAFE_BASE) + 16
+        if nextLvl > MAX_SAFE_BASE then
+            nextLvl = MIN_SAFE_BASE
+        end
+        self._nextPopupDrawLevel = nextLvl
+        baseLevel = nextLvl
+    else
+        baseLevel = math.max(1, math.min(baseLevel, MAX_SAFE_BASE))
     end
 
-    local function ApplyRecursive(ctrl, depth)
+    local function ApplyRecursive(ctrl, depth, siblingIndex)
         if not ctrl then return end
         local cType = ctrl.GetType and ctrl:GetType() or nil
         if ctrl.SetDrawTier then ctrl:SetDrawTier(tier) end
+        local sibOff = math.min(siblingIndex or 0, 8)
+        local lvl = math.min(baseLevel + depth * 4 + sibOff, MAX_SAFE_BASE + 40)
 
         if depth == 0 and cType == CT_TOPLEVELCONTROL then
-            if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_OVERLAY) end
+            if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_CONTROLS) end
             if ctrl.SetDrawLevel then ctrl:SetDrawLevel(baseLevel) end
         elseif depth == 0 or cType == CT_BACKDROP or cType == CT_TEXTURE then
             if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_BACKGROUND) end
-            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(baseLevel + depth * 2) end
+            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(lvl) end
         else
             if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_CONTROLS) end
-            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(baseLevel + depth * 2 + 1) end
+            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(lvl + 1) end
         end
 
         if ctrl.GetNumChildren and ctrl.GetChild then
@@ -83,15 +95,38 @@ function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
             for i = 1, numCh do
                 local ch = ctrl:GetChild(i)
                 if ch then
-                    ApplyRecursive(ch, depth + 1)
+                    ApplyRecursive(ch, depth + 1, i - 1)
                 end
             end
         end
     end
 
-    ApplyRecursive(rootCtrl, 0)
+    ApplyRecursive(rootCtrl, 0, 0)
     if rootCtrl.BringWindowToTop then
         rootCtrl:BringWindowToTop()
+    end
+end
+
+local function EnsureEscCloseHook()
+    if FR._escHookRegistered then return end
+    if ZO_PreHook and ZO_SceneManager_ToggleGameMenuBinding then
+        FR._escHookRegistered = true
+        ZO_PreHook("ZO_SceneManager_ToggleGameMenuBinding", function()
+            if FR.confirmModal and not FR.confirmModal:IsHidden() then
+                FR.confirmModal:SetHidden(true)
+                if FR.confirmModal.onCancel then FR.confirmModal.onCancel() end
+                return true
+            end
+            if FR.motdPushModal and not FR.motdPushModal:IsHidden() then
+                FR.motdPushModal:SetHidden(true)
+                return true
+            end
+            if FR.consoleWindow and not FR.consoleWindow:IsHidden() then
+                FR:ToggleConsole(false)
+                return true
+            end
+            return false
+        end)
     end
 end
 
@@ -107,10 +142,7 @@ function FR:ShowConfirmModal(opts)
         modal:SetMovable(true)
         modal:SetClampedToScreen(true)
         modal:SetHidden(true)
-
-        if UISpecialWindows then
-            table.insert(UISpecialWindows, "FissalRelay_ConfirmModal")
-        end
+        EnsureEscCloseHook()
 
         local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
         bg:SetAnchorFill()
@@ -272,7 +304,7 @@ function FR:StyleTactileButton(btn, opts)
     local normalText = opts.normalTextColor or { 0.85, 0.85, 0.85, 1 }
     local hoverText = opts.hoverTextColor or { 1, 1, 1, 1 }
 
-    local bg = btn:GetNamedChild("Bg")
+    local bg = btn.bg or btn:GetNamedChild("_Bg") or btn:GetNamedChild("Bg")
     if not bg then
         bg = wm:CreateControl("$(parent)_Bg", btn, CT_BACKDROP)
         bg:SetAnchorFill()
@@ -496,9 +528,7 @@ function FR:CreateConsoleUI()
         }
     end)
 
-    if UISpecialWindows then
-        table.insert(UISpecialWindows, "FissalRelay_Console")
-    end
+    EnsureEscCloseHook()
 
     -- 2. Midnight Obsidian Backdrop with Burnished Brass Edge
     local backdrop = wm:CreateControl("$(parent)_Backdrop", console, CT_BACKDROP)
@@ -721,8 +751,11 @@ function FR:CreateConsoleUI()
     })
     settingsBtn:SetHandler("OnClicked", function()
         self:ToggleConsole(false)
-        if LibAddonMenu2 then
-            LibAddonMenu2:OpenToPanel(FissalRelay_Options)
+        if LibAddonMenu2 and LibAddonMenu2.OpenToPanel then
+            local panel = self.settingsPanel or _G["FissalRelay_Options"]
+            if panel then
+                LibAddonMenu2:OpenToPanel(panel)
+            end
         end
     end)
 
@@ -1252,7 +1285,7 @@ end
      TAB & GUILD SELECTION CONTROLLER
 ========================================================================= ]]--
 
-function FR:SelectConsoleGuild(guildIndex)
+function FR:SelectConsoleGuild(guildIndex, skipTabRefresh)
     local rawGuilds = GetNumGuilds()
     local numGuilds = math.min(math.max(rawGuilds, 1), 5)
     if guildIndex ~= 0 and (guildIndex < 1 or guildIndex > rawGuilds) then
@@ -1326,29 +1359,31 @@ function FR:SelectConsoleGuild(guildIndex)
         end
     end
 
-    -- Update the active tab with the new guild context
-    if self.activeConsoleTab == 1 then
-        self:UpdateOverviewTab()
-    elseif self.activeConsoleTab == 2 and self.UpdateMotDUI then
-        self:UpdateMotDUI(false)
-    elseif self.activeConsoleTab == 3 and self.UpdateAuditorUI then
-        self:UpdateAuditorUI()
-    elseif self.activeConsoleTab == 4 and self.UpdateBidsUI then
-        self:UpdateBidsUI()
-    elseif self.activeConsoleTab == 5 then
-        if self.UpdateTTCBumperTab then self:UpdateTTCBumperTab() end
-        if self.UpdateBumperUI then self:UpdateBumperUI() end
-    elseif self.activeConsoleTab == 6 and self.UpdateAutoRanksUI then
-        if self.EvaluateAutoRanks then
-            self:EvaluateAutoRanks(guildIndex == 0 and 0 or self:ResolveGuildId(guildIndex))
+    -- Update the active tab with the new guild context (unless caller will immediately refresh via SelectConsoleTab)
+    if not skipTabRefresh then
+        if self.activeConsoleTab == 1 then
+            self:UpdateOverviewTab()
+        elseif self.activeConsoleTab == 2 and self.UpdateMotDUI then
+            self:UpdateMotDUI(false)
+        elseif self.activeConsoleTab == 3 and self.UpdateAuditorUI then
+            self:UpdateAuditorUI()
+        elseif self.activeConsoleTab == 4 and self.UpdateBidsUI then
+            self:UpdateBidsUI()
+        elseif self.activeConsoleTab == 5 then
+            if self.UpdateTTCBumperTab then self:UpdateTTCBumperTab() end
+            if self.UpdateBumperUI then self:UpdateBumperUI() end
+        elseif self.activeConsoleTab == 6 and self.UpdateAutoRanksUI then
+            if self.EvaluateAutoRanks then
+                self:EvaluateAutoRanks(guildIndex == 0 and 0 or self:ResolveGuildId(guildIndex))
+            end
+            if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() and self.RefreshRankConfigDrawer then
+                self:RefreshRankConfigDrawer()
+            end
+            if self.autoWelcomeDrawer and not self.autoWelcomeDrawer:IsHidden() and self.RefreshAutoWelcomeDrawer then
+                self:RefreshAutoWelcomeDrawer()
+            end
+            self:UpdateAutoRanksUI()
         end
-        if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() and self.RefreshRankConfigDrawer then
-            self:RefreshRankConfigDrawer()
-        end
-        if self.autoWelcomeDrawer and not self.autoWelcomeDrawer:IsHidden() and self.RefreshAutoWelcomeDrawer then
-            self:RefreshAutoWelcomeDrawer()
-        end
-        self:UpdateAutoRanksUI()
     end
     self:UpdateConsoleStatus()
 end
@@ -1409,20 +1444,94 @@ end
      LIVE TELEMETRY UPDATERS
 ========================================================================= ]]--
 
+local function ResolveOverviewGuildKiosk(self, guildId, guildName, curWeekStart)
+    local owned = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(guildId) or nil
+    if owned and owned ~= "" then
+        local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(owned)
+        if res and res.matchedDirectory then
+            return res.trader, res.city
+        end
+        local tPart, cPart = owned:match("^(.-)%s+in%s+(.+)$")
+        return tPart or owned, cPart or "Tamriel"
+    end
+    if self.savedVars and self.savedVars.kiosks then
+        for trader, data in pairs(self.savedVars.kiosks) do
+            if data and (data.guildId == guildId or data.guildName == guildName)
+                and (tonumber(data.timestamp) or 0) >= (curWeekStart or 0)
+            then
+                local loc = (data.city and data.city ~= "") and data.city or (data.zone or "Tamriel")
+                return data.trader or trader, loc
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function UpdateOverviewHistoireCard(self, targetGuildIds)
+    local saleCount = self:GetCount("sales")
+    local depositCount = self:GetCount("deposits")
+    if self.overviewRecordsLbl then
+        self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888bank deps|r",
+            ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount)))
+    end
+
+    local totalCategories, linkedCategories, totalPendingEvents, totalSpeed = 0, 0, 0, 0
+    if LibHistoire and LibHistoire.internal and LibHistoire.internal.historyCache then
+        for _, gId in ipairs(targetGuildIds or {}) do
+            for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
+                if self:CanTrackCategory(gId, cat) then
+                    totalCategories = totalCategories + 1
+                    local cache = LibHistoire.internal.historyCache:GetCategoryCache(gId, cat)
+                    if cache and cache.HasLinked and cache:HasLinked() then
+                        linkedCategories = linkedCategories + 1
+                    end
+                end
+            end
+        end
+    end
+    for _, proc in pairs(self.processors or {}) do
+        if proc.GetPendingEventMetrics then
+            local remaining, speed = proc:GetPendingEventMetrics()
+            if remaining and remaining > 0 then totalPendingEvents = totalPendingEvents + remaining end
+            if speed and speed > 0 then totalSpeed = totalSpeed + speed end
+        end
+    end
+
+    if self.overviewSyncStateLbl then
+        local isLinked = linkedCategories >= totalCategories and totalCategories > 0
+        self.overviewSyncStateLbl:SetText(string.format("• Sync Stream: %s |c888888(%d/%d channels)|r",
+            isLinked and "|c59E08A● Synchronized|r" or "|cFFCC00▲ Catching Up...|r",
+            linkedCategories, totalCategories))
+    end
+    if self.overviewPendingLbl then
+        self.overviewPendingLbl:SetText(string.format("• Ingest Queue: %s",
+            totalPendingEvents > 0 and string.format("|cFFCC00▲ %s events pending|r", ZO_LocalizeDecimalNumber(totalPendingEvents))
+            or "|c59E08A● Caught Up (0 pending)|r"))
+    end
+    if self.overviewSpeedLbl then
+        self.overviewSpeedLbl:SetText(string.format("• Throughput: |c00FFCC%s events/sec|r",
+            ZO_LocalizeDecimalNumber(totalSpeed)))
+    end
+end
+
 function FR:UpdateOverviewTab()
     if not self.consoleWindow or self.consoleWindow:IsHidden() then return end
     local gIdx = self.selectedGuildIndex
     if gIdx == nil then gIdx = 1 end
     local numGuilds = GetNumGuilds()
+    local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
 
     if gIdx == 0 then
         local rfGuilds = (self.GetRedfurGuilds and self:GetRedfurGuilds()) or {}
+        local rfGuildIds = {}
         local totalMembers, totalOnline = 0, 0
         local stallBadges = {}
         local totalPot, totalTickets, totalEntrants, totalDeps = 0, 0, 0, 0
+        local myTotalTickets, myTotalGold = 0, 0
         local potBreakdowns = {}
 
         for _, g in ipairs(rfGuilds) do
+            table.insert(rfGuildIds, g.guildId)
             local mCount = GetNumGuildMembers(g.guildId) or 0
             totalMembers = totalMembers + mCount
             for m = 1, mCount do
@@ -1432,25 +1541,35 @@ function FR:UpdateOverviewTab()
                 end
             end
 
-            local stall = "None"
-            if self.savedVars and self.savedVars.kiosks then
-                for trader, data in pairs(self.savedVars.kiosks) do
-                    if data.guildName == g.guildName then
-                        stall = trader
-                        break
-                    end
-                end
-            end
+            local traderName = ResolveOverviewGuildKiosk(self, g.guildId, g.guildName, curWeekStart)
+            local stall = traderName or "None"
             table.insert(stallBadges, string.format("|c%s%s:|r %s", g.badgeColor or "00FFCC", g.shortTag, stall))
 
-            local liveM = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(g.guildId, 7, 1000)
-            local gPot = (liveM and liveM.totalGold) or 0
-            totalPot = totalPot + gPot
-            totalTickets = totalTickets + ((liveM and liveM.totalTickets) or 0)
-            totalEntrants = totalEntrants + ((liveM and liveM.entrants) or 0)
-            totalDeps = totalDeps + ((liveM and liveM.entries) or 0)
-            table.insert(potBreakdowns, string.format("   • |c%s%s:|r |cFFD700%sg|r (%s tix)",
-                g.badgeColor or "00FFCC", g.guildName, ZO_LocalizeDecimalNumber(gPot), ZO_LocalizeDecimalNumber((liveM and liveM.totalTickets) or 0)))
+            if self.IsRaffleGuild and self:IsRaffleGuild(g.guildId) then
+                local liveM = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(g.guildId, 7, 1000)
+                local gPot = (liveM and liveM.totalGold) or 0
+                local gTix = (liveM and liveM.totalTickets) or 0
+                totalPot = totalPot + gPot
+                totalTickets = totalTickets + gTix
+                totalEntrants = totalEntrants + ((liveM and liveM.entrants) or 0)
+                totalDeps = totalDeps + ((liveM and liveM.entries) or 0)
+                local splits = self.GetRaffleSplits and self:GetRaffleSplits(g.guildId)
+                local splitTag = splits and string.format(" [%d/%d/%d]",
+                    math.floor(splits.first * 100 + 0.5),
+                    math.floor(splits.second * 100 + 0.5),
+                    math.floor(splits.third * 100 + 0.5)) or ""
+                table.insert(potBreakdowns, string.format("   • |c%s%s:|r |cFFD700%sg|r (%s tix)%s",
+                    g.badgeColor or "00FFCC", g.guildName, ZO_LocalizeDecimalNumber(gPot), ZO_LocalizeDecimalNumber(gTix), splitTag))
+
+                local myEntry = self.GetMyRaffleTickets and self:GetMyRaffleTickets(g.guildId)
+                if myEntry and myEntry.hasEntered then
+                    myTotalTickets = myTotalTickets + (myEntry.tickets or 0)
+                    myTotalGold = myTotalGold + (myEntry.gold or 0)
+                end
+            else
+                table.insert(potBreakdowns, string.format("   • |c%s%s:|r |c888888No raffle configured|r",
+                    g.badgeColor or "888888", g.guildName))
+            end
         end
 
         if self.overviewGuildNameLbl then
@@ -1467,14 +1586,11 @@ function FR:UpdateOverviewTab()
             self.overviewPermsLbl:SetText("• Mode: |c59E08A✦ 1-Click AFK Multi-Guild Automation Active|r")
         end
 
-        local saleCount = self:GetCount("sales")
-        local depositCount = self:GetCount("deposits")
-        if self.overviewRecordsLbl then
-            self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888bank deps|r",
-                ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount)))
-        end
+        -- Update Card 2 across the entire Redfur fleet
+        UpdateOverviewHistoireCard(self, rfGuildIds)
+
         if self.overviewPotLbl then
-            self.overviewPotLbl:SetText(string.format("• Fleet Pot: |cFFD700%sg|r |c59E08A(All Redfur)|r", ZO_LocalizeDecimalNumber(totalPot)))
+            self.overviewPotLbl:SetText(string.format("• Fleet Pot: |cFFD700%sg|r |c59E08A(Post & Dealers)|r", ZO_LocalizeDecimalNumber(totalPot)))
         end
         if self.overviewTixLbl then
             self.overviewTixLbl:SetText(string.format("• Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(totalTickets)))
@@ -1482,8 +1598,16 @@ function FR:UpdateOverviewTab()
         if self.overviewEntLbl then
             self.overviewEntLbl:SetText(string.format("• Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", totalEntrants, totalDeps))
         end
+        if self.overviewMyTicketsLbl then
+            if myTotalTickets > 0 then
+                self.overviewMyTicketsLbl:SetText(string.format("• Your Fleet Entry: |c00FFCC%s tickets|r (|cFFD700%sg deposited|r across Post & Dealers)",
+                    ZO_LocalizeDecimalNumber(myTotalTickets), ZO_LocalizeDecimalNumber(myTotalGold)))
+            else
+                self.overviewMyTicketsLbl:SetText("• Your Fleet Entry: |c8888880 tickets|r • |cFFD700Deposit gold in Post or Dealers Bank (1k = 1 tix) to enter!|r")
+            end
+        end
         if self.overviewPrizesLbl then
-            self.overviewPrizesLbl:SetText("• Use |cFFD700[Auto-Ranks]|r tab to run 1-click AFK Auto-Ranking & Auto-Welcoming across all Redfur guilds.")
+            self.overviewPrizesLbl:SetText("• Splits: |cFFD700Post|r 30/20/10/40 • |c00FFCCDealers|r 25/15/10/50 • |c888888Caravan: No Raffle|r")
         end
         if self.overviewWinnersLbl then
             self.overviewWinnersLbl:SetText("• |cE6C387Live Fleet Raffle Breakdown:|r\n" .. table.concat(potBreakdowns, "\n"))
@@ -1519,25 +1643,21 @@ function FR:UpdateOverviewTab()
             ZO_LocalizeDecimalNumber(memberCount), ZO_LocalizeDecimalNumber(onlineCount)))
     end
 
-    -- Kiosk detection
+    -- Kiosk detection: query live GetGuildOwnedKioskInfo first, fallback to current-week savedVars.kiosks
     local kioskInfo = "|c888888○ None (No Trader Hired)|r"
-    if self.savedVars and self.savedVars.kiosks then
-        for trader, data in pairs(self.savedVars.kiosks) do
-            if data.guildName == guildName then
-                local loc = (data.city and data.city ~= "") and data.city or (data.zone or "Tamriel")
-                kioskInfo = string.format("|c59E08A%s|r |c888888in|r |cE6C387%s|r", trader, loc)
-                break
-            end
-        end
+    local traderName, traderLoc = ResolveOverviewGuildKiosk(self, guildId, guildName, curWeekStart)
+    if traderName then
+        kioskInfo = string.format("|c59E08A%s|r |c888888in|r |cE6C387%s|r", traderName, traderLoc or "Tamriel")
     end
     if self.overviewKioskLbl then
         self.overviewKioskLbl:SetText("• Trader Stall: " .. kioskInfo)
     end
 
-    -- Staff Permissions
-    local hasMotD = DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_SET_MOTD)
+    -- Staff Permissions (valid ESO constants + Guild Master authority)
+    local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
+    local hasMotD = isGM or (DoesPlayerHaveGuildPermission and GUILD_PERMISSION_SET_MOTD and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_SET_MOTD))
     local hasBank = self:CanTrackGuildBank(guildId)
-    local hasClaim = DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_CLAIM_KIOSK)
+    local hasClaim = isGM or (DoesPlayerHaveGuildPermission and GUILD_PERMISSION_GUILD_KIOSK_BID and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_GUILD_KIOSK_BID))
     if self.overviewPermsLbl then
         self.overviewPermsLbl:SetText(string.format("• Authority: %s  %s  %s",
             hasMotD and "|c59E08A✦ MotD|r" or "|c666666✧ MotD|r",
@@ -1545,58 +1665,36 @@ function FR:UpdateOverviewTab()
             hasClaim and "|c59E08A✦ Kiosk|r" or "|c666666✧ Kiosk|r"))
     end
 
-    -- LibHistoire Status (O(1) lookup)
-    local saleCount = self:GetCount("sales")
-    local depositCount = self:GetCount("deposits")
-    if self.overviewRecordsLbl then
-        self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888bank deps|r",
-            ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount)))
-    end
+    -- Card 2: LibHistoire Status
+    UpdateOverviewHistoireCard(self, { guildId })
 
-    -- Pending Events & Link State
-    local totalCategories, linkedCategories, totalPendingEvents, totalSpeed = 0, 0, 0, 0
-    if LibHistoire and LibHistoire.internal and LibHistoire.internal.historyCache then
-        for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
-            if self:CanTrackCategory(guildId, cat) then
-                totalCategories = totalCategories + 1
-                local cache = LibHistoire.internal.historyCache:GetCategoryCache(guildId, cat)
-                if cache and cache.HasLinked and cache:HasLinked() then
-                    linkedCategories = linkedCategories + 1
-                end
-            end
+    -- Card 3: Raffle Metrics Card (Only Redfur Trading Post & Redfur Dealers have raffles)
+    if not (self.IsRaffleGuild and self:IsRaffleGuild(guildId)) then
+        if self.overviewPotLbl then self.overviewPotLbl:SetText("• Pot: |c888888N/A|r") end
+        if self.overviewTixLbl then self.overviewTixLbl:SetText("• Tickets: |c888888--|r") end
+        if self.overviewEntLbl then self.overviewEntLbl:SetText("• Entrants: |c888888--|r") end
+        if self.overviewMyTicketsLbl then
+            self.overviewMyTicketsLbl:SetText(string.format("• Your Entry: |c888888No raffle configured for %s.|r", guildName or "this guild"))
         end
-    end
-    for _, proc in pairs(self.processors or {}) do
-        if proc.GetPendingEventMetrics then
-            local remaining, speed = proc:GetPendingEventMetrics()
-            if remaining and remaining > 0 then totalPendingEvents = totalPendingEvents + remaining end
-            if speed and speed > 0 then totalSpeed = totalSpeed + speed end
+        if self.overviewPrizesLbl then
+            self.overviewPrizesLbl:SetText("• Payouts: |c888888No raffle configured (Post & Dealers only).|r")
         end
+        if self.overviewWinnersLbl then
+            self.overviewWinnersLbl:SetText("|c888888• Weekly raffles run in Redfur Trading Post (30/20/10/40) and Redfur Dealers (25/15/10/50).|r")
+        end
+        return
     end
 
-    if self.overviewSyncStateLbl then
-        local isLinked = linkedCategories >= totalCategories and totalCategories > 0
-        self.overviewSyncStateLbl:SetText(string.format("• Sync Stream: %s |c888888(%d/%d channels)|r",
-            isLinked and "|c59E08A● Synchronized|r" or "|cFFCC00▲ Catching Up...|r",
-            linkedCategories, totalCategories))
-    end
-    if self.overviewPendingLbl then
-        self.overviewPendingLbl:SetText(string.format("• Ingest Queue: %s",
-            totalPendingEvents > 0 and string.format("|cFFCC00▲ %s events pending|r", ZO_LocalizeDecimalNumber(totalPendingEvents))
-            or "|c59E08A● Caught Up (0 pending)|r"))
-    end
-    if self.overviewSpeedLbl then
-        self.overviewSpeedLbl:SetText(string.format("• Throughput: |c00FFCC%s events/sec|r",
-            ZO_LocalizeDecimalNumber(totalSpeed)))
-    end
-
-    -- Raffle Metrics Card (Prioritizes live bank ledger with sealed fallback)
-    local isPost = string.find(guildName, "Post") ~= nil
-    local isDealers = string.find(guildName, "Dealer") ~= nil
-    local isCaravan = string.find(guildName, "Caravan") ~= nil
-    local gKey = isPost and "post" or (isDealers and "dealers" or (isCaravan and "caravan" or nil))
-    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey)
+    local gKey = self.GetGuildKey and self:GetGuildKey(guildId)
+    local splits = (self.GetRaffleSplits and self:GetRaffleSplits(gKey or guildId))
+        or { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
+    local raffleData = gKey and self.GetRaffleData and self:GetRaffleData(gKey, 1)
     local liveMetrics = self.CalculateRaffleMetrics and self:CalculateRaffleMetrics(guildId, 7, 1000)
+
+    local p1Pct = math.floor(splits.first * 100 + 0.5)
+    local p2Pct = math.floor(splits.second * 100 + 0.5)
+    local p3Pct = math.floor(splits.third * 100 + 0.5)
+    local pGPct = math.floor(splits.guild * 100 + 0.5)
 
     if liveMetrics and liveMetrics.totalGold > 0 then
         if self.overviewPotLbl then
@@ -1609,12 +1707,13 @@ function FR:UpdateOverviewTab()
             self.overviewEntLbl:SetText(string.format("• Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", liveMetrics.entrants, liveMetrics.entries))
         end
         if self.overviewPrizesLbl then
-            local pFirst = math.floor(liveMetrics.totalGold * 0.30)
-            local pSecond = math.floor(liveMetrics.totalGold * 0.20)
-            local pThird = math.floor(liveMetrics.totalGold * 0.10)
-            local pGuild = math.floor(liveMetrics.totalGold * 0.40)
-            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r (30%%) • |cE6E6FA[2nd]|r |cFFAA00%sg|r (20%%) • |cCD853F[3rd]|r |cFF8800%sg|r (10%%) • Guild: |c00FFCC%sg|r",
-                ZO_LocalizeDecimalNumber(pFirst), ZO_LocalizeDecimalNumber(pSecond), ZO_LocalizeDecimalNumber(pThird), ZO_LocalizeDecimalNumber(pGuild)))
+            local pFirst = math.floor(liveMetrics.totalGold * splits.first)
+            local pSecond = math.floor(liveMetrics.totalGold * splits.second)
+            local pThird = math.floor(liveMetrics.totalGold * splits.third)
+            local pGuild = math.floor(liveMetrics.totalGold * splits.guild)
+            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) • |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) • |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) • Guild: |c00FFCC%sg|r (%d%%)",
+                ZO_LocalizeDecimalNumber(pFirst), p1Pct, ZO_LocalizeDecimalNumber(pSecond), p2Pct,
+                ZO_LocalizeDecimalNumber(pThird), p3Pct, ZO_LocalizeDecimalNumber(pGuild), pGPct))
         end
         if self.overviewWinnersLbl then
             if raffleData and raffleData.winners and #raffleData.winners > 0 then
@@ -1644,8 +1743,14 @@ function FR:UpdateOverviewTab()
         end
         if self.overviewPrizesLbl and raffleData.prizes then
             local p = raffleData.prizes
-            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r • |cE6E6FA[2nd]|r |cFFAA00%sg|r • |cCD853F[3rd]|r |cFF8800%sg|r • Guild: |c00FFCC%sg|r",
-                ZO_LocalizeDecimalNumber(p.first or 0), ZO_LocalizeDecimalNumber(p.second or 0), ZO_LocalizeDecimalNumber(p.third or 0), ZO_LocalizeDecimalNumber(p.guild or 0)))
+            local potVal = tonumber(raffleData.pot) or 0
+            local pFirst = p.first or math.floor(potVal * splits.first)
+            local pSecond = p.second or math.floor(potVal * splits.second)
+            local pThird = p.third or math.floor(potVal * splits.third)
+            local pGuild = p.guild or math.floor(potVal * splits.guild)
+            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) • |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) • |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) • Guild: |c00FFCC%sg|r (%d%%)",
+                ZO_LocalizeDecimalNumber(pFirst), p1Pct, ZO_LocalizeDecimalNumber(pSecond), p2Pct,
+                ZO_LocalizeDecimalNumber(pThird), p3Pct, ZO_LocalizeDecimalNumber(pGuild), pGPct))
         end
         if self.overviewWinnersLbl and raffleData.winners then
             local winLines = { string.format("• |cE6C387Prior Week Winners (%s):|r", raffleData.weekLabel or "Sealed") }
@@ -1709,16 +1814,35 @@ function FR:ToggleConsole(show)
         self.motdPushModal:SetHidden(true)
     end
 
+    -- Reveal window BEFORE refreshing the active tab so IsHidden() guards pass cleanly
+    self.consoleWindow:SetHidden(not show)
+
     if show then
         -- Suppress standalone legacy MotD window to prevent overlapping dialogs
         if self.motdWindow and not self.motdWindow:IsHidden() then
             self.motdWindow:SetHidden(true)
         end
-        self:SelectConsoleGuild(self.selectedGuildIndex or 1)
+        -- Activate cursor mode if toggled via keybind while in camera look mode
+        if SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
+            SetGameCameraUIMode(true)
+            self._consoleOpenedUIMode = true
+        end
+        -- Sync guild switcher buttons without redundant tab refresh, then refresh the active tab once
+        self:SelectConsoleGuild(self.selectedGuildIndex or 1, true)
         self:SelectConsoleTab(self.activeConsoleTab or 1)
-        self:UpdateOverviewTab()
         self:UpdateConsoleStatus()
+    else
+        if self.confirmModal and not self.confirmModal:IsHidden() then
+            self.confirmModal:SetHidden(true)
+        end
+        if self.CloseRankConfigDrawer then self:CloseRankConfigDrawer() end
+        if self.CloseAutoWelcomeDrawer then self:CloseAutoWelcomeDrawer() end
+        if self.CloseAuditExclusionsDrawer then self:CloseAuditExclusionsDrawer() end
+        if self._consoleOpenedUIMode then
+            self._consoleOpenedUIMode = false
+            if SetGameCameraUIMode and SCENE_MANAGER and SCENE_MANAGER.GetCurrentSceneName and SCENE_MANAGER:GetCurrentSceneName() == "hudui" then
+                SetGameCameraUIMode(false)
+            end
+        end
     end
-
-    self.consoleWindow:SetHidden(not show)
 end

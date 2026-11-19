@@ -282,10 +282,18 @@ function FR:CreateHUD()
         local deposits = FR.GetCount and FR:GetCount("deposits") or 0
         local totalGold = FR.savedVars and FR.savedVars.totalSalesGold or 0
         local isDirty = FR._svDirty == true
+        local supportsPriority = FR.SupportsPrioritySave and FR:SupportsPrioritySave() or false
         local lastSaveTs = (FR.savedVars and FR.savedVars.lastPrioritySaveTs) or FR._lastPrioritySaveTs or 0
-        local saveStatus = isDirty and "|cFFD700● Staged (Auto-Save Pending)|r"
-            or (lastSaveTs > 0 and string.format("|c59E08A● Flushed (%s ago)|r", ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - lastSaveTs)))
-            or "|c59E08A● Staged & Ready|r")
+        local saveStatus
+        if supportsPriority then
+            saveStatus = isDirty and "|cFFD700● Staged (Auto-Save Pending)|r"
+                or (lastSaveTs > 0 and string.format("|c59E08A● Flushed (%s ago)|r", ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - lastSaveTs)))
+                or "|c59E08A● Staged & Ready|r")
+        else
+            saveStatus = isDirty
+                and "|cFFD700● Staged in RAM (flushes on /reloadui or logout)|r"
+                or "|c59E08A● Ready (flushes on /reloadui or logout)|r"
+        end
         local lines = {
             "|cFF9900Fissal Relay Sync Engine|r",
             "|c888888Status:|r " .. saveStatus,
@@ -297,11 +305,19 @@ function FR:CreateHUD()
             table.insert(lines, string.format("|cFFD700%s gold|r total sales volume", ZO_LocalizeDecimalNumber(totalGold)))
         end
         table.insert(lines, "")
-        table.insert(lines, "|cE6C387How Micro-Sync Works:|r")
-        table.insert(lines, "Fissal Relay automatically flushes new sales, bank deposits,")
-        table.insert(lines, "and kiosk sweeps to disk in the background (30s debounce,")
-        table.insert(lines, "wayshrine zoning, or /reloadui) so RedfurSync.exe can upload")
-        table.insert(lines, "live without interrupting gameplay.")
+        if supportsPriority then
+            table.insert(lines, "|cE6C387How Micro-Sync Works:|r")
+            table.insert(lines, "Fissal Relay automatically flushes new sales, bank deposits,")
+            table.insert(lines, "and kiosk sweeps to disk in the background (30s debounce,")
+            table.insert(lines, "wayshrine zoning, or /reloadui) so RedfurSync.exe can upload")
+            table.insert(lines, "live without interrupting gameplay.")
+        else
+            table.insert(lines, "|cE6C387How Sync Persistence Works (PC ESO):|r")
+            table.insert(lines, "Fissal Relay stages new sales, bank deposits, and kiosk")
+            table.insert(lines, "recon in memory. ESO writes SavedVariables to disk on")
+            table.insert(lines, "|c00FFCC/reloadui|r, character switch, or logout, and")
+            table.insert(lines, "RedfurSync.exe immediately uploads the updated file.")
+        end
         table.insert(lines, "")
         table.insert(lines, "|c888888• Zero manual exporting needed.\n• Safe, non-destructive background caching.|r")
         SetTooltipText(InformationTooltip, table.concat(lines, "\n"))
@@ -446,7 +462,8 @@ function FR:CreateHUD()
             return
         end
 
-        local pct = math.min(100, (kt.weekCount / 291) * 100)
+        local totalDir = FR.KIOSK_DIRECTORY_COUNT or 288
+        local pct = math.min(100, (kt.weekCount / totalDir) * 100)
         local lines = {
             "|cFF9900Tamriel Autonomous Kiosk Recon|r",
         }
@@ -478,7 +495,7 @@ function FR:CreateHUD()
         end
 
         table.insert(lines, "")
-        table.insert(lines, string.format("|cE6C387This Week's Tamriel Coverage:|r |c00FFCC%d / 291|r (|cFFD700%.1f%%|r)", kt.weekCount, pct))
+        table.insert(lines, string.format("|cE6C387This Week's Tamriel Coverage:|r |c00FFCC%d / %d|r (|cFFD700%.1f%%|r)", kt.weekCount, totalDir, pct))
         table.insert(lines, string.format("  • Guild Finder Sweep: |cFFFFFF%d|r", kt.bySource.guildFinder))
         table.insert(lines, string.format("  • Unlisted Guild ID Probe: |cFFFFFF%d|r", kt.bySource.guildProbe))
         table.insert(lines, string.format("  • Owned Guild Stalls: |c59E08A%d|r", kt.bySource.owned))
@@ -591,7 +608,9 @@ function FR:CreateHUD()
     if self.savedVars.settings.showHud then
         SafeAddFragment(HUD_SCENE, self.hudFragment)
         SafeAddFragment(HUD_UI_SCENE, self.hudFragment)
-        hud:SetHidden(false)
+        local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
+            or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
+        hud:SetHidden(not inHudScene)
     else
         hud:SetHidden(true)
     end
@@ -679,13 +698,15 @@ function FR:UpdateHUD()
     end
 
     -- 3. Kiosks & Bids Ledger + Tamriel Sweep Telemetry
+    local totalDir = self.KIOSK_DIRECTORY_COUNT or 288
     local kt = self.GetKioskReconTelemetry and self:GetKioskReconTelemetry() or nil
     local weekKiosks = kt and kt.weekCount or NonContiguousCount(self.savedVars.kiosks or {})
     local ownedCount = 0
     local numGuilds = GetNumGuilds()
     for i = 1, numGuilds do
         local gId = GetGuildId(i)
-        if GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(gId) then
+        local ownedKiosk = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(gId)
+        if ownedKiosk and ownedKiosk ~= "" then
             ownedCount = ownedCount + 1
         end
     end
@@ -693,8 +714,8 @@ function FR:UpdateHUD()
         self._hudCachedBidsCount = NonContiguousCount(self.savedVars.staff and self.savedVars.staff.bids or {})
     end
     local bidCount = self._hudCachedBidsCount
-    self.hudElements.kiosksVal:SetText(string.format("|c00FF00%d|r owned • |c00FFCC%d/291|r wk • |cFFD700%d|r bids",
-        ownedCount, weekKiosks, bidCount))
+    self.hudElements.kiosksVal:SetText(string.format("|c00FF00%d|r owned • |c00FFCC%d/%d|r wk • |cFFD700%d|r bids",
+        ownedCount, weekKiosks, totalDir, bidCount))
 
     -- Update Collapsed Micro-Pill Summary if present
     if self.hudElements.pillLbl then
@@ -708,8 +729,8 @@ function FR:UpdateHUD()
         else
             linkPill = string.format("|c00FFCC● %d/%d|r", linked, totalCats)
         end
-        self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r • %s • |c00FFCC%d/291|r Kiosks",
-            linkPill, weekKiosks))
+        self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r • %s • |c00FFCC%d/%d|r Kiosks",
+            linkPill, weekKiosks, totalDir))
     end
 
     -- 3b. Last Bump Time & Impact Telemetry
@@ -757,13 +778,13 @@ function FR:UpdateHUD()
             if kt.lastCompletedTs and kt.lastCompletedTs > 0 then
                 local elapsed = math.max(0, GetTimeStamp() - kt.lastCompletedTs)
                 local agoStr = elapsed < 60 and "just now" or (elapsed < 3600 and string.format("%dm ago", math.floor(elapsed / 60)) or string.format("%dh ago", math.floor(elapsed / 3600)))
-                self.hudElements.sweepVal:SetText(string.format("|c59E08A✓ %d/291 wk|r • |c00FFCCSwept %s|r",
-                    kt.weekCount, agoStr))
+                self.hudElements.sweepVal:SetText(string.format("|c59E08A✓ %d/%d wk|r • |c00FFCCSwept %s|r",
+                    kt.weekCount, totalDir, agoStr))
             elseif kt.weekCount > 0 then
-                self.hudElements.sweepVal:SetText(string.format("|c59E08A● %d/291 wk|r • |cFF9900[Click to Sweep]|r",
-                    kt.weekCount))
+                self.hudElements.sweepVal:SetText(string.format("|c59E08A● %d/%d wk|r • |cFF9900[Click to Sweep]|r",
+                    kt.weekCount, totalDir))
             else
-                self.hudElements.sweepVal:SetText("|cFFCC00○ 0/291 wk|r • |cFF9900[Click to Sweep]|r")
+                self.hudElements.sweepVal:SetText(string.format("|cFFCC00○ 0/%d wk|r • |cFF9900[Click to Sweep]|r", totalDir))
             end
         else
             self.hudElements.sweepVal:SetText("|c888888Standby|r")
@@ -773,7 +794,7 @@ function FR:UpdateHUD()
     -- 3d. Update Sweep / Coverage Progress Bar Fill
     if self.hudElements.sweepProgTrack and self.hudElements.sweepProgFill then
         local trackW = math.max(0, (self.hudElements.sweepProgTrack:GetWidth() or 356) - 2)
-        local frac = math.min(1, math.max(0, weekKiosks / 291))
+        local frac = math.min(1, math.max(0, weekKiosks / totalDir))
         if kt and kt.active then
             if kt.phase == "guild_finder" and (kt.totalPasses or 0) > 0 then
                 frac = math.min(1, math.max(0.03, (kt.passIndex or 1) / kt.totalPasses * 0.35))
@@ -800,7 +821,13 @@ function FR:UpdateHUD()
     if self.hudElements.readyVal then
         local totalStaged = saleCount + deposits
         if totalStaged > 0 then
-            local badge = self._svDirty and "|cFFD700● Staged|r" or "|c59E08A● Synced|r"
+            local supportsPriority = self.SupportsPrioritySave and self:SupportsPrioritySave() or false
+            local badge
+            if supportsPriority then
+                badge = self._svDirty and "|cFFD700● Staged|r" or "|c59E08A● Synced|r"
+            else
+                badge = self._svDirty and "|cFFD700● RAM|r" or "|c59E08A● Ready|r"
+            end
             self.hudElements.readyVal:SetText(string.format("%s |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888deps|r",
                 badge, ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(deposits)))
         else
@@ -812,8 +839,8 @@ function FR:UpdateHUD()
     local isListening = self.isReady and (NonContiguousCount(self.processors or {}) > 0)
     if kt and kt.active then
         local etaStr = kt.etaSeconds > 0 and (" • " .. FormatETA(kt.etaSeconds)) or ""
-        self.hudElements.footer:SetText(string.format("|cFFD700⟳|r Sweeping Kiosks (%d/291 wk)%s • Click Sweep to Stop",
-            kt.weekCount, etaStr))
+        self.hudElements.footer:SetText(string.format("|cFFD700⟳|r Sweeping Kiosks (%d/%d wk)%s • Click Sweep to Stop",
+            kt.weekCount, totalDir, etaStr))
     elseif pendingEvents > 0 then
         local etaStr = FormatETA(timeLeft)
         self.hudElements.footer:SetText(string.format("|cFFCC00●|r Catching Up %s • /fissal", etaStr))
@@ -825,6 +852,7 @@ function FR:UpdateHUD()
 end
 
 function FR:ToggleHUD(show)
+    if not self.savedVars or not self.savedVars.settings then return end
     if show == nil then
         show = not self.savedVars.settings.showHud
     end
@@ -839,8 +867,15 @@ function FR:ToggleHUD(show)
         if show then
             SafeAddFragment(HUD_SCENE, self.hudFragment)
             SafeAddFragment(HUD_UI_SCENE, self.hudFragment)
-            self.hud:SetHidden(false)
-            self:UpdateHUD()
+            local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
+                or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
+            if inHudScene then
+                self.hud:SetHidden(false)
+                self:UpdateHUD()
+            else
+                -- Do not force visible on top of Settings / Game Menu; fragment will reveal on return to HUD
+                self.hud:SetHidden(true)
+            end
             self.PrintChat("Status HUD |c00FF00shown|r. Drag anywhere to reposition.")
         else
             SafeRemoveFragment(HUD_SCENE, self.hudFragment)
@@ -852,6 +887,7 @@ function FR:ToggleHUD(show)
 end
 
 function FR:ResetHUDPosition()
+    if not self.savedVars or not self.savedVars.settings then return end
     if not self.hud then
         self:CreateHUD()
     end
@@ -884,7 +920,7 @@ function FR:CreateBumperUI()
     bumper:SetClampedToScreen(true)
     bumper:SetMouseEnabled(true)
     bumper:SetMovable(true)
-    bumper:SetDrawLayer(DL_OVERLAY)
+    bumper:SetDrawLayer(DL_CONTROLS)
     bumper:SetDrawTier(DT_HIGH)
     bumper:SetDrawLevel(75)
 
@@ -944,6 +980,9 @@ function FR:CreateBumperUI()
     closeBtn:SetMouseOverFontColor(1, 0.3, 0.3, 1)
     closeBtn:SetText("×")
     closeBtn:SetHandler("OnClicked", function()
+        if self.isBumping or self.isWaitingForLibHistoireReload then
+            self:CancelBump("closed by user")
+        end
         self:ToggleBumperUI(false)
     end)
 
@@ -961,7 +1000,7 @@ function FR:CreateBumperUI()
     subtitle:SetColor(0.8, 0.8, 0.8, 1)
     subtitle:SetText("Select guilds to bump to TamrielTradeCentre:")
 
-    -- 9. Guild Checkbox Rows (up to 5 guilds)
+    -- 9. Guild Checkbox Rows (up to 5 guilds; click handlers bound once to avoid per-refresh closures)
     self.bumperGuildRows = {}
     local startY = 52
     for i = 1, 5 do
@@ -991,13 +1030,29 @@ function FR:CreateBumperUI()
         nameLbl:SetFont("ZoFontGame")
         nameLbl:SetText("--")
 
-        self.bumperGuildRows[i] = {
+        local rowData = {
             control = row,
             checkBtn = checkBtn,
             nameLbl = nameLbl,
             kioskBadge = kioskBadge,
             guildId = nil,
         }
+        local function ToggleThisRow()
+            if self.isBumping or self.isWaitingForLibHistoireReload then return end
+            local gId = rowData.guildId
+            if not gId then return end
+            local newVal = not self:IsGuildBumpSelected(gId)
+            self:SetGuildBumpSelected(gId, newVal)
+            self:UpdateBumperUI()
+        end
+        checkBtn:SetHandler("OnClicked", ToggleThisRow)
+        row:SetHandler("OnMouseUp", function(_, button, upInside)
+            if upInside and button == MOUSE_BUTTON_INDEX_LEFT then
+                ToggleThisRow()
+            end
+        end)
+
+        self.bumperGuildRows[i] = rowData
     end
 
     -- 10. Mid Divider Line
@@ -1056,7 +1111,7 @@ function FR:CreateBumperUI()
     arLbl:SetText("Auto-Reload UI after bump")
 
     local function ToggleAutoReload()
-        if self.isBumping then return end
+        if self.isBumping or self.isWaitingForLibHistoireReload then return end
         local cur = self.savedVars.settings.bumperAutoReload or false
         self.savedVars.settings.bumperAutoReload = not cur
         self:UpdateBumperUI()
@@ -1095,7 +1150,7 @@ function FR:CreateBumperUI()
     wlhLbl:SetText("Wait for LibHistoire requests")
 
     local function ToggleWaitLH()
-        if self.isBumping then return end
+        if self.isBumping or self.isWaitingForLibHistoireReload then return end
         if not (self.savedVars.settings.bumperAutoReload) then return end
         local cur = self.savedVars.settings.bumperWaitForLibHistoire or false
         self.savedVars.settings.bumperWaitForLibHistoire = not cur
@@ -1187,7 +1242,7 @@ function FR:CreateBumperUI()
         })
     end
     bumpBtn:SetHandler("OnClicked", function()
-        if self.isBumping then
+        if self.isBumping or self.isWaitingForLibHistoireReload then
             self:CancelBump()
         else
             self:StartBump()
@@ -1244,12 +1299,10 @@ function FR:CreateBumperUI()
                     self:UpdateBumperUI()
                 end
             elseif newState == SCENE_HIDING or newState == SCENE_HIDDEN then
-                if self.isBumping then
+                if self.isBumping or self.isWaitingForLibHistoireReload then
                     self:CancelBump("Guild Store closed")
                 end
-                if not self.isWaitingForLibHistoireReload then
-                    self.bumperWindow:SetHidden(true)
-                end
+                self.bumperWindow:SetHidden(true)
             end
         end)
     end
@@ -1260,13 +1313,16 @@ end
 function FR:UpdateBumperUI(customStatus)
     if not self.bumperWindow or not self.bumperGuildRows then return end
 
-    local numGuilds = GetNumGuilds()
+    -- Filter Bumper rows to actual trading house guilds (exclude <50 member non-trading guilds)
+    local thGuilds = self.GetTradingHouseGuilds and self:GetTradingHouseGuilds() or {}
+    local numTHGuilds = #thGuilds
 
     for i = 1, 5 do
         local rowData = self.bumperGuildRows[i]
-        if i <= numGuilds then
-            local gId = GetGuildId(i)
-            local gName = GetGuildName(gId)
+        if i <= numTHGuilds then
+            local gInfo = thGuilds[i]
+            local gId = gInfo.id
+            local gName = gInfo.name
             local kioskName = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(gId)
 
             rowData.guildId = gId
@@ -1281,20 +1337,6 @@ function FR:UpdateBumperUI(customStatus)
                 -- H5: hollow square for unselected guild
                 rowData.checkBtn:SetText("|c555555□|r")
             end
-
-            local function ToggleRow()
-                if self.isBumping then return end
-                local newVal = not self:IsGuildBumpSelected(gId)
-                self:SetGuildBumpSelected(gId, newVal)
-                self:UpdateBumperUI()
-            end
-
-            rowData.checkBtn:SetHandler("OnClicked", ToggleRow)
-            rowData.control:SetHandler("OnMouseUp", function(_, button, upInside)
-                if upInside and button == MOUSE_BUTTON_INDEX_LEFT then
-                    ToggleRow()
-                end
-            end)
 
             if kioskName and kioskName ~= "" then
                 local location = kioskName:match(" in (.*)") or kioskName
@@ -1312,6 +1354,9 @@ function FR:UpdateBumperUI(customStatus)
         if self.isBumping then
             self.bumperActionBtn:SetText("|cFF5555Cancel Bump|r")
             self.bumperActionBtn:SetNormalFontColor(1, 0.3, 0.3, 1)
+        elseif self.isWaitingForLibHistoireReload then
+            self.bumperActionBtn:SetText("|cFF5555Cancel Reload|r")
+            self.bumperActionBtn:SetNormalFontColor(1, 0.3, 0.3, 1)
         else
             self.bumperActionBtn:SetText("|c00FFCCBump Selected|r")
             self.bumperActionBtn:SetNormalFontColor(0, 1, 0.8, 1)
@@ -1325,12 +1370,16 @@ function FR:UpdateBumperUI(customStatus)
             local entry = self.bumpQueue and self.bumpQueue[self.currentBumpIndex]
             local name = entry and entry.name or "Guild"
             self.bumperStatusText:SetText(string.format("|cFFCC00Bumping %s...|r", name))
+        elseif self.isWaitingForLibHistoireReload then
+            self.bumperStatusText:SetText("|cFF9900Waiting to auto-reload UI...|r")
         else
             local count = 0
-            for i = 1, numGuilds do
-                if self:IsGuildBumpSelected(GetGuildId(i)) then count = count + 1 end
+            for i = 1, numTHGuilds do
+                if self:IsGuildBumpSelected(thGuilds[i].id) then count = count + 1 end
             end
-            if count > 0 then
+            if numTHGuilds == 0 then
+                self.bumperStatusText:SetText("|c888888No trading house guilds available.|r")
+            elseif count > 0 then
                 self.bumperStatusText:SetText(string.format("|c00FFCCReady (%d guild%s selected)|r", count, count == 1 and "" or "s"))
             else
                 self.bumperStatusText:SetText("|cFF5555No guilds selected. Check a guild above.|r")
@@ -1411,26 +1460,26 @@ function FR:ToggleBumperUI(show)
     if not self.bumperWindow then
         self:CreateBumperUI()
     end
+    if not self.bumperWindow then return end
 
     if show == nil then
         show = self.bumperWindow:IsHidden()
     end
 
-    if self.bumperWindow then
-        self.bumperWindow:SetHidden(not show)
-        if show then
-            if self.ApplyPopupDrawOrder then
-                self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, 75)
-            end
-            if self.bumperWindow.BringWindowToTop then
-                self.bumperWindow:BringWindowToTop()
-            end
-            self:UpdateBumperUI()
+    self.bumperWindow:SetHidden(not show)
+    if show then
+        if self.ApplyPopupDrawOrder then
+            self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, 75)
         end
+        if self.bumperWindow.BringWindowToTop then
+            self.bumperWindow:BringWindowToTop()
+        end
+        self:UpdateBumperUI()
     end
 end
 
 function FR:ResetBumperPosition()
+    if not self.savedVars or not self.savedVars.settings then return end
     if not self.bumperWindow then
         self:CreateBumperUI()
     end
@@ -1929,7 +1978,7 @@ function FR:CreateSettingsMenu()
         })
     end
 
-    LAM:RegisterAddonPanel("FissalRelay_Options", panelData)
+    self.settingsPanel = LAM:RegisterAddonPanel("FissalRelay_Options", panelData)
     LAM:RegisterOptionControls("FissalRelay_Options", optionsData)
 end
 
