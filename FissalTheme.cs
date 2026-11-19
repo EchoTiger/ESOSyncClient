@@ -658,16 +658,6 @@ namespace RedfurSync
                 }
             }
             catch { }
-
-            try
-            {
-                string savedTheme = AppConfig.Instance.Theme;
-                if (!string.IsNullOrWhiteSpace(savedTheme) && _palettes.TryGetValue(savedTheme, out var p))
-                {
-                    Current = p;
-                }
-            }
-            catch { }
         }
 
         public static string TitleFontName => _customRetroFont?.Name ?? "Segoe UI";
@@ -685,8 +675,8 @@ namespace RedfurSync
             catch { return 1f; }
         }
 
-        // ── The Translation Magic
-        public static float GlobalTextScale => Math.Max(0.75f, Math.Min(1.75f, AppConfig.Instance.AppScale));
+        // ── The Translation Magic (lock-free cached scale to prevent GDI+ paint deadlocks)
+        public static float GlobalTextScale => AppConfig.CachedAppScale;
 
         private static float PtToPx(float pt, float scale)
         {
@@ -1148,10 +1138,17 @@ namespace RedfurSync
         public static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
         {
             var p = new GraphicsPath();
-            p.AddArc(x,       y,       r*2, r*2, 180, 90);
-            p.AddArc(x+w-r*2, y,       r*2, r*2, 270, 90);
-            p.AddArc(x+w-r*2, y+h-r*2, r*2, r*2,   0, 90);
-            p.AddArc(x,       y+h-r*2, r*2, r*2,  90, 90);
+            if (w <= 0f || h <= 0f) return p;
+            float d = Math.Min(Math.Max(0f, r) * 2f, Math.Min(w, h));
+            if (d <= 0.5f)
+            {
+                p.AddRectangle(new RectangleF(x, y, w, h));
+                return p;
+            }
+            p.AddArc(x,         y,         d, d, 180, 90);
+            p.AddArc(x + w - d, y,         d, d, 270, 90);
+            p.AddArc(x + w - d, y + h - d, d, d,   0, 90);
+            p.AddArc(x,         y + h - d, d, d,  90, 90);
             p.CloseFigure();
             return p;
         }

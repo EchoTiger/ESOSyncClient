@@ -8,6 +8,9 @@ namespace RedfurSync
     internal static class Program
     {
         private static Mutex? _mutex;
+        private static SynchronizationContext? _uiContext;
+        private static volatile bool _uiReady;
+        private static int _inThreadException;
         public const string MutexName = "FissalCogworkCourier_SingleInstance";
         public const string WakeEventName = "FissalRelay_ActivateEvent";
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -39,13 +42,14 @@ namespace RedfurSync
                     startMinimized = true;
             }
 
-            // ── Post-update verification handshake (MUST run before RecoverPendingUpdate) ──
+            // ── Post-update verification handshake (verify config & theme before HEALTHY) ──
             if (isPostUpdateVerify)
             {
                 TraceLog("Executing post-update verification...");
                 try
                 {
-                    _ = AppConfig.Instance;
+                    var cfg = AppConfig.Instance;
+                    FissalTheme.SetTheme(cfg.Theme);
                     var installDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
                     var healthyPath = Path.Combine(installDir, "HEALTHY");
                     File.WriteAllText(healthyPath, $"HEALTHY {DateTimeOffset.UtcNow:O}");
@@ -57,22 +61,30 @@ namespace RedfurSync
                     return;
                 }
             }
-            else
-            {
-                // ── Crash-during-commit recovery (Fable 5.1 Ruling 3.5) ──────────────
-                var installDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
-                UpdateInstaller.RecoverPendingUpdate(installDir);
-            }
 
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) =>
             {
                 LogCrash(e.Exception);
-                FissalBox.Show(
-                    "Fissal encountered an unexpected apparatus disturbance:\n\n" +
-                    e.Exception.Message + "\n\n" +
-                    "A trace has been recorded to crash.log.",
-                    "Fissal Relay // Disturbance");
+                if (Interlocked.Exchange(ref _inThreadException, 1) == 1) return;
+                try
+                {
+                    var msg = "Fissal encountered an unexpected apparatus disturbance:\n\n" +
+                        e.Exception.Message + "\n\n" +
+                        "A trace has been recorded to crash.log.";
+                    try
+                    {
+                        FissalBox.Show(msg, "Fissal Relay // Disturbance");
+                    }
+                    catch
+                    {
+                        MessageBox.Show(msg, "Fissal Relay // Disturbance", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _inThreadException, 0);
+                }
             };
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             {
@@ -89,161 +101,224 @@ namespace RedfurSync
                 }
             };
 
-            AppConfig.FaultReporter = (title, message) => FissalBox.Show(message, title);
+            AppConfig.FaultReporter = ShowFaultSafe;
 
             _mutex = new Mutex(true, MutexName, out bool isNew);
             bool ownsMutex = isNew;
             TraceLog("Mutex checked. isNew: " + isNew);
 
-            if (!isNew)
+            try
             {
-                try { AllowSetForegroundWindow(ASFW_ANY); } catch { }
-
-                if (!isPostUpdateVerify)
+                if (!isNew)
                 {
-                    // Try to signal the running instance to wake
-                    bool signaled = false;
+                    try { AllowSetForegroundWindow(ASFW_ANY); } catch { }
+
+                    if (!isPostUpdateVerify)
+                    {
+                        // Try to signal the running instance to wake
+                        bool signaled = false;
+                        try
+                        {
+                            if (EventWaitHandle.TryOpenExisting(WakeEventName, out var wakeEvent))
+                            {
+                                using (wakeEvent) { wakeEvent.Set(); }
+                                signaled = true;
+                            }
+                        }
+                        catch { }
+
+                        if (signaled)
+                        {
+                            return;
+                        }
+                    }
+
+                    // During --post-update-verify, give the previous instance up to 25s to observe HEALTHY and exit.
+                    var mutexWait = isPostUpdateVerify ? TimeSpan.FromSeconds(25) : TimeSpan.FromSeconds(5);
+                    TraceLog(isPostUpdateVerify
+                        ? "Post-update handover — waiting up to 25s for previous instance to release mutex..."
+                        : "Wake event not found — previous instance may be dead. Attempting mutex takeover...");
                     try
                     {
-                        if (EventWaitHandle.TryOpenExisting(WakeEventName, out var wakeEvent))
+                        bool acquired = _mutex.WaitOne(mutexWait, false);
+                        if (!acquired)
                         {
-                            using (wakeEvent) { wakeEvent.Set(); }
-                            signaled = true;
+                            TraceLog("Could not acquire mutex. Another instance may still be running.");
+                            return;
+                        }
+                        ownsMutex = true;
+                        TraceLog("Mutex acquired — proceeding as primary.");
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        ownsMutex = true;
+                        TraceLog("Abandoned mutex recovered. Proceeding as primary.");
+                    }
+                }
+
+                // ── Crash-during-commit recovery (MUST run ONLY after acquiring single-instance mutex) ──
+                if (!isPostUpdateVerify)
+                {
+                    var installDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
+                    UpdateInstaller.RecoverPendingUpdate(installDir);
+                }
+
+                // Only the primary instance may clean stale update backups
+                string? exePath = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exePath))
+                {
+                    foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp" })
+                    {
+                        string stale = exePath + suffix;
+                        if (File.Exists(stale))
+                        {
+                            try { File.Delete(stale); } catch { }
+                        }
+                    }
+                    try
+                    {
+                        var baseDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
+                        foreach (var p in Directory.EnumerateFiles(baseDir, "*.prev"))
+                        {
+                            try { File.Delete(p); } catch { }
+                        }
+                        foreach (var f in Directory.EnumerateFiles(baseDir, "*.failed.*"))
+                        {
+                            try { File.Delete(f); } catch { }
                         }
                     }
                     catch { }
+                }
 
-                    if (signaled)
+                // ── Self-Relocation into %LOCALAPPDATA%\Programs\FissalRelay ──────────
+                if (!isPostUpdateVerify && AddonInstallerService.ShouldRelocate(out var targetExePath, out var esoLiveDir))
+                {
+                    try
                     {
+                        bool hadStartup = StartupHelper.IsStartupEnabled();
+                        AddonInstallerService.RelocateSelfAndCreateShortcut(esoLiveDir, targetExePath);
+
+                        if (hadStartup || (AppConfig.Instance.RunOnStartup &&
+                            !string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken)))
+                        {
+                            StartupHelper.SetStartupForPath(targetExePath, true);
+                        }
+
+                        if (!startMinimized)
+                        {
+                            string addonNote = !string.IsNullOrWhiteSpace(esoLiveDir)
+                                ? "A desktop shortcut 'Fissal Relay' has been forged, and the FissalRelay in-game addon is installed!\n\n"
+                                : "A desktop shortcut 'Fissal Relay' has been forged! You can link your ESO folder anytime in the Addon tab.\n\n";
+
+                            FissalBox.Show(
+                                "Fissal has anchored our Relay in your local programs chamber:\n\n" +
+                                targetExePath + "\n\n" +
+                                addonNote +
+                                "Launching from your brass chamber now...",
+                                "Fissal's Cogwork Relocation");
+                        }
+
+                        // Release mutex BEFORE spawning relocated instance so child acquires ownership immediately
+                        if (ownsMutex)
+                        {
+                            SafeReleaseMutex();
+                            ownsMutex = false;
+                        }
+
+                        var psi = new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = targetExePath,
+                            Arguments = startMinimized ? "--startup" : string.Empty,
+                            UseShellExecute = true,
+                            WorkingDirectory = Path.GetDirectoryName(targetExePath)
+                        };
+                        System.Diagnostics.Process.Start(psi);
                         return;
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"[Program] Relocation failed: {ex.Message}");
+                        TraceLog($"Relocation FAILED: {ex.Message}\n{ex.StackTrace}");
+                        if (!ownsMutex && _mutex != null)
+                        {
+                            try
+                            {
+                                ownsMutex = _mutex.WaitOne(TimeSpan.FromSeconds(2), false);
+                            }
+                            catch (AbandonedMutexException)
+                            {
+                                ownsMutex = true;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(exePath))
+                    {
+                        StartupHelper.RepairStartupPathIfEnabled(exePath);
+                    }
+                    var liveDir = AddonInstallerService.FindEsoLiveDirectory();
+                    if (!string.IsNullOrWhiteSpace(liveDir))
+                    {
+                        try
+                        {
+                            var status = AddonInstallerService.CheckAddonInstallStatus(liveDir);
+                            if (status.NeedsUpdate)
+                            {
+                                AddonInstallerService.InstallAddonFiles(liveDir);
+                            }
+                        }
+                        catch { }
                     }
                 }
 
-                // During --post-update-verify, give the previous instance up to 25s to observe HEALTHY and exit.
-                var mutexWait = isPostUpdateVerify ? TimeSpan.FromSeconds(25) : TimeSpan.FromSeconds(5);
-                TraceLog(isPostUpdateVerify
-                    ? "Post-update handover — waiting up to 25s for previous instance to release mutex..."
-                    : "Wake event not found — previous instance may be dead. Attempting mutex takeover...");
-                try
+                FissalTheme.SetTheme(AppConfig.Instance.Theme);
+                TraceLog("Creating TrayApp...");
+                // Explicit scope guarantees TrayApp.Dispose() tears down watchers & icons BEFORE mutex release
+                using (var app = new TrayApp(startMinimized))
                 {
-                    bool acquired = _mutex.WaitOne(mutexWait, false);
-                    if (!acquired)
-                    {
-                        TraceLog("Could not acquire mutex. Another instance may still be running.");
-                        return;
-                    }
-                    ownsMutex = true;
-                    TraceLog("Mutex acquired — proceeding as primary.");
-                }
-                catch (AbandonedMutexException)
-                {
-                    ownsMutex = true;
-                    TraceLog("Abandoned mutex recovered. Proceeding as primary.");
+                    _uiContext = SynchronizationContext.Current;
+                    _uiReady = true;
+                    TraceLog("Starting Application.Run...");
+                    Application.Run();
+                    TraceLog("Application.Run returned!");
                 }
             }
-
-            // Only the primary instance may clean stale update backups
-            string? exePath = Environment.ProcessPath;
-            if (!string.IsNullOrEmpty(exePath))
+            finally
             {
-                foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp" })
+                _uiReady = false;
+                _uiContext = null;
+                if (ownsMutex)
                 {
-                    string stale = exePath + suffix;
-                    if (File.Exists(stale))
-                    {
-                        try { File.Delete(stale); } catch { }
-                    }
+                    SafeReleaseMutex();
                 }
+                try { _mutex?.Dispose(); } catch { }
+                _mutex = null;
+            }
+        }
+
+        private static void ShowFaultSafe(string title, string message)
+        {
+            if (_uiReady && _uiContext != null)
+            {
                 try
                 {
-                    var baseDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
-                    foreach (var p in Directory.EnumerateFiles(baseDir, "*.prev"))
+                    _uiContext.Post(_ =>
                     {
-                        try { File.Delete(p); } catch { }
-                    }
+                        try { FissalBox.Show(message, title); }
+                        catch { MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                    }, null);
+                    return;
                 }
                 catch { }
             }
-
-            // ── Self-Relocation into %LOCALAPPDATA%\Programs\FissalRelay ──────────
-            if (!isPostUpdateVerify && AddonInstallerService.ShouldRelocate(out var targetExePath, out var esoLiveDir))
+            try
             {
-                try
-                {
-                    bool hadStartup = StartupHelper.IsStartupEnabled();
-                    AddonInstallerService.RelocateSelfAndCreateShortcut(esoLiveDir, targetExePath);
-
-                    if (hadStartup || (AppConfig.Instance.RunOnStartup &&
-                        (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) || !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey))))
-                    {
-                        StartupHelper.SetStartupForPath(targetExePath, true);
-                    }
-
-                    if (!startMinimized)
-                    {
-                        string addonNote = !string.IsNullOrWhiteSpace(esoLiveDir)
-                            ? "A desktop shortcut 'Fissal Relay' has been forged, and the FissalRelay in-game addon is installed!\n\n"
-                            : "A desktop shortcut 'Fissal Relay' has been forged! You can link your ESO folder anytime in the Addon tab.\n\n";
-
-                        FissalBox.Show(
-                            "Fissal has anchored our Relay in your local programs chamber:\n\n" +
-                            targetExePath + "\n\n" +
-                            addonNote +
-                            "Launching from your brass chamber now...",
-                            "Fissal's Cogwork Relocation");
-                    }
-
-                    // Release mutex BEFORE spawning relocated instance so child acquires ownership immediately
-                    if (ownsMutex)
-                    {
-                        SafeReleaseMutex();
-                        ownsMutex = false;
-                    }
-
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = targetExePath,
-                        Arguments = startMinimized ? "--startup" : string.Empty,
-                        UseShellExecute = true,
-                        WorkingDirectory = Path.GetDirectoryName(targetExePath)
-                    };
-                    System.Diagnostics.Process.Start(psi);
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"[Program] Relocation failed: {ex.Message}");
-                    TraceLog($"Relocation FAILED: {ex.Message}\n{ex.StackTrace}");
-                }
+                MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            else
-            {
-                var liveDir = AddonInstallerService.FindEsoLiveDirectory();
-                if (!string.IsNullOrWhiteSpace(liveDir))
-                {
-                    try
-                    {
-                        var status = AddonInstallerService.CheckAddonInstallStatus(liveDir);
-                        if (status.NeedsUpdate)
-                        {
-                            AddonInstallerService.InstallAddonFiles(liveDir);
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            FissalTheme.SetTheme(AppConfig.Instance.Theme);
-            TraceLog("Creating TrayApp...");
-            using var app = new TrayApp(startMinimized);
-            TraceLog("Starting Application.Run...");
-            Application.Run();
-            TraceLog("Application.Run returned!");
-
-            if (ownsMutex)
-            {
-                SafeReleaseMutex();
-            }
+            catch { }
         }
 
         internal static void SafeReleaseMutex()

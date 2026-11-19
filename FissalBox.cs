@@ -32,6 +32,7 @@ namespace RedfurSync
         private readonly int _headerH;
         private readonly int _pad;
         private Rectangle _crtRect;
+        private readonly bool _useScrollBox;
 
         /// <summary>
         /// Summons the FissalBox. Use this exactly like MessageBox.Show().
@@ -44,8 +45,8 @@ namespace RedfurSync
 
         private FissalBox(string text, string title, MessageBoxButtons buttons)
         {
-            _message = text;
-            _title   = title;
+            _message = text ?? string.Empty;
+            _title   = title ?? "Tonal Alert!";
             _buttons = buttons;
 
             AutoScaleMode   = AutoScaleMode.None;
@@ -55,6 +56,7 @@ namespace RedfurSync
             BackColor       = CBg;
             DoubleBuffered  = true;
             StartPosition   = FormStartPosition.CenterScreen;
+            KeyPreview      = true;
 
             var _h = Handle; // Force handle creation
             _scale   = GetScale(Handle);
@@ -74,14 +76,54 @@ namespace RedfurSync
             
             var textSize = g.MeasureString(_message, f, textMaxW);
 
-            int boxH = (int)textSize.Height + S(24);
+            int measuredBoxH = (int)Math.Ceiling(textSize.Height) + S(24);
+            var wa = Screen.FromHandle(Handle)?.WorkingArea
+                ?? Screen.PrimaryScreen?.WorkingArea
+                ?? new Rectangle(0, 0, 1920, 1080);
+            int maxFormH = Math.Max(S(240), (int)(wa.Height * 0.78));
+            int maxBoxH = Math.Max(S(100), maxFormH - boxY - S(20) - S(45) - _pad);
+
+            _useScrollBox = measuredBoxH > maxBoxH;
+            int boxH = Math.Min(measuredBoxH, maxBoxH);
             _crtRect = new Rectangle(boxX, boxY, boxW, boxH);
+
+            if (_useScrollBox)
+            {
+                var scrollBox = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Color.FromArgb(8, 8, 10),
+                    ForeColor = CText,
+                    Font = Body(10.5f, _scale),
+                    Text = _message.Replace("\r\n", "\n").Replace("\n", Environment.NewLine),
+                    Location = new Point(_crtRect.X + S(10), _crtRect.Y + S(10)),
+                    Size = new Size(Math.Max(40, _crtRect.Width - S(20)), Math.Max(40, _crtRect.Height - S(20))),
+                    TabStop = false,
+                };
+                Controls.Add(scrollBox);
+            }
 
             // ── Set dynamic form height based on the text ──
             int btnY = _crtRect.Bottom + S(20);
             Height = btnY + S(45) + _pad;
 
             BuildButtons(btnY);
+
+            KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    DialogResult = _buttons == MessageBoxButtons.YesNo
+                        ? DialogResult.No
+                        : _buttons == MessageBoxButtons.OKCancel
+                            ? DialogResult.Cancel
+                            : DialogResult.OK;
+                    Close();
+                }
+            };
 
             // ── The Drag Snare ──
             MouseDown += (_, e) =>
@@ -96,17 +138,14 @@ namespace RedfurSync
 
         private void BuildButtons(int btnY)
         {
-            if (_buttons == MessageBoxButtons.OK)
-            {
-                var btn = MakeBtn("Acknowledge", CGreen, new Point((Width - S(130)) / 2, btnY), DialogResult.OK);
-                Controls.Add(btn);
-            }
-            else if (_buttons == MessageBoxButtons.YesNo)
+            if (_buttons == MessageBoxButtons.YesNo)
             {
                 var yesBtn = MakeBtn("Yes", CGreen, new Point(Width / 2 - S(140), btnY), DialogResult.Yes);
                 var noBtn  = MakeBtn("No", CBarFail, new Point(Width / 2 + S(10), btnY), DialogResult.No);
                 Controls.Add(yesBtn);
                 Controls.Add(noBtn);
+                AcceptButton = yesBtn;
+                CancelButton = noBtn;
             }
             else if (_buttons == MessageBoxButtons.OKCancel)
             {
@@ -114,6 +153,15 @@ namespace RedfurSync
                 var cancelBtn = MakeBtn("Abort", CBarFail, new Point(Width / 2 + S(10), btnY), DialogResult.Cancel);
                 Controls.Add(okBtn);
                 Controls.Add(cancelBtn);
+                AcceptButton = okBtn;
+                CancelButton = cancelBtn;
+            }
+            else
+            {
+                var btn = MakeBtn("Acknowledge", CGreen, new Point((Width - S(130)) / 2, btnY), DialogResult.OK);
+                Controls.Add(btn);
+                AcceptButton = btn;
+                CancelButton = btn;
             }
         }
 
@@ -201,10 +249,13 @@ namespace RedfurSync
             }
 
             // ── Message Text ──
-            using var ff = Body(11f, _scale);
-            using var textBrush = new SolidBrush(CText);
-            var textRenderRect = new RectangleF(_crtRect.X + S(12), _crtRect.Y + S(12), _crtRect.Width - S(24), _crtRect.Height - S(24));
-            g.DrawString(_message, ff, textBrush, textRenderRect);
+            if (!_useScrollBox)
+            {
+                using var ff = Body(11f, _scale);
+                using var textBrush = new SolidBrush(CText);
+                var textRenderRect = new RectangleF(_crtRect.X + S(12), _crtRect.Y + S(12), _crtRect.Width - S(24), _crtRect.Height - S(24));
+                g.DrawString(_message, ff, textBrush, textRenderRect);
+            }
         }
 
         protected override CreateParams CreateParams

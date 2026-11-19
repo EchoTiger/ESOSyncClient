@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 
 namespace RedfurSync
 {
@@ -8,11 +9,15 @@ namespace RedfurSync
     {
         // Span-based parse: avoids 200 k+ Regex Match allocations on large sales files.
         // Lines matched:   ["id"] = "123456789",
-        public static IReadOnlyList<string> ReadSaleIds(string filePath, int maxIds = 200_000)
+        public static IReadOnlyList<string> ReadSaleIds(string filePath, int maxIds = 200_000, CancellationToken cancellationToken = default)
         {
             var saleIds = new HashSet<string>(StringComparer.Ordinal);
+            int lineCounter = 0;
             foreach (var line in File.ReadLines(filePath))
             {
+                if ((++lineCounter & 1023) == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+
                 var span = line.AsSpan().Trim();
 
                 // Must start with ["id"]

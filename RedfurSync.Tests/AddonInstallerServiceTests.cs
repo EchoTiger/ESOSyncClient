@@ -392,10 +392,12 @@ public sealed class AddonInstallerServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
-        var manifestJson = "{\"ok\":true,\"weekStart\":1790550000,\"weekLabel\":\"Sep 27 - Oct 4\",\"lua\":\"-- Test Raffle Data\"}";
+        const string sampleLua = "FR.OfficialRaffleLedger = { sealed = true }";
+        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sampleLua))).ToLowerInvariant();
+        var manifestJson = $"{{\"ok\":true,\"weekStart\":1790550000,\"weekLabel\":\"Sep 27 - Oct 4\",\"hash\":\"{expectedHash}\",\"lua\":\"{sampleLua}\"}}";
         var syncHandler = new FakeHttpMessageHandler((_, _) =>
             Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
@@ -408,6 +410,6 @@ public sealed class AddonInstallerServiceTests
         Assert.True(success);
         var targetFile = Path.Combine(addonDir, "FissalRelay_RaffleData.lua");
         Assert.True(File.Exists(targetFile));
-        Assert.Equal("-- Test Raffle Data", File.ReadAllText(targetFile).Trim());
+        Assert.Equal(sampleLua, File.ReadAllText(targetFile).Trim());
     }
 }

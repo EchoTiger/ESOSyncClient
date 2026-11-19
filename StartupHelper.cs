@@ -48,27 +48,35 @@ namespace RedfurSync
                 if (readKey == null) return false;
 
                 var val = readKey.GetValue(AppName) as string;
-                if (string.IsNullOrWhiteSpace(val)) return false;
-
-                var currentExe = Environment.ProcessPath ?? AppContext.BaseDirectory;
-                string expected = $"\"{currentExe}\" --startup";
-                if (!string.Equals(val, expected, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(val, $"\"{currentExe}\"", StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        using var writeKey = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: true);
-                        writeKey?.SetValue(AppName, expected);
-                    }
-                    catch { }
-                }
-
-                return true;
+                return !string.IsNullOrWhiteSpace(val);
             }
             catch
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Explicitly repairs the HKCU Run entry to point to the confirmed target executable
+        /// if startup is already enabled (never called as a side effect of IsStartupEnabled).
+        /// </summary>
+        public static void RepairStartupPathIfEnabled(string targetExePath)
+        {
+            if (string.IsNullOrWhiteSpace(targetExePath)) return;
+            try
+            {
+                using var readKey = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: false);
+                var val = readKey?.GetValue(AppName) as string;
+                if (string.IsNullOrWhiteSpace(val)) return;
+
+                string expected = $"\"{targetExePath}\" --startup";
+                if (!string.Equals(val, expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    using var writeKey = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: true);
+                    writeKey?.SetValue(AppName, expected);
+                }
+            }
+            catch { }
         }
     }
 }

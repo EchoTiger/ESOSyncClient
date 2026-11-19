@@ -1,15 +1,17 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Linq;
 using System.Security.Cryptography;
-using System.Diagnostics;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,14 +19,105 @@ namespace RedfurSync
 {
     public class UploadService : IDisposable
     {
+        private const int MaxUpdateRedirects = 3;
+        private const int MaxManifestBytes = 1024 * 1024;      // 1 MB
+        private const int MaxRaffleManifestBytes = 2 * 1024 * 1024; // 2 MB
+        private const int KioskIngestBatchSize = 400;
+
         private readonly HttpClient _syncHttp;
         private readonly HttpClient _updateHttp;
-        private readonly AppConfig  _config;
+        private readonly AppConfig _config;
 
         public string? LastError { get; private set; }
         public long GzipThresholdBytes { get; set; } = 64 * 1024;
 
-        public async Task<UpdatePayload?> CheckForUpdateAsync(string currentVersion)
+        public UploadService(AppConfig config)
+            : this(config, new HttpClientHandler(), new HttpClientHandler { AllowAutoRedirect = false })
+        {
+        }
+
+        public UploadService(AppConfig config, HttpMessageHandler syncHandler, HttpMessageHandler updateHandler)
+        {
+            _config = config ?? throw new ArgumentNullException(nameof(config));
+            _syncHttp = new HttpClient(syncHandler ?? throw new ArgumentNullException(nameof(syncHandler)))
+            {
+                Timeout = TimeSpan.FromSeconds(600)
+            };
+            _updateHttp = new HttpClient(updateHandler ?? throw new ArgumentNullException(nameof(updateHandler)))
+            {
+                Timeout = TimeSpan.FromSeconds(600)
+            };
+        }
+
+        /// <summary>
+        /// Performs a GET for update resources while explicitly validating every redirect hop
+        /// and the final URI against the trusted update origin.
+        /// </summary>
+        private async Task<HttpResponseMessage> SendTrustedUpdateGetAsync(
+            string url,
+            HttpCompletionOption completionOption,
+            CancellationToken cancellationToken)
+        {
+            string currentUrl = url;
+            for (int hop = 0; hop <= MaxUpdateRedirects; hop++)
+            {
+                if (!IsTrustedUpdateUri(currentUrl, _config.UpdateUrl))
+                    throw new InvalidOperationException($"Update URI is not on a trusted HTTPS host: {currentUrl}");
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+                var resp = await _updateHttp.SendAsync(req, completionOption, cancellationToken).ConfigureAwait(false);
+
+                if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308)
+                {
+                    var loc = resp.Headers.Location;
+                    resp.Dispose();
+                    if (loc == null)
+                        throw new InvalidOperationException("Update server returned a redirect without a Location header.");
+
+                    var resolved = loc.IsAbsoluteUri
+                        ? loc
+                        : new Uri(new Uri(currentUrl, UriKind.Absolute), loc);
+
+                    if (!IsTrustedUpdateUri(resolved.AbsoluteUri, _config.UpdateUrl))
+                        throw new InvalidOperationException($"Blocked untrusted update redirect to {resolved.Scheme}://{resolved.Host}.");
+
+                    currentUrl = resolved.AbsoluteUri;
+                    continue;
+                }
+
+                // Also verify final RequestUri in case an injected custom handler performed a redirect.
+                var finalUri = resp.RequestMessage?.RequestUri?.AbsoluteUri;
+                if (!string.IsNullOrWhiteSpace(finalUri) && !IsTrustedUpdateUri(finalUri, _config.UpdateUrl))
+                {
+                    resp.Dispose();
+                    throw new InvalidOperationException($"Blocked untrusted final update host: {finalUri}");
+                }
+
+                return resp;
+            }
+
+            throw new InvalidOperationException("Update server exceeded the maximum redirect limit.");
+        }
+
+        private static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
+        {
+            if (content.Headers.ContentLength is long cl && cl > maxBytes)
+                throw new InvalidOperationException($"Response body ({cl:N0} bytes) exceeds maximum allowed size ({maxBytes:N0} bytes).");
+
+            await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            var buf = new byte[8192];
+            int read;
+            while ((read = await stream.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + read > maxBytes)
+                    throw new InvalidOperationException($"Response body exceeded maximum allowed size ({maxBytes:N0} bytes).");
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        }
+
+        public async Task<UpdatePayload?> CheckForUpdateAsync(string currentVersion, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -34,26 +127,29 @@ namespace RedfurSync
                     LastError = "The update manifest URL is not a trusted HTTPS endpoint.";
                     return null;
                 }
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                using var response = await _updateHttp.GetAsync(_config.UpdateUrl, cts.Token);
-                
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(10));
+                using var response = await SendTrustedUpdateGetAsync(_config.UpdateUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+
                 if (!response.IsSuccessStatusCode)
                 {
                     LastError = $"Update manifest returned HTTP {(int)response.StatusCode}.";
                     return null;
                 }
 
-                var manifestBytes = await response.Content.ReadAsByteArrayAsync();
+                var manifestBytes = await ReadBoundedBytesAsync(response.Content, MaxManifestBytes, cts.Token).ConfigureAwait(false);
 
                 // Require detached Ed25519 signature (.sig) — unsigned manifests are never trusted
                 byte[]? sigBytes = null;
                 try
                 {
-                    using var sigCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    using var sigResp = await _updateHttp.GetAsync(_config.UpdateUrl + ".sig", sigCts.Token);
+                    using var sigCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    sigCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    using var sigResp = await SendTrustedUpdateGetAsync(_config.UpdateUrl + ".sig", HttpCompletionOption.ResponseHeadersRead, sigCts.Token).ConfigureAwait(false);
                     if (sigResp.IsSuccessStatusCode)
                     {
-                        sigBytes = await sigResp.Content.ReadAsByteArrayAsync();
+                        sigBytes = await ReadBoundedBytesAsync(sigResp.Content, 256, sigCts.Token).ConfigureAwait(false);
                     }
                 }
                 catch { }
@@ -65,27 +161,32 @@ namespace RedfurSync
                     return null;
                 }
 
-                var extraTrusted = new System.Collections.Generic.List<byte[]>();
-                if (_config.ExtraTrustedKeysB64 != null)
+                var (extraTrusted, revokedSnapshot, lastSeq) = _config.WithLock(cfg =>
                 {
-                    foreach (var keyB64 in _config.ExtraTrustedKeysB64)
+                    var extras = new List<byte[]>();
+                    if (cfg.ExtraTrustedKeysB64 != null)
                     {
-                        if (string.IsNullOrWhiteSpace(keyB64)) continue;
-                        try
+                        foreach (var keyB64 in cfg.ExtraTrustedKeysB64)
                         {
-                            var decoded = Convert.FromBase64String(keyB64.Trim());
-                            if (decoded.Length == 32) extraTrusted.Add(decoded);
+                            if (string.IsNullOrWhiteSpace(keyB64)) continue;
+                            try
+                            {
+                                var decoded = Convert.FromBase64String(keyB64.Trim());
+                                if (decoded.Length == 32) extras.Add(decoded);
+                            }
+                            catch { }
                         }
-                        catch { }
                     }
-                }
+                    var revoked = cfg.RevokedKeyIds != null ? new List<string>(cfg.RevokedKeyIds) : new List<string>();
+                    return (extras, revoked, cfg.LastVerifiedSequence);
+                });
 
                 var (ok, manifest, err) = UpdateTrustVerifier.VerifyAndParse(
                     manifestBytes,
                     sigBytes,
                     extraTrustedKeys: extraTrusted,
-                    revokedKeyIds: _config.RevokedKeyIds,
-                    lastVerifiedSequence: _config.LastVerifiedSequence);
+                    revokedKeyIds: revokedSnapshot,
+                    lastVerifiedSequence: lastSeq);
 
                 if (!ok || manifest == null)
                 {
@@ -94,67 +195,75 @@ namespace RedfurSync
                     return null;
                 }
 
-                bool configDirty = false;
-                if (manifest.Sequence > _config.LastVerifiedSequence)
+                bool configDirty = _config.WithLock(cfg =>
                 {
-                    _config.LastVerifiedSequence = manifest.Sequence;
-                    configDirty = true;
-                }
-
-                if (manifest.RevokedKeys != null)
-                {
-                    foreach (var revId in manifest.RevokedKeys)
+                    bool dirty = false;
+                    if (manifest.Sequence > cfg.LastVerifiedSequence)
                     {
-                        if (!string.IsNullOrWhiteSpace(revId) &&
-                            !_config.RevokedKeyIds.Contains(revId.Trim(), StringComparer.OrdinalIgnoreCase))
-                        {
-                            _config.RevokedKeyIds.Add(revId.Trim().ToLowerInvariant());
-                            configDirty = true;
-                        }
+                        cfg.LastVerifiedSequence = manifest.Sequence;
+                        dirty = true;
                     }
-                }
 
-                if (manifest.KeyRotation != null)
-                {
-                    _config.ExtraTrustedKeysB64 ??= new();
-                    if (manifest.KeyRotation.Add != null)
+                    cfg.RevokedKeyIds ??= new();
+                    if (manifest.RevokedKeys != null)
                     {
-                        foreach (var addB64 in manifest.KeyRotation.Add)
-                        {
-                            if (string.IsNullOrWhiteSpace(addB64)) continue;
-                            try
-                            {
-                                var raw = Convert.FromBase64String(addB64.Trim());
-                                string normB64 = Convert.ToBase64String(raw);
-                                if (raw.Length == 32 && !_config.ExtraTrustedKeysB64.Contains(normB64, StringComparer.Ordinal))
-                                {
-                                    _config.ExtraTrustedKeysB64.Add(normB64);
-                                    configDirty = true;
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    if (manifest.KeyRotation.Revoke != null)
-                    {
-                        foreach (var revId in manifest.KeyRotation.Revoke)
+                        foreach (var revId in manifest.RevokedKeys)
                         {
                             if (!string.IsNullOrWhiteSpace(revId) &&
-                                !_config.RevokedKeyIds.Contains(revId.Trim(), StringComparer.OrdinalIgnoreCase))
+                                !cfg.RevokedKeyIds.Contains(revId.Trim(), StringComparer.OrdinalIgnoreCase))
                             {
-                                _config.RevokedKeyIds.Add(revId.Trim().ToLowerInvariant());
-                                configDirty = true;
+                                cfg.RevokedKeyIds.Add(revId.Trim().ToLowerInvariant());
+                                dirty = true;
                             }
                         }
                     }
-                }
+
+                    if (manifest.KeyRotation != null)
+                    {
+                        cfg.ExtraTrustedKeysB64 ??= new();
+                        if (manifest.KeyRotation.Add != null)
+                        {
+                            foreach (var addB64 in manifest.KeyRotation.Add)
+                            {
+                                if (string.IsNullOrWhiteSpace(addB64)) continue;
+                                try
+                                {
+                                    var raw = Convert.FromBase64String(addB64.Trim());
+                                    string normB64 = Convert.ToBase64String(raw);
+                                    if (raw.Length == 32 && !cfg.ExtraTrustedKeysB64.Contains(normB64, StringComparer.Ordinal))
+                                    {
+                                        cfg.ExtraTrustedKeysB64.Add(normB64);
+                                        dirty = true;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                        if (manifest.KeyRotation.Revoke != null)
+                        {
+                            foreach (var revId in manifest.KeyRotation.Revoke)
+                            {
+                                if (!string.IsNullOrWhiteSpace(revId) &&
+                                    !cfg.RevokedKeyIds.Contains(revId.Trim(), StringComparer.OrdinalIgnoreCase))
+                                {
+                                    cfg.RevokedKeyIds.Add(revId.Trim().ToLowerInvariant());
+                                    dirty = true;
+                                }
+                            }
+                        }
+                    }
+
+                    return dirty;
+                });
 
                 if (configDirty)
                 {
                     _config.Save();
                 }
 
-                if (_config.QuarantinedSequences != null && _config.QuarantinedSequences.Contains(manifest.Sequence))
+                bool isQuarantined = _config.WithLock(cfg =>
+                    cfg.QuarantinedSequences != null && cfg.QuarantinedSequences.Contains(manifest.Sequence));
+                if (isQuarantined)
                 {
                     LastError = $"Update sequence {manifest.Sequence} is quarantined on this device.";
                     return null;
@@ -188,101 +297,102 @@ namespace RedfurSync
                 }
                 return null;
             }
-            catch (Exception ex) 
-            { 
+            catch (Exception ex)
+            {
                 LastError = $"Update check failed: {ex.Message}";
-                Console.WriteLine($"[Update Error] ✖ Error: {ex.Message}"); 
+                Console.WriteLine($"[Update Error] ✖ Error: {ex.Message}");
             }
             return null;
         }
 
         public async Task<bool> DownloadUpdateAsync(UploadJob job)
         {
+            bool wroteFile = false;
             try
             {
                 LastError = null;
                 if (!IsTrustedUpdateUri(job.DownloadUrl, _config.UpdateUrl) || !IsValidSha256(job.UpdateSha256))
                     throw new InvalidOperationException("Update manifest did not provide a trusted HTTPS download and SHA-256 hash.");
 
-                using var response = await _updateHttp.GetAsync(job.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, job.Cts.Token);
+                using var response = await SendTrustedUpdateGetAsync(job.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, job.Cts.Token).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
 
-                long? totalBytes = response.Content.Headers.ContentLength;
-                if (totalBytes.HasValue && (totalBytes.Value <= 0 || totalBytes.Value > 500L * 1024 * 1024))
+                long? contentLength = response.Content.Headers.ContentLength;
+                if (contentLength.HasValue && (contentLength.Value <= 0 || contentLength.Value > 500L * 1024 * 1024))
                     throw new InvalidOperationException("Update size is outside the allowed limit.");
-                if (totalBytes.HasValue && totalBytes.Value != job.FileSizeBytes)
+                if (contentLength.HasValue && contentLength.Value != job.FileSizeBytes)
                     throw new InvalidOperationException("Update size did not match the update manifest.");
-                await using var contentStream = await response.Content.ReadAsStreamAsync(job.Cts.Token);
-                
-                await using var fileStream = new FileStream(job.FilePath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
 
-                var buffer = new byte[8192];
-                long totalRead = 0;
-                using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                int bytesRead;
+                long progressTotal = contentLength ?? job.FileSizeBytes;
 
-                while ((bytesRead = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), job.Cts.Token)) != 0)
+                await using var contentStream = await response.Content.ReadAsStreamAsync(job.Cts.Token).ConfigureAwait(false);
+                await using (var fileStream = new FileStream(job.FilePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), job.Cts.Token);
-                    hasher.AppendData(buffer, 0, bytesRead);
-                    totalRead += bytesRead;
-                    if (totalRead > 500L * 1024 * 1024) throw new InvalidOperationException("Update exceeds the allowed size.");
-                    if (totalBytes.HasValue)
+                    wroteFile = true;
+                    var buffer = new byte[65536];
+                    long totalRead = 0;
+                    long bytesSinceReport = 0;
+                    var progressSw = Stopwatch.StartNew();
+                    using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    int bytesRead;
+
+                    while ((bytesRead = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), job.Cts.Token).ConfigureAwait(false)) != 0)
                     {
-                        job.Progress = (float)totalRead / totalBytes.Value;
+                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), job.Cts.Token).ConfigureAwait(false);
+                        hasher.AppendData(buffer, 0, bytesRead);
+                        totalRead += bytesRead;
+                        bytesSinceReport += bytesRead;
+
+                        if (totalRead > 500L * 1024 * 1024)
+                            throw new InvalidOperationException("Update exceeds the allowed size.");
+
+                        if (progressTotal > 0 && (bytesSinceReport >= 65536 || progressSw.ElapsedMilliseconds >= 16 || totalRead >= progressTotal))
+                        {
+                            job.Progress = Math.Clamp((float)totalRead / progressTotal, 0f, 1f);
+                            bytesSinceReport = 0;
+                            progressSw.Restart();
+                        }
+                    }
+
+                    if (totalRead != job.FileSizeBytes)
+                        throw new InvalidOperationException("Downloaded update size did not match the update manifest.");
+
+                    var actualHash = Convert.ToHexString(hasher.GetHashAndReset());
+                    if (!CryptographicOperations.FixedTimeEquals(
+                        Convert.FromHexString(actualHash), Convert.FromHexString(job.UpdateSha256)))
+                    {
+                        throw new InvalidOperationException("Downloaded update hash did not match the update manifest.");
                     }
                 }
 
-                if (totalRead != job.FileSizeBytes)
-                    throw new InvalidOperationException("Downloaded update size did not match the update manifest.");
-
-                var actualHash = Convert.ToHexString(hasher.GetHashAndReset());
-                if (!CryptographicOperations.FixedTimeEquals(
-                    Convert.FromHexString(actualHash), Convert.FromHexString(job.UpdateSha256)))
-                {
-                    throw new InvalidOperationException("Downloaded update hash did not match the update manifest.");
-                }
-
                 job.Progress = 1f;
-                await ReportEventAsync("updated", targetVersion: job.UpdateVersion, bytes: totalRead);
+                await ReportEventAsync("updated", targetVersion: job.UpdateVersion, bytes: job.FileSizeBytes).ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex)
             {
+                if (wroteFile && !string.IsNullOrWhiteSpace(job.FilePath))
+                {
+                    try { if (File.Exists(job.FilePath)) File.Delete(job.FilePath); } catch { }
+                }
                 LastError = job.ErrorMessage = $"Download failed: {ex.Message}";
                 return false;
             }
         }
 
-        public UploadService(AppConfig config)
-            : this(config, new HttpClientHandler(), new HttpClientHandler())
-        {
-        }
-
-        public UploadService(AppConfig config, HttpMessageHandler syncHandler, HttpMessageHandler updateHandler)
-        {
-            _config = config ?? throw new ArgumentNullException(nameof(config));
-            _syncHttp = new HttpClient(syncHandler ?? throw new ArgumentNullException(nameof(syncHandler)))
-            {
-                Timeout = TimeSpan.FromSeconds(600)
-            };
-            _updateHttp = new HttpClient(updateHandler ?? throw new ArgumentNullException(nameof(updateHandler)))
-            {
-                Timeout = TimeSpan.FromSeconds(600)
-            };
-        }
-
-        public async Task<(bool ok, string message)> PingAsync()
+        public async Task<(bool ok, string message)> PingAsync(CancellationToken cancellationToken = default)
         {
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                using var response = await _syncHttp.SendAsync(CreateSyncRequest(HttpMethod.Get, BuildHealthUri()), cts.Token);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
+                using var request = CreateSyncRequest(HttpMethod.Get, BuildHealthUri());
+                using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
 
-                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                    return (false, "Server reached but API key was rejected (401)");
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                    return (false, "Server reached but device token was rejected (401)");
 
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                if (response.StatusCode == HttpStatusCode.Forbidden)
                     return (false, "Server reached but this client is not allowed (403)");
 
                 if (!response.IsSuccessStatusCode)
@@ -290,7 +400,7 @@ namespace RedfurSync
 
                 return (true, "Connected — relay service is healthy");
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
                 return (false, "Connection timed out — server did not respond in 8 s");
             }
@@ -304,20 +414,20 @@ namespace RedfurSync
             }
         }
 
-        private Uri BuildHealthUri() => (!string.IsNullOrWhiteSpace(_config.DeviceToken) || !string.IsNullOrWhiteSpace(_config.ApiKey))
+        private Uri BuildHealthUri() => !string.IsNullOrWhiteSpace(_config.DeviceToken)
             ? BuildRelayUri("/health")
             : new Uri(_config.ServerUrl, UriKind.Absolute);
 
-        public async Task<(bool ok, string message)> EnrollAnonymousAsync()
+        public async Task<(bool ok, string message)> EnrollAnonymousAsync(CancellationToken cancellationToken = default)
         {
-            if (!string.IsNullOrWhiteSpace(_config.DeviceToken) || !string.IsNullOrWhiteSpace(_config.ApiKey))
+            if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
                 return (true, _config.IsAnonymousToken ? "Anonymous mode active" : "Already paired");
 
             try
             {
-                var initialDeviceName = NormalizeLabel(_config.DisplayName);
+                var initialDeviceName = NormalizeLabel(_config.DisplayName, allowReserved: false);
                 if (string.IsNullOrWhiteSpace(initialDeviceName) || initialDeviceName.Equals("Redfur Trader", StringComparison.OrdinalIgnoreCase))
-                    initialDeviceName = Environment.MachineName;
+                    initialDeviceName = "AnonRelay";
 
                 if (string.IsNullOrWhiteSpace(_config.InstallId))
                     _config.InstallId = Guid.NewGuid().ToString("N");
@@ -325,17 +435,18 @@ namespace RedfurSync
                 var payload = JsonSerializer.Serialize(new { deviceName = initialDeviceName, installId = _config.InstallId });
                 using var request = new HttpRequestMessage(HttpMethod.Post, BuildRelayUri("/pair/anonymous"))
                 {
-                    Content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json"),
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json"),
                 };
                 request.Headers.TryAddWithoutValidation("X-Relay-Version", RelayVersion.Current);
                 request.Headers.TryAddWithoutValidation("X-Relay-Platform", "windows");
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                using var response = await _syncHttp.SendAsync(request, cts.Token);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(10));
+                using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     return (false, $"Anonymous enrollment unavailable ({(int)response.StatusCode})");
 
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token));
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
                 if (!json.RootElement.TryGetProperty("token", out var token) || string.IsNullOrWhiteSpace(token.GetString()))
                     return (false, "Anonymous enrollment response did not include a device token.");
 
@@ -349,15 +460,14 @@ namespace RedfurSync
             }
         }
 
-        // Pairing uses Environment.MachineName as initial label; post-pair renames flow via PATCH /api/relay/v1/devices/{id} (UpdateDeviceLabelAsync).
-        public async Task<(bool ok, string message)> PairAsync()
+        // Pairing uses DisplayName (or fallback) as initial label; post-pair renames flow via PATCH /api/relay/v1/devices/{id}.
+        public async Task<(bool ok, string message)> PairAsync(CancellationToken cancellationToken = default)
         {
             var cleanCode = (_config.PairingCode ?? string.Empty).Replace(" ", "").Replace("-", "").Trim();
             if (string.IsNullOrWhiteSpace(cleanCode))
             {
                 if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
                     return (true, _config.IsAnonymousToken ? "Anonymous sync mode active" : "Already paired");
-                if (!string.IsNullOrWhiteSpace(_config.ApiKey)) return (true, "API key mode active");
                 return (false, "A pairing code is required.");
             }
 
@@ -365,7 +475,7 @@ namespace RedfurSync
             {
                 var initialDeviceName = NormalizeLabel(_config.DisplayName);
                 if (string.IsNullOrWhiteSpace(initialDeviceName) || initialDeviceName.Equals("Redfur Trader", StringComparison.OrdinalIgnoreCase))
-                    initialDeviceName = Environment.MachineName;
+                    initialDeviceName = "Fissal Relay";
 
                 var payload = JsonSerializer.Serialize(new
                 {
@@ -375,24 +485,22 @@ namespace RedfurSync
                 });
                 using var request = new HttpRequestMessage(HttpMethod.Post, BuildRelayUri("/pair"))
                 {
-                    Content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json"),
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json"),
                 };
-                if (!string.IsNullOrWhiteSpace(_config.ApiKey))
-                {
-                    request.Headers.Add("X-Api-Key", _config.ApiKey.Trim());
-                }
                 if (_config.IsAnonymousToken)
                 {
-                    request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _config.DeviceToken.Trim());
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.DeviceToken.Trim());
                 }
 
-                using var response = await _syncHttp.SendAsync(request);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(15));
+                using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
                     string errDetail = "Pairing code was rejected or expired.";
                     try
                     {
-                        using var errDoc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        using var errDoc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
                         if (errDoc.RootElement.TryGetProperty("error", out var errProp) && !string.IsNullOrWhiteSpace(errProp.GetString()))
                             errDetail = errProp.GetString()!;
                     }
@@ -404,14 +512,23 @@ namespace RedfurSync
                     }
                     return (false, errDetail);
                 }
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
                 if (!json.RootElement.TryGetProperty("token", out var token) || string.IsNullOrWhiteSpace(token.GetString()))
                     return (false, "Pairing response did not include a device token.");
-                _config.DeviceToken = token.GetString()!;
-                _config.PairingCode = string.Empty;
-                _config.SyncedFileHashes.Clear();
+
+                _config.WithLock(cfg =>
+                {
+                    cfg.DeviceToken = token.GetString()!;
+                    cfg.PairingCode = string.Empty;
+                    cfg.SyncedFileHashes.Clear();
+                });
                 _config.Save();
                 return (true, "Device paired successfully with the Redfur Lattice");
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, "Pairing timed out — server did not respond in 15 s.");
             }
             catch (Exception ex)
             {
@@ -419,9 +536,9 @@ namespace RedfurSync
             }
         }
 
-        public async Task<(bool ok, string message, string model)> AskFissalAsync(string prompt)
+        public async Task<(bool ok, string message, string model)> AskFissalAsync(string prompt, CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken) && string.IsNullOrWhiteSpace(_config.ApiKey))
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken))
                 return (false, "Pair Fissal Relay before using the assistant.", string.Empty);
             if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > 12000)
                 return (false, "The assistant request is too large. Clear the chat and try a shorter question.", string.Empty);
@@ -430,10 +547,11 @@ namespace RedfurSync
             {
                 var payload = JsonSerializer.Serialize(new { prompt = prompt.Trim() });
                 using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/assistant"),
-                    new StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-                using var response = await _syncHttp.SendAsync(request, cts.Token);
-                var json = await response.Content.ReadAsStringAsync(cts.Token);
+                    new StringContent(payload, Encoding.UTF8, "application/json"));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(90));
+                using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+                var json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
                 using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
                 if (!response.IsSuccessStatusCode)
                 {
@@ -448,9 +566,11 @@ namespace RedfurSync
                     ? (false, "Fissal returned an empty response.", string.Empty)
                     : (true, text, model ?? string.Empty);
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
-                return (false, "Fissal did not answer before the request timed out.", string.Empty);
+                return (false, cancellationToken.IsCancellationRequested
+                    ? "Request cancelled."
+                    : "Fissal did not answer before the request timed out.", string.Empty);
             }
             catch (Exception ex)
             {
@@ -463,7 +583,7 @@ namespace RedfurSync
             Action<string>? onChunk = null,
             CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken) && string.IsNullOrWhiteSpace(_config.ApiKey))
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken))
                 return (false, "Pair Fissal Relay before using the assistant.", string.Empty);
             if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > 12000)
                 return (false, "The assistant request is too large. Clear the chat and try a shorter question.", string.Empty);
@@ -479,12 +599,12 @@ namespace RedfurSync
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TimeSpan.FromSeconds(90));
 
-                using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
 
                 var contentType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
                 if (!contentType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
                 {
-                    var json = await response.Content.ReadAsStringAsync(cts.Token);
+                    var json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
                     using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
                     if (!response.IsSuccessStatusCode)
                     {
@@ -504,7 +624,7 @@ namespace RedfurSync
                     return (false, $"Fissal returned HTTP {(int)response.StatusCode}.", string.Empty);
                 }
 
-                using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+                using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
 
                 var accumulated = new StringBuilder();
@@ -512,10 +632,10 @@ namespace RedfurSync
 
                 while (!cts.Token.IsCancellationRequested)
                 {
-                    var line = await reader.ReadLineAsync(cts.Token);
+                    var line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
                     if (line == null) break;
                     if (string.IsNullOrWhiteSpace(line)) continue;
-                    if (line.StartsWith("data: "))
+                    if (line.StartsWith("data: ", StringComparison.Ordinal))
                     {
                         var json = line.Substring(6).Trim();
                         try
@@ -554,9 +674,11 @@ namespace RedfurSync
                     ? (false, "Fissal returned an empty response.", modelName)
                     : (true, finalMessage, modelName);
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
-                return (false, "Fissal did not answer before the request timed out.", string.Empty);
+                return (false, cancellationToken.IsCancellationRequested
+                    ? "Request cancelled."
+                    : "Fissal did not answer before the request timed out.", string.Empty);
             }
             catch (Exception ex)
             {
@@ -596,50 +718,66 @@ namespace RedfurSync
             return v;
         }
 
-        public async Task<(bool ok, string message)> UpdateDeviceLabelAsync(string label)
+        public async Task<(bool ok, string message)> UpdateDeviceLabelAsync(string label, CancellationToken cancellationToken = default)
         {
             try
             {
                 if (string.IsNullOrWhiteSpace(_config.DeviceToken)) return (false, "Not paired");
                 var normalized = NormalizeLabel(label);
                 if (normalized == null) return (false, "Invalid displayName");
-                // Need device id — fetch via GET /health (cheap, already paired) then PATCH by id
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(15));
+
                 using var healthReq = CreateSyncRequest(HttpMethod.Get, BuildRelayUri("/health"));
-                using var healthResp = await _syncHttp.SendAsync(healthReq);
+                using var healthResp = await _syncHttp.SendAsync(healthReq, cts.Token).ConfigureAwait(false);
                 if (!healthResp.IsSuccessStatusCode) return (false, $"Could not resolve device ({(int)healthResp.StatusCode})");
-                using var healthDoc = JsonDocument.Parse(await healthResp.Content.ReadAsStringAsync());
-                if (!healthDoc.RootElement.TryGetProperty("device", out var deviceEl) || !deviceEl.TryGetProperty("id", out var idEl) || !idEl.TryGetInt32(out var deviceId))
+
+                using var healthDoc = JsonDocument.Parse(await healthResp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
+                if (!healthDoc.RootElement.TryGetProperty("device", out var deviceEl)
+                    || !deviceEl.TryGetProperty("id", out var idEl)
+                    || !idEl.TryGetInt32(out var deviceId))
+                {
                     return (false, "Device id not available");
+                }
+
                 var payload = JsonSerializer.Serialize(new { displayName = normalized });
                 using var patchReq = CreateSyncRequest(new HttpMethod("PATCH"), BuildRelayUri($"/devices/{deviceId}"),
-                    new StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                using var patchResp = await _syncHttp.SendAsync(patchReq);
+                    new StringContent(payload, Encoding.UTF8, "application/json"));
+                using var patchResp = await _syncHttp.SendAsync(patchReq, cts.Token).ConfigureAwait(false);
                 if (!patchResp.IsSuccessStatusCode)
                 {
-                    var body = await patchResp.Content.ReadAsStringAsync();
-                    return (false, string.IsNullOrWhiteSpace(body) ? $"PATCH {(int)patchResp.StatusCode}" : body.Trim());
+                    var body = await patchResp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                    return (false, string.IsNullOrWhiteSpace(body) ? $"PATCH {(int)patchResp.StatusCode}" : SanitizeHttpErrorBody(body));
                 }
                 return (true, normalized);
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, "Device label update timed out.");
             }
             catch (Exception ex) { return (false, ex.Message); }
         }
 
         public async Task<HashSet<string>?> GetMissingSaleIdsAsync(IReadOnlyList<string> saleIds, CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken) && string.IsNullOrWhiteSpace(_config.ApiKey)) return null;
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken)) return null;
             var missing = new HashSet<string>(StringComparer.Ordinal);
             try
             {
                 for (int offset = 0; offset < saleIds.Count; offset += 400)
                 {
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    cts.CancelAfter(TimeSpan.FromSeconds(20));
+
                     var count = Math.Min(400, saleIds.Count - offset);
                     var batch = saleIds.Skip(offset).Take(count).ToArray();
                     var payload = JsonSerializer.Serialize(new { saleIds = batch });
                     using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/mm/known"),
-                        new StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                    using var response = await _syncHttp.SendAsync(request, cancellationToken);
+                        new StringContent(payload, Encoding.UTF8, "application/json"));
+                    using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode) return null;
-                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
                     if (!document.RootElement.TryGetProperty("missingSaleIds", out var values)
                         || values.ValueKind != JsonValueKind.Array)
                         return null;
@@ -657,18 +795,38 @@ namespace RedfurSync
             }
         }
 
-        public async Task<bool> UploadKioskObservationsAsync(IReadOnlyList<KioskObservation> kiosks, CancellationToken cancellationToken, IReadOnlyDictionary<int, string>? knownTradingGuilds = null)
+        public async Task<bool> UploadKioskObservationsAsync(
+            IReadOnlyList<KioskObservation> kiosks,
+            CancellationToken cancellationToken,
+            IReadOnlyDictionary<int, string>? knownTradingGuilds = null)
         {
-            if ((string.IsNullOrWhiteSpace(_config.DeviceToken) && string.IsNullOrWhiteSpace(_config.ApiKey)) || kiosks == null || kiosks.Count == 0) return false;
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken) || kiosks == null || kiosks.Count == 0) return false;
             try
             {
-                var payload = knownTradingGuilds is { Count: > 0 }
-                    ? JsonSerializer.Serialize(new { kiosks, knownTradingGuilds })
-                    : JsonSerializer.Serialize(new { kiosks });
-                using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/kiosks/ingest"),
-                    new StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                using var response = await _syncHttp.SendAsync(request, cancellationToken);
-                return response.IsSuccessStatusCode;
+                // Deduplicate by trader (keeping newest observation) and batch <= 400 per request (server limit is 1000)
+                var deduped = kiosks
+                    .GroupBy(k => k.Trader, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.OrderByDescending(x => x.Timestamp).First())
+                    .ToList();
+
+                bool allOk = true;
+                for (int offset = 0; offset < deduped.Count; offset += KioskIngestBatchSize)
+                {
+                    var batch = deduped.Skip(offset).Take(KioskIngestBatchSize).ToList();
+                    bool includeKnownGuilds = offset == 0 && knownTradingGuilds is { Count: > 0 };
+                    var payload = includeKnownGuilds
+                        ? JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds })
+                        : JsonSerializer.Serialize(new { kiosks = batch });
+
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    cts.CancelAfter(TimeSpan.FromSeconds(20));
+
+                    using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/kiosks/ingest"),
+                        new StringContent(payload, Encoding.UTF8, "application/json"));
+                    using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) allOk = false;
+                }
+                return allOk;
             }
             catch
             {
@@ -701,8 +859,6 @@ namespace RedfurSync
             request.Headers.Add("X-Relay-Platform", "windows-x64");
             if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.DeviceToken);
-            else if (!string.IsNullOrWhiteSpace(_config.ApiKey))
-                request.Headers.Add("X-Api-Key", _config.ApiKey);
             return request;
         }
 
@@ -723,39 +879,74 @@ namespace RedfurSync
                     bytes,
                     durationMs,
                     detail
-                }), System.Text.Encoding.UTF8, "application/json");
+                }), Encoding.UTF8, "application/json");
                 using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/events"), body);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                using var response = await _syncHttp.SendAsync(request, cts.Token);
+                using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
             }
             catch
             {
             }
         }
 
-        private static bool IsValidSha256(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
+        private static bool IsValidSha256(string value) => !string.IsNullOrEmpty(value) && value.Length == 64 && value.All(Uri.IsHexDigit);
 
-        private static bool IsTrustedUpdateUri(string candidate, string manifestUrl)
+        internal static bool IsTrustedUpdateUri(string candidate, string manifestUrl)
         {
             if (!Uri.TryCreate(candidate, UriKind.Absolute, out var target) || !Uri.TryCreate(manifestUrl, UriKind.Absolute, out var manifest)) return false;
-            return target.Scheme == Uri.UriSchemeHttps && manifest.Scheme == Uri.UriSchemeHttps && target.Host.Equals(manifest.Host, StringComparison.OrdinalIgnoreCase);
+            return target.Scheme == Uri.UriSchemeHttps
+                && manifest.Scheme == Uri.UriSchemeHttps
+                && string.IsNullOrEmpty(target.UserInfo)
+                && target.Host.Equals(manifest.Host, StringComparison.OrdinalIgnoreCase);
         }
 
         private bool IsValidUpdatePayload(UpdatePayload payload) =>
             payload.SizeBytes > 0 && payload.SizeBytes <= 500L * 1024 * 1024 && IsValidSha256(payload.Sha256) && IsTrustedUpdateUri(payload.DownloadUrl, _config.UpdateUrl);
 
+        internal static string SanitizeHttpErrorBody(string rawBody, int maxLen = 240)
+        {
+            if (string.IsNullOrWhiteSpace(rawBody)) return string.Empty;
+            var trimmed = rawBody.Trim();
+
+            // Prefer structured JSON "error" field when present
+            if (trimmed.StartsWith('{'))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(trimmed);
+                    if (doc.RootElement.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String)
+                    {
+                        var msg = errProp.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(msg))
+                            return msg.Length > maxLen ? msg[..maxLen] + "..." : msg;
+                    }
+                }
+                catch { }
+            }
+
+            // Strip HTML tags from gateway 502/504 error pages
+            if (trimmed.StartsWith('<'))
+            {
+                trimmed = Regex.Replace(trimmed, "<[^>]+>", " ");
+                trimmed = Regex.Replace(trimmed, @"\s+", " ").Trim();
+            }
+
+            return trimmed.Length > maxLen ? trimmed[..maxLen] + "..." : trimmed;
+        }
+
         public async Task<bool> UploadAsync(UploadJob job)
         {
             var stopwatch = Stopwatch.StartNew();
             string? tempGzipPath = null;
+            string? uploadError = null;
             try
             {
-                LastError = null;
-
                 var fileInfo = new FileInfo(job.FilePath);
                 if (!fileInfo.Exists)
                 {
-                    LastError = job.ErrorMessage = "File not found on disk";
+                    uploadError = "File not found on disk";
+                    job.ErrorMessage = uploadError;
+                    LastError = uploadError;
                     return false;
                 }
 
@@ -769,19 +960,19 @@ namespace RedfurSync
                 {
                     tempGzipPath = Path.Combine(Path.GetTempPath(), $"fissal_upload_{Guid.NewGuid():N}.lua.gz");
                     await using (var sourceStream = new FileStream(
-                        job.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        job.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, useAsync: true))
                     await using (var targetStream = new FileStream(
                         tempGzipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
                     await using (var gzipStream = new GZipStream(targetStream, CompressionLevel.Fastest))
                     {
-                        await sourceStream.CopyToAsync(gzipStream, 65536, job.Cts.Token);
+                        await sourceStream.CopyToAsync(gzipStream, 65536, job.Cts.Token).ConfigureAwait(false);
                     }
                     uploadPath = tempGzipPath;
                     uploadLength = new FileInfo(tempGzipPath).Length;
                 }
 
                 await using var fileStream = new FileStream(
-                    uploadPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    uploadPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, useAsync: true);
 
                 await using var progressStream = new ProgressStream(
                     fileStream, uploadLength, p => job.Progress = p);
@@ -789,11 +980,11 @@ namespace RedfurSync
                 using var form = new MultipartFormDataContent();
 
                 var streamContent = new StreamContent(progressStream);
-                streamContent.Headers.ContentType      = new MediaTypeHeaderValue("application/octet-stream");
-                streamContent.Headers.ContentLength    = uploadLength;
+                streamContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                streamContent.Headers.ContentLength = uploadLength;
 
                 form.Add(streamContent, "file", job.FileName);
-                
+
                 if (string.IsNullOrWhiteSpace(_config.DeviceToken))
                 {
                     string finalName = _config.DisplayName;
@@ -807,50 +998,54 @@ namespace RedfurSync
                     request.Headers.TryAddWithoutValidation("X-Relay-Content-Encoding", "gzip");
                     request.Headers.TryAddWithoutValidation("X-Uncompressed-Bytes", fileInfo.Length.ToString(CultureInfo.InvariantCulture));
                 }
-                using var response = await _syncHttp.SendAsync(request, job.Cts.Token);
+                using var response = await _syncHttp.SendAsync(request, job.Cts.Token).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    var body = await response.Content.ReadAsStringAsync();
-                    LastError = job.ErrorMessage =
-                        $"Server returned {(int)response.StatusCode} {response.ReasonPhrase}" +
-                        (string.IsNullOrWhiteSpace(body) ? "" : $": {body.Trim()}");
+                    var body = await response.Content.ReadAsStringAsync(job.Cts.Token).ConfigureAwait(false);
+                    var cleanBody = SanitizeHttpErrorBody(body);
+                    uploadError = $"Server returned {(int)response.StatusCode} {response.ReasonPhrase}" +
+                        (string.IsNullOrWhiteSpace(cleanBody) ? "" : $": {cleanBody}");
+                    job.ErrorMessage = uploadError;
+                    LastError = uploadError;
                     return false;
                 }
 
                 job.Progress = 1f;
                 await ReportEventAsync("sync_completed", filename: job.FileName,
                     bytes: fileInfo.Length, durationMs: stopwatch.ElapsedMilliseconds,
-                    detail: shouldGzip ? $"gzip:{uploadLength}" : null);
+                    detail: shouldGzip ? $"gzip:{uploadLength}" : null).ConfigureAwait(false);
                 return true;
             }
             catch (OperationCanceledException)
             {
-                if (job.Cts.Token.IsCancellationRequested)
-                {
-                    LastError = job.ErrorMessage = "Cancelled by user";
-                }
-                else
-                {
-                    LastError = job.ErrorMessage = "Upload timed out. The connection may be unstable or too slow.";
-                }
+                uploadError = job.Cts.Token.IsCancellationRequested
+                    ? "Cancelled by user"
+                    : "Upload timed out. The connection may be unstable or too slow.";
+                job.ErrorMessage = uploadError;
+                LastError = uploadError;
                 return false;
             }
             catch (IOException ex)
             {
-                LastError = job.ErrorMessage = $"File IO error (possibly locked): {ex.Message}";
+                uploadError = $"File IO error (possibly locked): {ex.Message}";
+                job.ErrorMessage = uploadError;
+                LastError = uploadError;
                 return false;
             }
             catch (HttpRequestException ex)
             {
-                LastError = job.ErrorMessage =
-                    $"Connection failed: {ex.Message}" +
+                uploadError = $"Connection failed: {ex.Message}" +
                     (ex.InnerException != null ? $" ({ex.InnerException.Message})" : "");
+                job.ErrorMessage = uploadError;
+                LastError = uploadError;
                 return false;
             }
             catch (Exception ex)
             {
-                LastError = job.ErrorMessage = ex.Message;
+                uploadError = ex.Message;
+                job.ErrorMessage = uploadError;
+                LastError = uploadError;
                 return false;
             }
             finally
@@ -859,33 +1054,34 @@ namespace RedfurSync
                 {
                     try { File.Delete(tempGzipPath); } catch { }
                 }
-                if (!string.IsNullOrWhiteSpace(LastError))
+                if (!string.IsNullOrWhiteSpace(uploadError) && !job.Cts.Token.IsCancellationRequested)
                 {
                     await ReportEventAsync("sync_failed", filename: job.FileName,
-                        durationMs: stopwatch.ElapsedMilliseconds, detail: LastError);
+                        durationMs: stopwatch.ElapsedMilliseconds, detail: uploadError).ConfigureAwait(false);
                 }
             }
         }
 
-        public async Task<(bool ok, string? luaContent, string? weekLabel, long? weekStart, string? error)> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
+        public async Task<(bool ok, string? luaContent, string? weekLabel, long? weekStart, string? hash, string? error)> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
         {
             try
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TimeSpan.FromSeconds(15));
                 using var request = CreateSyncRequest(HttpMethod.Get, BuildRelayUri("/raffle/manifest"));
-                using var response = await _syncHttp.SendAsync(request, cts.Token);
+                using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
-                    return (false, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
+                    return (false, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
                 }
 
-                var json = await response.Content.ReadAsStringAsync(cts.Token);
-                using var doc = JsonDocument.Parse(json);
+                var rawBytes = await ReadBoundedBytesAsync(response.Content, MaxRaffleManifestBytes, cts.Token).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(rawBytes);
                 if (doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
                 {
                     string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) ? luaProp.GetString() : null;
                     string? label = doc.RootElement.TryGetProperty("weekLabel", out var labelProp) ? labelProp.GetString() : null;
+                    string? hash = doc.RootElement.TryGetProperty("hash", out var hashProp) ? hashProp.GetString() : null;
                     long? weekStart = null;
                     if (doc.RootElement.TryGetProperty("weekStart", out var wsProp) && wsProp.TryGetInt64(out var wsVal))
                     {
@@ -894,14 +1090,14 @@ namespace RedfurSync
 
                     if (!string.IsNullOrWhiteSpace(lua))
                     {
-                        return (true, lua, label, weekStart, null);
+                        return (true, lua, label, weekStart, hash, null);
                     }
                 }
-                return (false, null, null, null, "Invalid manifest payload received from server.");
+                return (false, null, null, null, null, "Invalid manifest payload received from server.");
             }
             catch (Exception ex)
             {
-                return (false, null, null, null, ex.Message);
+                return (false, null, null, null, null, ex.Message);
             }
         }
 

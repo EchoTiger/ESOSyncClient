@@ -61,8 +61,10 @@ public static class KioskReconScanner
 
         foreach (var m in audit.Members)
         {
-            var safeNote = m.Note.Replace("\"", "\"\"");
-            sb.AppendLine($"\"{m.Name}\",{m.Days},\"{m.Rank}\",\"{safeNote}\"");
+            var safeName = (m.Name ?? "").Replace("\"", "\"\"");
+            var safeRank = (m.Rank ?? "").Replace("\"", "\"\"");
+            var safeNote = (m.Note ?? "").Replace("\"", "\"\"");
+            sb.AppendLine($"\"{safeName}\",{m.Days},\"{safeRank}\",\"{safeNote}\"");
         }
 
         return sb.ToString();

@@ -163,13 +163,21 @@ namespace RedfurSync
             if (manifest.Schema != 1)
                 return (false, null, $"Unsupported manifest schema: {manifest.Schema}");
 
+            if (!string.Equals(manifest.Product, "fissal-relay", StringComparison.OrdinalIgnoreCase))
+                return (false, null, $"Unexpected manifest product: {manifest.Product}");
+
+            if (!string.Equals(manifest.Channel, "stable", StringComparison.OrdinalIgnoreCase))
+                return (false, null, $"Unexpected manifest channel: {manifest.Channel}");
+
             // Anti-downgrade check: reject strictly older manifest sequences; allow re-verifying the current sequence (==)
             if (manifest.Sequence < lastVerifiedSequence)
                 return (false, null, $"Manifest sequence {manifest.Sequence} is lower than last verified sequence {lastVerifiedSequence} (anti-downgrade violation).");
 
-            // Freshness check with 72h clock skew tolerance
+            // Freshness check with 72h clock skew tolerance — expires_at must be present
             var now = utcNow ?? DateTimeOffset.UtcNow;
-            if (manifest.ExpiresAt != default && now > manifest.ExpiresAt.AddHours(72))
+            if (manifest.ExpiresAt == default)
+                return (false, null, "Manifest is missing required expires_at timestamp.");
+            if (now > manifest.ExpiresAt.AddHours(72))
                 return (false, null, $"Manifest expired at {manifest.ExpiresAt:O} (current time {now:O} exceeds 72h skew tolerance).");
 
             return (true, manifest, string.Empty);

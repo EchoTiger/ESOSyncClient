@@ -32,7 +32,7 @@ public sealed class StartAsyncIdempotencyTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             UpdateUrl = $"https://relay.invalid{ManifestPath}",
             ExtraTrustedKeysB64 = new List<string> { pubKeyB64 }
         };

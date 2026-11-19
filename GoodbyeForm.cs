@@ -80,12 +80,14 @@ namespace RedfurSync
             Controls.Add(_shutdownBtn);
             Controls.Add(_stayBtn);
 
-            // Allow Escape to cancel
+            CancelButton = _stayBtn;
+            Shown += (_, _) => _stayBtn.Focus();
+
+            // Allow Escape to cancel; Enter activates whichever button has focus (default: Stay Connected)
             KeyPreview = true;
             KeyDown += (_, e) =>
             {
                 if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
-                if (e.KeyCode == Keys.Enter)  { DialogResult = DialogResult.OK;     Close(); }
             };
         }
 

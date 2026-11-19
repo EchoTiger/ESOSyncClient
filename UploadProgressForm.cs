@@ -178,6 +178,8 @@ namespace RedfurSync
         private int FormW, HeaderH, RowH, ExpandH, BarH, Pad, BtnW, BtnH, DiagH, EmptyH;
 
         private readonly FileWatcherService? _watcher;
+        private readonly ObservableCollection<UploadJob>? _externalJobs;
+        private readonly System.Collections.Specialized.NotifyCollectionChangedEventHandler? _externalJobsHandler;
         private readonly List<UploadJob> _jobs = new();
         private long _lastSyncedJobVersion = -1;
         private readonly Action<UploadJob> _onRetry;
@@ -220,9 +222,11 @@ namespace RedfurSync
         private string? _purgingGroupText = null;
         private UploadJob? _purgingJobRef = null; 
         
-        private int _purgeAnimFrames = 10;
+        private int _purgeAnimFrames = 0;
         private const int MaxPurgeFrames = 10; 
         private const int MaxJobPurgeFrames = 4;
+        private float _lastMarqueeMaxScroll = 0f;
+        private int _lastMarqueeStatusCount = 1;
         
         private float _slideOffset = 0f;
         private int _slideStartY = 0;
@@ -298,13 +302,15 @@ namespace RedfurSync
             }
             else
             {
+                _externalJobs = jobs;
                 _jobs.AddRange(jobs);
-                jobs.CollectionChanged += (s, e) =>
+                _externalJobsHandler = (s, e) =>
                 {
                     if (IsDisposed) return;
                     if (InvokeRequired)
                     {
-                        try { BeginInvoke(() => { _jobs.Clear(); _jobs.AddRange(jobs); _layoutNeedsUpdate = true; WakeAnimationTimer(); Invalidate(); }); } catch { }
+                        if (!IsHandleCreated) return;
+                        try { BeginInvoke(() => { if (IsDisposed) return; _jobs.Clear(); _jobs.AddRange(jobs); _layoutNeedsUpdate = true; WakeAnimationTimer(); Invalidate(); }); } catch { }
                     }
                     else
                     {
@@ -315,7 +321,11 @@ namespace RedfurSync
                         Invalidate();
                     }
                 };
+                jobs.CollectionChanged += _externalJobsHandler;
             }
+
+            FissalTheme.ThemeChanged += OnThemeOrSettingsChanged;
+            RedfurSync.AppConfig.SettingsChanged += OnThemeOrSettingsChanged;
 
             AutoScaleMode = AutoScaleMode.None; FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = true; TopMost = true; BackColor = CBg; DoubleBuffered = true;
@@ -400,26 +410,28 @@ namespace RedfurSync
             const int HTBOTTOMRIGHT = 17;
             const int HTBOTTOM = 15;
             const int HTRIGHT = 11;
-            const int RESIZE_HANDLE_SIZE = 12;
+            int resizeHandle = Math.Max(5, S(5));
 
             base.WndProc(ref m);
 
             if (m.Msg == WM_NCHITTEST)
             {
-                Point screenPoint = new Point(m.LParam.ToInt32());
-                Point clientPoint = this.PointToClient(screenPoint);
+                long lp = m.LParam.ToInt64();
+                int sx = unchecked((short)(lp & 0xFFFF));
+                int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+                Point clientPoint = this.PointToClient(new Point(sx, sy));
 
-                if (clientPoint.X >= this.ClientSize.Width - RESIZE_HANDLE_SIZE && clientPoint.Y >= this.ClientSize.Height - RESIZE_HANDLE_SIZE)
+                if (clientPoint.X >= this.ClientSize.Width - S(10) && clientPoint.Y >= this.ClientSize.Height - S(10))
                     m.Result = (IntPtr)HTBOTTOMRIGHT;
-                else if (clientPoint.X >= this.ClientSize.Width - RESIZE_HANDLE_SIZE)
+                else if (clientPoint.X >= this.ClientSize.Width - resizeHandle)
                     m.Result = (IntPtr)HTRIGHT;
-                else if (clientPoint.Y >= this.ClientSize.Height - RESIZE_HANDLE_SIZE)
+                else if (clientPoint.Y >= this.ClientSize.Height - resizeHandle)
                     m.Result = (IntPtr)HTBOTTOM;
             }
             else if (m.Msg == WM_NCLBUTTONDOWN)
             {
                 // The moment you grab the edge to resize, Fissal submits to your manual sizing
-                int hitTest = m.WParam.ToInt32();
+                int hitTest = unchecked((int)m.WParam.ToInt64());
                 if (hitTest == HTBOTTOMRIGHT || hitTest == HTRIGHT || hitTest == HTBOTTOM)
                 {
                     _userHasResized = true;
@@ -427,7 +439,22 @@ namespace RedfurSync
             }
         }
 
-        protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; } }
+        private void OnThemeOrSettingsChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                if (!IsHandleCreated) return;
+                try { BeginInvoke(OnThemeOrSettingsChanged); } catch { }
+                return;
+            }
+            BackColor = CBg;
+            _bgBrush?.Dispose();
+            _bgBrush = new SolidBrush(CBg);
+            AppConfig.SetMode(RedfurSync.AppConfig.Instance.VisualFidelity);
+            ApplyAnimationInterval();
+            Invalidate();
+        }
 
         public void ApplyAnimationInterval()
         {
@@ -476,81 +503,81 @@ namespace RedfurSync
         public void PositionAboveTray()
         {
             EnsureLayoutUpdated();
-            var wa = Screen.PrimaryScreen?.WorkingArea ?? Screen.AllScreens[0].WorkingArea;
+            var wa = Screen.PrimaryScreen?.WorkingArea
+                ?? (Screen.AllScreens.Length > 0 ? Screen.AllScreens[0].WorkingArea : new Rectangle(0, 0, 1920, 1080));
             Location = new Point(wa.Right - FormW - S(10), wa.Bottom - Height - S(10));
         }
 
-        private void SafeRemoveJob(UploadJob jobToRemove)
+        private List<UploadJob> GetSyncBatchForJob(UploadJob anchor)
         {
-            string? targetGroupText = null;
-            var peerJobs = new List<UploadJob>();
-            
-            DateTime? currentGroupAnchor = null;
-            string currentGroupText = "";
-            bool? lastWasUpdate = null;
-            
-            foreach(var job in _jobs) {
-                bool isNewGroup = currentGroupAnchor == null
-                                || job.QueuedAt.Date != currentGroupAnchor.Value.Date // [Req 4]
-                                || (lastWasUpdate.HasValue && lastWasUpdate.Value != job.IsUpdate);
-                
-                if (isNewGroup) {
-                    currentGroupAnchor = job.QueuedAt;
-                    currentGroupText = job.QueuedAt.ToString("MMM dd, yyyy").ToUpper(); // [Req 4]
-                }
-                if (job == jobToRemove) targetGroupText = currentGroupText;
-                lastWasUpdate = job.IsUpdate;
-            }
-
-            bool wasExpanded = targetGroupText != null && _expandedLogs.Contains(targetGroupText);
-
-            currentGroupAnchor = null;
-            foreach(var job in _jobs) {
-                bool isNewGroup = currentGroupAnchor == null
-                                || job.QueuedAt.Date != currentGroupAnchor.Value.Date
-                                || (lastWasUpdate.HasValue && lastWasUpdate.Value != job.IsUpdate);
-                if (isNewGroup) {
-                    currentGroupAnchor = job.QueuedAt;
-                    currentGroupText = job.QueuedAt.ToString("MMM dd, yyyy").ToUpper();
-                }
-                if (currentGroupText == targetGroupText && job != jobToRemove) {
-                    peerJobs.Add(job);
-                }
-                lastWasUpdate = job.IsUpdate;
-            }
-
-            if (_watcher != null)
+            var batch = new List<UploadJob>();
+            foreach (var j in _jobs)
             {
-                _watcher.RemoveJob(jobToRemove);
-                SyncJobsFromWatcher(force: true);
+                if (Math.Abs((j.QueuedAt - anchor.QueuedAt).TotalSeconds) <= 60 && j.IsUpdate == anchor.IsUpdate)
+                    batch.Add(j);
             }
-            else
+            if (batch.Count == 0) batch.Add(anchor);
+            return batch;
+        }
+
+        private void AdvanceMarqueeState()
+        {
+            if (!AppConfig.FX.MarqueeTextAnim)
             {
-                _jobs.Remove(jobToRemove);
+                _marqueeX = 0;
+                return;
             }
 
-            if (wasExpanded && peerJobs.Count > 0) {
-                currentGroupAnchor = null;
-                string? newGroupText = null;
-                foreach(var job in _jobs) {
-                    bool isNewGroup = currentGroupAnchor == null
-                                    || job.QueuedAt.Date != currentGroupAnchor.Value.Date
-                                    || (lastWasUpdate.HasValue && lastWasUpdate.Value != job.IsUpdate);
-                    if (isNewGroup) {
-                        currentGroupAnchor = job.QueuedAt;
-                        currentGroupText = job.QueuedAt.ToString("MMM dd, yyyy").ToUpper();
-                    }
-                    if (job == peerJobs[0]) {
-                        newGroupText = currentGroupText;
-                        break;
-                    }
-                    lastWasUpdate = job.IsUpdate;
+            int statusCount = Math.Max(1, _lastMarqueeStatusCount);
+            float maxScroll = _lastMarqueeMaxScroll;
+            if (_dispState == DisplayState.Fading)
+            {
+                _dispWait--;
+                if (_dispWait <= 0)
+                {
+                    _dispStatusIdx = (_dispStatusIdx + 1) % statusCount;
+                    _dispState = DisplayState.HoldStart;
+                    _marqueeWait = AppConfig.MarqueePause;
+                    _marqueeX = 0;
                 }
-                if (newGroupText != null) _expandedLogs.Add(newGroupText);
             }
-            
-            _layoutNeedsUpdate = true;
-            EnsureLayoutUpdated();
+            else if (_dispState == DisplayState.HoldStart)
+            {
+                _marqueeX = 0;
+                _marqueeWait--;
+                if (_marqueeWait <= 0)
+                {
+                    if (maxScroll > 0)
+                    {
+                        _dispState = DisplayState.Scrolling;
+                    }
+                    else
+                    {
+                        _dispState = DisplayState.HoldEnd;
+                        _marqueeWait = 150;
+                    }
+                }
+            }
+            else if (_dispState == DisplayState.Scrolling)
+            {
+                _marqueeX -= _scale * 2f;
+                if (_marqueeX <= -maxScroll)
+                {
+                    _marqueeX = -maxScroll;
+                    _dispState = DisplayState.HoldEnd;
+                    _marqueeWait = AppConfig.MarqueePause;
+                }
+            }
+            else if (_dispState == DisplayState.HoldEnd)
+            {
+                _marqueeX = -maxScroll;
+                _marqueeWait--;
+                if (_marqueeWait <= 0)
+                {
+                    _dispState = DisplayState.Fading;
+                    _dispWait = 8;
+                }
+            }
         }
 
         private void OnAnimationTick(object? sender, EventArgs e)
@@ -575,6 +602,7 @@ namespace RedfurSync
                     {
                         int idleInterval = AppConfig.CurrentMode == FidelityMode.Low ? 1000 : 500;
                         if (_anim.Interval != idleInterval) _anim.Interval = idleInterval;
+                        AdvanceMarqueeState();
                         if (ProcessColorPulse() || AppConfig.FX.MarqueeTextAnim)
                             Invalidate(new Rectangle(0, 0, Width, HeaderH));
                         return;
@@ -585,6 +613,7 @@ namespace RedfurSync
             if (_anim.Interval != AppConfig.AnimIntervalMs)
                 _anim.Interval = AppConfig.AnimIntervalMs;
 
+            AdvanceMarqueeState();
             bool visualChanged = ProcessVisualMath();
             bool scrollChanged = ProcessScrollPhysics();
             bool colorChanged = ProcessColorPulse();
@@ -795,7 +824,9 @@ namespace RedfurSync
             _auraColor = hasError    ? CBarFail                              // RED: An error has occurred
                        : isUploading ? Color.FromArgb(60, 180, 220)          // BLUE: Currently transmitting data
                        : hasUpdate   ? Color.FromArgb(200, 120, 240)         // PURPLE: A new update is ready
-                       : Color.FromArgb(240, 150, 40);                       // BRIGHT ORANGE: Standby / All Jobs Done            _glowStep = _glowStep > 0 ? targetStep : -targetStep;
+                       : Color.FromArgb(240, 150, 40);                       // BRIGHT ORANGE: Standby / All Jobs Done
+
+            _glowStep = _glowStep > 0 ? targetStep : -targetStep;
             
             _glowAlpha += _glowStep;
             if (_glowAlpha >= 240) { _glowAlpha = 240; _glowStep = -targetStep; }
@@ -1824,7 +1855,7 @@ private void EnsureLayoutUpdated()
                 float currentScroll = _diagScrolls.TryGetValue(idx, out float ds) ? ds : 0f;
                 if (currentScroll > maxScroll) currentScroll = maxScroll; _diagScrolls[idx] = currentScroll; 
 
-                var prevClip = g.Clip; g.SetClip(diagTextRect, CombineMode.Intersect); 
+                var diagClipState = g.Save(); g.SetClip(diagTextRect, CombineMode.Intersect);
 
                 float currentFileY = diagTextRect.Y - currentScroll;
                 
@@ -1884,7 +1915,7 @@ private void EnsureLayoutUpdated()
                         }
                     }
                 }
-                g.Clip = prevClip;
+                g.Restore(diagClipState);
 
                 bool hasScroll = maxScroll > 0;
                 if (hasScroll)
@@ -1923,7 +1954,7 @@ private void EnsureLayoutUpdated()
                 }
             }
 
-            Color baseCardBg = job.IsUpdate ? Color.FromArgb(13, 10, 30) : (idx % 2 == 2 ? Color.FromArgb(13, 13, 13) : Color.FromArgb(8, 6, 1));
+            Color baseCardBg = job.IsUpdate ? Color.FromArgb(13, 10, 30) : (idx % 2 == 1 ? Color.FromArgb(13, 13, 13) : Color.FromArgb(8, 6, 1));
             using var altBrush = new SolidBrush(baseCardBg); g.FillRectangle(altBrush, childPad, y, childW, RowH);
             using var blockBorderPen = new Pen(Color.FromArgb(190, CGoldDim), 1.53f);
             if (job.IsExpanded) { g.DrawLine(blockBorderPen, childPad, y, childPad + childW - 1, y); g.DrawLine(blockBorderPen, childPad, y, childPad, y + RowH); g.DrawLine(blockBorderPen, childPad + childW - 1, y, childPad + childW - 1, y + RowH); }
@@ -2038,7 +2069,7 @@ private void EnsureLayoutUpdated()
                 if (job.Status == UploadStatus.UpdateReady) { using var updateFill = new SolidBrush(Color.FromArgb(180, 100, 220)); g.FillPath(updateFill, fp); }
                 else { using var fillBrush = new SolidBrush(gc); g.FillPath(fillBrush, fp); }
 
-                var prevClip = g.Clip; g.SetClip(fp, CombineMode.Intersect); 
+                var barClipState = g.Save(); g.SetClip(fp, CombineMode.Intersect);
 
                 if (batchUploading && AppConfig.FX.BarEnergyUpload) {
                     using var energyPen = new Pen(Color.FromArgb(180, 255, 255, 255), S(3)); float offset = (_shimmer * 2.0f) % S(50);
@@ -2054,7 +2085,7 @@ private void EnsureLayoutUpdated()
                     float offset = (_shimmer * 4.0f) % (bw + S(150));
                     if (offset < bw) { using var coolGlow = new LinearGradientBrush(new RectangleF(bx + offset, by, S(7), BarH), Color.Transparent, Color.FromArgb(255, 255, 255), LinearGradientMode.Horizontal); g.FillRectangle(coolGlow, bx + offset, by, S(10), BarH); }
                 }
-                g.Clip = prevClip; 
+                g.Restore(barClipState);
             }
         }
 
@@ -2063,33 +2094,6 @@ private void EnsureLayoutUpdated()
             // Clean CRT typography: maintain full legibility with responsive phosphor luminescence
             int glowAlpha = AppConfig.FX.HeaderNeonText ? 25 : (AppConfig.CurrentMode != FidelityMode.Low ? 15 : 0);
             DrawGlowingText(g, text, f, color, x, y, glowAlpha);
-        }
-
-        private void DrawBtn(Graphics g, Rectangle r, string label, Color accent, Color txtColor, bool hov, bool glow = false)
-        {
-            using var path = RoundRect(r.X, r.Y, r.Width, r.Height, S(4));
-            
-            if (glow && AppConfig.FX.ButtonGlows)
-            {
-                int pulse = (int)(Math.Sin(_shimmer * 0.15f) * 80 + 80); 
-                using var pOuter = new Pen(Color.FromArgb(pulse / 3, accent), S(4));
-                g.DrawPath(pOuter, path);
-                
-                var innerPath = RoundRect(r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2, S(3));
-                using var pInner = new Pen(Color.FromArgb(pulse / 4, accent), S(2));
-                g.DrawPath(pInner, innerPath);
-                innerPath.Dispose();
-            }
-
-            Color fillC = hov ? Color.FromArgb(40, accent) : Color.FromArgb(10, accent);
-            using var fillBrush = new SolidBrush(fillC);
-            g.FillPath(fillBrush, path);
-
-            using var btnPen = new Pen(hov || (glow && AppConfig.FX.ButtonGlows) ? Color.FromArgb(255, accent) : Color.FromArgb(130, accent), S(1));
-            g.DrawPath(btnPen, path);
-            
-            using var textBrush = new SolidBrush(hov ? Color.White : txtColor); 
-            g.DrawString(label, _fBody8Bold, textBrush, new RectangleF(r.X, r.Y, r.Width, r.Height), _sfCenter);
         }
 
         private void DrawIconBtn(Graphics g, Rectangle r, Color baseJobColor, bool hov, int alertLevel, Color containerBg, string iconType, float borderThickness = 1f)
@@ -2471,50 +2475,9 @@ private void EnsureLayoutUpdated()
             }
 
             var textSz = g.MeasureString(displayBadge, _fBody8Reg);
-            float maxScroll = Math.Max(0, textSz.Width - (mcW - S(12)));
-
-            if (AppConfig.FX.MarqueeTextAnim)
-            {
-                if (_dispState == DisplayState.Fading)
-                {
-                    _dispWait--;
-                    if (_dispWait <= 0)
-                    {
-                        _dispStatusIdx = (_dispStatusIdx + 1) % statuses.Count;
-                        _dispState = DisplayState.HoldStart;
-                        _marqueeWait = AppConfig.MarqueePause;
-                        _marqueeX = 0;
-                    }
-                }
-                else if (_dispState == DisplayState.HoldStart)
-                {
-                    _marqueeX = 0; _marqueeWait--;
-                    if (_marqueeWait <= 0) 
-                    { 
-                        if (maxScroll > 0) 
-                        {
-                            _dispState = DisplayState.Scrolling; 
-                        } 
-                        else 
-                        { 
-                            // Skip scrolling and pause without glitching
-                            _dispState = DisplayState.HoldEnd; 
-                            _marqueeWait = 150; 
-                        } 
-                    }
-                }
-                else if (_dispState == DisplayState.Scrolling)
-                {
-                    _marqueeX -= _scale * 2f;
-                    if (_marqueeX <= -maxScroll) { _marqueeX = -maxScroll; _dispState = DisplayState.HoldEnd; _marqueeWait = AppConfig.MarqueePause; }
-                }
-                else if (_dispState == DisplayState.HoldEnd)
-                {
-                    _marqueeX = -maxScroll; _marqueeWait--;
-                    if (_marqueeWait <= 0) { _dispState = DisplayState.Fading; _dispWait = 8; }
-                }
-            }
-            else { _marqueeX = 0; }
+            _lastMarqueeMaxScroll = Math.Max(0, textSz.Width - (mcW - S(12)));
+            _lastMarqueeStatusCount = Math.Max(1, statuses.Count);
+            if (!AppConfig.FX.MarqueeTextAnim) _marqueeX = 0;
 
             int textAlpha = _dispState == DisplayState.Fading ? Math.Clamp((int)(255 * (_dispWait / 8.0f)), 0, 255) : 255;
             Color effectiveBadgeColor = Color.FromArgb(textAlpha, badgeColor.R, badgeColor.G, badgeColor.B);
@@ -2688,10 +2651,10 @@ private bool GetHitRow(float contentY, out int layoutIdx, out RowLayout hitRow)
 
                 if (new RectangleF(sbX, thumbY, sbWidth, thumbHeight).Contains(e.Location)) { _isDraggingMainScroll = true; _dragStartY = e.Y; _dragStartScrollY = _scrollY; return; }
                 
-                if (new RectangleF(Width - RightGutterW, HeaderH, RightGutterW, S(22)).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY - RowH, 0, maxMainScroll); return; }
-                if (new RectangleF(Width - RightGutterW, trackBot, RightGutterW, S(22)).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY + RowH, 0, maxMainScroll); return; }
+                if (new RectangleF(sbX, HeaderH, sbWidth, S(22)).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY - RowH, 0, maxMainScroll); WakeAnimationTimer(); return; }
+                if (new RectangleF(sbX, trackBot, sbWidth, S(22)).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY + RowH, 0, maxMainScroll); WakeAnimationTimer(); return; }
                 
-                if (new RectangleF(Width - RightGutterW, trackTop, RightGutterW, trackHeight).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY + (e.Y < thumbY ? -viewHeight * 0.8f : viewHeight * 0.8f), 0, maxMainScroll); return; }
+                if (new RectangleF(sbX, trackTop, sbWidth, trackHeight).Contains(e.Location)) { _targetScrollY = Math.Clamp(_targetScrollY + (e.Y < thumbY ? -viewHeight * 0.8f : viewHeight * 0.8f), 0, maxMainScroll); WakeAnimationTimer(); return; }
             }
 
             if (e.Y > HeaderH)
@@ -2857,7 +2820,7 @@ private bool GetHitRow(float contentY, out int layoutIdx, out RowLayout hitRow)
                                     lastWasUpdate = thisJob.IsUpdate;
                                 }
                             }
-                            else { _purgingGroupText = row.GroupText; _purgeAnimFrames = MaxPurgeFrames; Invalidate(); }
+                            else { _purgingGroupText = row.GroupText; _purgeAnimFrames = MaxPurgeFrames; WakeAnimationTimer(); Invalidate(); }
                         }
                         else
                         {
@@ -2882,22 +2845,23 @@ private bool GetHitRow(float contentY, out int layoutIdx, out RowLayout hitRow)
                     else if (row.JobIndex >= 0 && row.JobIndex < _jobs.Count)
                     {
                         var job = _jobs[row.JobIndex];
+                        var syncBatch = GetSyncBatchForJob(job);
                         int childPad = Pad + S(18);
                         int childW = WorkingAreaW - childPad - Pad;
 
                         var copyBtn = CopyBtnRect(job, row.Y, childPad, childW);
                         if (copyBtn.HasValue && copyBtn.Value.Contains(e.X, (int)contentY))
                         {
-                            string diagContent = GetDiagContent(job);
+                            string diagContent = GetDiagContent(job, syncBatch);
                             try { Clipboard.SetText(diagContent); } catch { /* silent */ }
                             Color thC = job.Status switch { UploadStatus.Failed or UploadStatus.Cancelled => CBarFail, UploadStatus.Done => CGreen, UploadStatus.UpdateReady => Color.FromArgb(180, 100, 220), _ => CGoldBrt };
-                            _copyBubbles.Add(new CopyBubble { X = e.X, Y = e.Y, Alpha = 255f, ThemeColor = thC }); Invalidate(); return;
+                            _copyBubbles.Add(new CopyBubble { X = e.X, Y = e.Y, Alpha = 255f, ThemeColor = thC }); WakeAnimationTimer(); Invalidate(); return;
                         }
 
                         var trashBtn = TrashBtnRect(job, row.Y, childPad, childW);
                         if (trashBtn.HasValue && trashBtn.Value.Contains(e.X, (int)contentY))
                         {
-                            _purgingJobRef = job; _purgeAnimFrames = MaxJobPurgeFrames; Invalidate(); return;
+                            _purgingJobRef = job; _purgeAnimFrames = MaxJobPurgeFrames; WakeAnimationTimer(); Invalidate(); return;
                         }
 
                         if (DiagBtnRect(job, row.Y, childPad, childW).Contains(e.X, (int)contentY)) { job.IsExpanded = !job.IsExpanded; _layoutNeedsUpdate = true; EnsureLayoutUpdated(); Invalidate(); return; }
@@ -2905,8 +2869,28 @@ private bool GetHitRow(float contentY, out int layoutIdx, out RowLayout hitRow)
                         var b = ActionBtnRect(job, row.Y, childPad, childW);
                         if (b.HasValue && b.Value.Contains(e.X, (int)contentY))
                         {
-                            if (job.IsUpdate && job.Status == UploadStatus.UpdateReady) _onApply(job);
-                            else { if (job.CanRetry || job.Status == UploadStatus.Done) _onRetry(job); else if (job.CanCancel) _onCancel(job); }
+                            if (job.IsUpdate && job.Status == UploadStatus.UpdateReady)
+                            {
+                                _onApply(job);
+                            }
+                            else
+                            {
+                                var cancellable = syncBatch.Where(j => j.CanCancel).ToList();
+                                var retryable = syncBatch.Where(j => j.CanRetry).ToList();
+                                if (cancellable.Count > 0)
+                                {
+                                    foreach (var cj in cancellable) _onCancel(cj);
+                                }
+                                else if (retryable.Count > 0)
+                                {
+                                    foreach (var rj in retryable) _onRetry(rj);
+                                }
+                                else
+                                {
+                                    foreach (var dj in syncBatch.Where(j => j.Status == UploadStatus.Done)) _onRetry(dj);
+                                }
+                            }
+                            WakeAnimationTimer();
                             Invalidate(); return;
                         }
                     }
@@ -2976,7 +2960,10 @@ private bool GetHitRow(float contentY, out int layoutIdx, out RowLayout hitRow)
         {
             if (disposing)
             {
+                FissalTheme.ThemeChanged -= OnThemeOrSettingsChanged;
+                RedfurSync.AppConfig.SettingsChanged -= OnThemeOrSettingsChanged;
                 if (_watcher != null) _watcher.JobsChanged -= OnWatcherJobsChanged;
+                if (_externalJobs != null && _externalJobsHandler != null) _externalJobs.CollectionChanged -= _externalJobsHandler;
                 _phantomTimer?.Stop();
                 _phantomTimer?.Dispose();
                 _headerToolTip.Dispose();

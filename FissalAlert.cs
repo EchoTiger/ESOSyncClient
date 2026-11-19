@@ -16,6 +16,8 @@ namespace RedfurSync
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_TOPMOST    = 0x00000008;
 
+        private static readonly System.Collections.Generic.List<FissalAlert> _activeAlerts = new();
+
         private readonly string _alertTitle;
         private readonly string _alertText;
         private readonly float _scale;
@@ -24,8 +26,8 @@ namespace RedfurSync
         private readonly int _flashSpeed;
         
         private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly long _fadeStartAtMs;
         private int _ticks;
-        private int _maxTicks;
         private float _glow = 0f;
         private bool _fadingOut = false;
 
@@ -35,7 +37,7 @@ namespace RedfurSync
         private int _targetY;
         private int _startY;
         private int _slideFrame = 0;
-        private const int SlideDuration = 18; // The length of the bounce
+        private const int SlideDuration = 14; // The length of the bounce at 33ms (~460ms)
 
         public static void Show(string title, string text, AlertLevel level = AlertLevel.Normal, int timeoutMs = 7000, Action? onClick = null)
         {
@@ -97,39 +99,50 @@ namespace RedfurSync
 
             using (var bmp = new Bitmap(1, 1))
             using (var g = Graphics.FromImage(bmp))
-            using (var tf = Title(14f, _scale, FontStyle.Bold))
-            using (var bf = Body(10.5f, _scale))
+            using (var tf = Title(12f, _scale, FontStyle.Bold))
+            using (var bf = Body(9.5f, _scale))
             {
                 string titleDisplay = $"> {_alertTitle.ToUpper()}";
                 float titleW = g.MeasureString(titleDisplay, tf).Width;
                 float textRawW = g.MeasureString(_alertText, bf).Width;
 
-                int minWidth = S(100);
-                int maxWidth = S(300); 
+                int minWidth = S(180);
+                int maxWidth = S(340);
                 
-                int desiredWidth = (int)Math.Max(titleW + S(35), textRawW + S(15));
+                int desiredWidth = (int)Math.Ceiling(Math.Max(titleW + S(48), textRawW + S(42)));
                 Width = Math.Max(minWidth, Math.Min(desiredWidth, maxWidth));
 
-                float wrapWidth = Width - S(10);
+                // Matches OnPaint textRect width: boxW - S(16) = (Width - S(20)) - S(16) = Width - S(36)
+                float wrapWidth = Math.Max(S(80), Width - S(36));
                 float wrappedTextH = g.MeasureString(_alertText, bf, new SizeF(wrapWidth, 9999)).Height;
 
-                int minHeight = S(100);
-                int desiredHeight = (int)Math.Ceiling(wrappedTextH + S(50));
-                Height = Math.Max(minHeight, desiredHeight);
+                int minHeight = S(96);
+                int maxHeight = S(280);
+                int desiredHeight = (int)Math.Ceiling(wrappedTextH + S(58));
+                Height = Math.Clamp(desiredHeight, minHeight, maxHeight);
             }
 
-            var wa = Screen.PrimaryScreen?.WorkingArea ?? Screen.AllScreens[0].WorkingArea;
+            var wa = Screen.PrimaryScreen?.WorkingArea
+                ?? (Screen.AllScreens.Length > 0 ? Screen.AllScreens[0].WorkingArea : new Rectangle(0, 0, 1920, 1080));
             
             int targetX = wa.Right - Width - S(10);
-            _targetY = wa.Bottom - Height - S(10);
+            int stackOffset = 0;
+            for (int i = _activeAlerts.Count - 1; i >= 0; i--)
+            {
+                if (_activeAlerts[i].IsDisposed) _activeAlerts.RemoveAt(i);
+                else stackOffset += _activeAlerts[i].Height + S(8);
+            }
+            _targetY = Math.Max(wa.Top + S(10), wa.Bottom - Height - S(10) - stackOffset);
             _startY = wa.Bottom + S(10); // Hidden just below the screen edge
+            _activeAlerts.Add(this);
+            FormClosed += (_, _) => _activeAlerts.Remove(this);
 
             Location = new Point(targetX, _startY);
             Opacity = 0;
 
-            // Increased interval from 16ms to 33ms (~30fps) to drastically reduce CPU load and prevent UI thread freezing.
-            _maxTicks = timeoutMs / 25;
-            _animTimer = new System.Windows.Forms.Timer { Interval = 25 };
+            int clampedTimeoutMs = Math.Max(1000, timeoutMs);
+            _fadeStartAtMs = Environment.TickCount64 + Math.Max(500, clampedTimeoutMs - (SlideDuration * 33));
+            _animTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _animTimer.Tick += OnTick;
             _animTimer.Start();
 
@@ -145,14 +158,14 @@ namespace RedfurSync
         {
             if (_fadingOut) return;
             _fadingOut = true;
-            _ticks = Math.Max(_ticks, _maxTicks - SlideDuration);
+            if (_animTimer.Interval != 33) _animTimer.Interval = 33;
         }
 
         private void OnTick(object? sender, EventArgs e)
         {
             _ticks++;
             
-            _glow = (float)(Math.Sin(_ticks * 0.1) * 0.5 + 0.5); 
+            _glow = (float)(Math.Sin(_ticks * 0.15) * 0.5 + 0.5);
 
             _lightStep = _lightStep > 0 ? _flashSpeed : -_flashSpeed;
             _lightAlpha += _lightStep;
@@ -160,12 +173,12 @@ namespace RedfurSync
             if (_lightAlpha >= 240) { _lightAlpha = 240; _lightStep = -_flashSpeed; }
             if (_lightAlpha <= 40)  { _lightAlpha = 40;  _lightStep = _flashSpeed; }
 
-            if (_fadingOut || _ticks > _maxTicks - SlideDuration)
+            if (_fadingOut || Environment.TickCount64 >= _fadeStartAtMs)
             {
                 if (!_fadingOut) BeginFadeOut();
                 
                 _slideFrame--;
-                Opacity = Math.Min(1.0, (double)_slideFrame / (SlideDuration - 5)); 
+                Opacity = Math.Clamp((double)_slideFrame / Math.Max(1, SlideDuration - 4), 0.0, 1.0);
                 
                 if (_slideFrame <= 0)
                 {
@@ -177,7 +190,12 @@ namespace RedfurSync
             else
             {
                 if (_slideFrame < SlideDuration) _slideFrame++;
-                if (Opacity < 1.0) Opacity += 0.15;
+                if (Opacity < 1.0) Opacity = Math.Min(1.0, Opacity + 0.18);
+                // Throttle timer once slide-in finishes to save CPU during steady-state hold
+                if (_slideFrame >= SlideDuration && Opacity >= 1.0 && _animTimer.Interval != 100)
+                {
+                    _animTimer.Interval = 100;
+                }
             }
 
             // The mathematical arc of her pounce (Ease-Out-Back)

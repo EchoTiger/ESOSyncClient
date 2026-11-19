@@ -17,6 +17,7 @@ namespace RedfurSync
         private static extern bool DestroyIcon(IntPtr hIcon);
 
         private readonly NotifyIcon        _trayIcon;
+        private readonly Icon              _trayIconImage;
         private readonly ContextMenuStrip  _menu;
         private readonly FileWatcherService _watcher;
         private ToolStripMenuItem _statusItem  = null!;
@@ -39,8 +40,7 @@ namespace RedfurSync
         private const string Unchecked = "   ";
 
         private int  _prevActiveCount  = 0;
-        private bool _batchHadError    = false;
-        private bool _batchHadSuccess  = false;
+        private readonly HashSet<UploadJob> _notifiedFinishedJobs = new();
 
         public TrayApp(bool startMinimized = false)
         {
@@ -50,9 +50,10 @@ namespace RedfurSync
             // Force the menu handle to exist immediately so we can safely invoke on it
             var _ = _menu.Handle;
 
+            _trayIconImage = BuildFissalIcon();
             _trayIcon = new NotifyIcon
             {
-                Icon             = BuildFissalIcon(),
+                Icon             = _trayIconImage,
                 ContextMenuStrip = _menu,
                 Text             = "Fissal's Tonal Relay",
                 Visible          = true
@@ -63,8 +64,15 @@ namespace RedfurSync
             _watcher = new FileWatcherService(UpdateStatus);
             _watcher.JobsChanged       += OnJobsChanged;
             _watcher.ConnectionChecked += OnConnectionChecked;
+            AppConfig.SettingsChanged  += OnConfigSettingsChanged;
 
-            // ── Listen for second-instance launches to smoothly wake and show terminal ──
+            // ── Read her unified mind and restore the visual fidelity right as she wakes ──
+            var config = AppConfig.Instance;
+            SetPerformanceMode(config.VisualFidelity, saveConfig: false);
+
+            CheckFirstRun(startMinimized);
+
+            // ── Register wake event AFTER first-run dialog finishes so second launches don't race DisplayNameForm ──
             try
             {
                 _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WakeEventName);
@@ -87,18 +95,11 @@ namespace RedfurSync
                 Debug.WriteLine($"[TrayApp] Single-instance wake event registration skipped: {ex.Message}");
             }
 
-            // ── Read her unified mind and restore the visual fidelity right as she wakes ──
-            var config = AppConfig.Instance;
-            SetPerformanceMode(config.VisualFidelity, saveConfig: false);
-
-            CheckFirstRun();
-
             if (!startMinimized)
             {
                 // If the watcher never started (user canceled first-run), show setup tab
                 // so the app visibly launches instead of sitting invisibly in the tray
-                bool needsSetup = string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken)
-                    && string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey);
+                bool needsSetup = string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken);
                 Action showInitial = needsSetup
                     ? () => OpenMainWindow("setup", forceFull: true)
                     : AppConfig.Instance.CompactMode
@@ -112,26 +113,33 @@ namespace RedfurSync
         }
         private System.Windows.Forms.Timer? _batchAlertTimer;
         private bool _disposed;
-        private void CheckFirstRun()
+        private void CheckFirstRun(bool startMinimized)
         {
             var config = AppConfig.Instance;
 
-            bool isPaired = !string.IsNullOrWhiteSpace(config.DeviceToken) || !string.IsNullOrWhiteSpace(config.ApiKey);
+            bool isPaired = !string.IsNullOrWhiteSpace(config.DeviceToken);
             bool needsPairing = !isPaired;
 
             if (needsPairing)
             {
-                using var form = new DisplayNameForm(config.DisplayName);
-                var dr = form.ShowDialog();
-                
-                // If they canceled or still haven't paired, stand by quietly without raising alarming error popups
-                if (dr != DialogResult.OK && string.IsNullOrWhiteSpace(config.DeviceToken) && string.IsNullOrWhiteSpace(config.ApiKey) && string.IsNullOrWhiteSpace(config.PairingCode))
+                if (startMinimized)
                 {
                     UpdateStatus("Waiting for a Relay pairing code");
                 }
+                else
+                {
+                    using var form = new DisplayNameForm(config.DisplayName);
+                    var dr = form.ShowDialog();
+
+                    // If they canceled or still haven't paired, stand by quietly without raising alarming error popups
+                    if (dr != DialogResult.OK && string.IsNullOrWhiteSpace(config.DeviceToken) && string.IsNullOrWhiteSpace(config.PairingCode))
+                    {
+                        UpdateStatus("Waiting for a Relay pairing code");
+                    }
+                }
             }
 
-            bool hasConfiguredIdentity = !string.IsNullOrWhiteSpace(config.DeviceToken) || !string.IsNullOrWhiteSpace(config.ApiKey);
+            bool hasConfiguredIdentity = !string.IsNullOrWhiteSpace(config.DeviceToken);
             bool on = StartupHelper.IsStartupEnabled();
             if (config.RunOnStartup && !on && hasConfiguredIdentity)
             {
@@ -141,6 +149,28 @@ namespace RedfurSync
             UpdateStartupText(on);
             UpdateSilentSyncText(config.SilentSync);
             var _ = _watcher.StartAsync();
+        }
+
+        private void OnConfigSettingsChanged()
+        {
+            if (_disposed) return;
+            if (_uiContext != null)
+            {
+                _uiContext.Post(_ => SyncMenuFromConfig(), null);
+            }
+            else if (!_menu.IsDisposed && _menu.IsHandleCreated)
+            {
+                try { _menu.BeginInvoke(SyncMenuFromConfig); } catch { }
+            }
+        }
+
+        private void SyncMenuFromConfig()
+        {
+            if (_disposed) return;
+            var cfg = AppConfig.Instance;
+            SetPerformanceMode(cfg.VisualFidelity, saveConfig: false);
+            UpdateStartupText(cfg.RunOnStartup);
+            UpdateSilentSyncText(cfg.SilentSync);
         }
 
         private void OnConnectionChecked(bool ok, string msg)
@@ -307,7 +337,8 @@ namespace RedfurSync
             if (_compactWindow != null && !_compactWindow.IsDisposed && _compactWindow.Visible)
             {
                 _compactWindow.Hide();
-                if (AppConfig.Instance.CompactMode)
+                // Only turn off CompactMode when user explicitly opens the full Sync terminal (not Setup/Themes/Diagnostics)
+                if (forceFull && tabId == "sync" && AppConfig.Instance.CompactMode)
                 {
                     AppConfig.Instance.CompactMode = false;
                     AppConfig.Instance.Save();
@@ -382,24 +413,28 @@ namespace RedfurSync
             try
             {
                 var jobs = _watcher.GetJobsSnapshot();
-                if (jobs.Length == 0) { _prevActiveCount = 0; return; }
+                if (jobs.Length == 0)
+                {
+                    _prevActiveCount = 0;
+                    _notifiedFinishedJobs.Clear();
+                    return;
+                }
+
+                // Prune any removed jobs from tracking set
+                if (_notifiedFinishedJobs.Count > 128)
+                {
+                    var currentSet = new HashSet<UploadJob>(jobs);
+                    _notifiedFinishedJobs.IntersectWith(currentSet);
+                }
 
                 DateTime newestTime = jobs.Max(j => j.QueuedAt);
                 var recentGroup = jobs
-                    .Where(j => Math.Abs((j.QueuedAt - newestTime).TotalMinutes) <= 15) // Expanded to catch larger batches
+                    .Where(j => Math.Abs((j.QueuedAt - newestTime).TotalMinutes) <= 15)
                     .ToList();
 
-                int  activeNow       = recentGroup.Count(j => j.Status is UploadStatus.Uploading or UploadStatus.Queued);
-                bool anyFailed       = recentGroup.Any(j => j.Status is UploadStatus.Failed or UploadStatus.Cancelled);
-                bool anySucceeded    = recentGroup.Any(j => j.Status == UploadStatus.Done);
-                bool hasReadyUpdate  = recentGroup.Any(j => j.Status == UploadStatus.UpdateReady);
-                bool hasFailedUpdate = recentGroup.Any(j => j.IsUpdate && (j.Status == UploadStatus.Failed || j.Status == UploadStatus.Cancelled));
-                
-                int totalPending     = recentGroup.Count(j => j.Status == UploadStatus.Queued);
-                int totalSynced      = recentGroup.Count(j => j.Status == UploadStatus.Done);
-                int totalErrors      = recentGroup.Count(j => j.Status is UploadStatus.Failed or UploadStatus.Cancelled);
+                int activeNow = recentGroup.Count(j => j.Status is UploadStatus.Uploading or UploadStatus.Queued);
 
-                // [Req 5] Summarized notification logic
+                // Routine transmission start toast (muted when SilentSync is on)
                 if (_prevActiveCount == 0 && activeNow > 0)
                 {
                     var activeJobs = recentGroup.Where(j => j.Status is UploadStatus.Uploading or UploadStatus.Queued).ToList();
@@ -410,53 +445,53 @@ namespace RedfurSync
                     }
                 }
 
-                if (_prevActiveCount > 0)
+                // When all jobs in the batch have settled, report any newly finished jobs (catches sub-2s batches too!)
+                if (activeNow == 0)
                 {
-                    if (anyFailed)    _batchHadError   = true;
-                    if (anySucceeded) _batchHadSuccess = true;
-                }
+                    var newlyFinished = recentGroup
+                        .Where(j => j.Status is UploadStatus.Done or UploadStatus.Failed or UploadStatus.Cancelled or UploadStatus.UpdateReady)
+                        .Where(j => !_notifiedFinishedJobs.Contains(j))
+                        .ToList();
 
-                if (_prevActiveCount > 0 && activeNow == 0)
-                {
-                    if (hasReadyUpdate)
+                    if (newlyFinished.Count > 0)
                     {
-                        ShowCustomAlert("Update Prepared!", 
-                            "A new module has been received from Redfur!\n\nOpen the terminal to apply the upgrade.", 
-                            Color.FromArgb(180, 100, 220), 4, 10000, () => OpenMainWindow("sync"));
-                    }
-                    else if (hasFailedUpdate)
-                    {
-                        ShowAlert("Update Interrupted", 
-                            "Fissal's claws slipped while pulling the new module!\n\nCheck diagnostics for details!", 
-                            FissalAlert.AlertLevel.TotalError, 9000, () => OpenMainWindow("diagnostics"));
-                    }
-                    else if (_batchHadSuccess || _batchHadError)
-                    {
-                        if (_batchHadError)
+                        foreach (var j in newlyFinished) _notifiedFinishedJobs.Add(j);
+
+                        bool hasReadyUpdate  = newlyFinished.Any(j => j.Status == UploadStatus.UpdateReady);
+                        bool hasFailedUpdate = newlyFinished.Any(j => j.IsUpdate && j.Status is UploadStatus.Failed or UploadStatus.Cancelled);
+                        int totalSynced      = newlyFinished.Count(j => j.Status == UploadStatus.Done);
+                        int totalErrors      = newlyFinished.Count(j => j.Status == UploadStatus.Failed);
+
+                        // Update alerts & failure alerts ALWAYS surface even under SilentSync
+                        if (hasReadyUpdate)
+                        {
+                            ShowCustomAlert("Update Prepared!",
+                                "A new module has been received from Redfur!\n\nOpen the terminal to apply the upgrade.",
+                                Color.FromArgb(180, 100, 220), 4, 10000, () => OpenMainWindow("sync"));
+                        }
+                        else if (hasFailedUpdate)
+                        {
+                            ShowAlert("Update Interrupted",
+                                "Fissal's claws slipped while pulling the new module!\n\nCheck diagnostics for details!",
+                                FissalAlert.AlertLevel.TotalError, 9000, () => OpenMainWindow("diagnostics"));
+                        }
+                        else if (totalErrors > 0)
                         {
                             string msg = $"[SYNC SUMMARY]\n\n" +
                                          $"✦ Verified: {totalSynced} files\n" +
                                          $"✖ Errors: {totalErrors} files\n\n" +
                                          $"Interference detected! Open diagnostics to review log anomalies.";
-                            if (!AppConfig.Instance.SilentSync)
-                            {
-                                ShowAlert("Sync Completed With Errors", msg, FissalAlert.AlertLevel.TotalError, 10000, () => OpenMainWindow("diagnostics"));
-                            }
+                            ShowAlert("Sync Completed With Errors", msg, FissalAlert.AlertLevel.TotalError, 10000, () => OpenMainWindow("diagnostics"));
                         }
-                        else if (_batchHadSuccess)
+                        else if (totalSynced > 0 && !AppConfig.Instance.SilentSync)
                         {
                             string msg = $"[SYNC SUMMARY]\n\n" +
                                          $"✦ Verified: {totalSynced} files\n" +
                                          $"✦ Errors: 0\n\n" +
                                          $"All data securely delivered to the lattice!";
-                            if (!AppConfig.Instance.SilentSync)
-                            {
-                                ShowCustomAlert("Sync Complete!", msg, Color.FromArgb(60, 180, 220), 6, 6000, () => OpenMainWindow("sync"));
-                            }
+                            ShowCustomAlert("Sync Complete!", msg, Color.FromArgb(60, 180, 220), 6, 6000, () => OpenMainWindow("sync"));
                         }
                     }
-                    _batchHadError   = false;
-                    _batchHadSuccess = false;
                 }
 
                 _prevActiveCount = activeNow;
@@ -622,14 +657,6 @@ namespace RedfurSync
             }
         }
 
-        private void ShowBalloon(string title, string text, ToolTipIcon icon)
-        {
-            _trayIcon.BalloonTipTitle = title;
-            _trayIcon.BalloonTipText  = text;
-            _trayIcon.BalloonTipIcon  = icon;
-            _trayIcon.ShowBalloonTip(7000);
-        }
-
         private void ShowAlert(string title, string text, FissalAlert.AlertLevel level = FissalAlert.AlertLevel.Normal, int timeoutMs = 7000, Action? onClick = null)
         {
             if (_disposed) return;
@@ -653,38 +680,23 @@ namespace RedfurSync
             }
             FissalAlert.ShowCustom(title, text, lightColor, flashSpeed, timeoutMs, onClick);
         }
-        
-        private static void OpenConfigFolder() => Process.Start("explorer.exe", AppConfig.ConfigDirectory);
-
-        private static void OpenConfigFile()
-        {
-            string configFilePath = AppConfig.ConfigPath; 
-            
-            if (!System.IO.File.Exists(configFilePath))
-            {
-                AppConfig.Instance.Save();
-            }
-
-            var psi = new System.Diagnostics.ProcessStartInfo 
-            { 
-                FileName = "notepad.exe", 
-                Arguments = $"\"{configFilePath}\"",
-                UseShellExecute = true 
-            };
-            System.Diagnostics.Process.Start(psi);
-        }
 
         private bool _applyingUpdate;
         private async void ApplyUpdate(UploadJob job)
         {
-            if (_applyingUpdate) return;
+            if (_applyingUpdate || _disposed) return;
+            _applyingUpdate = true;
 
             var result = FissalBox.Show(
                 "A new module has been prepared for Fissal.\n\nDo you want to restart the program to apply the upgrade?", 
                 "Update Ready!", 
                 MessageBoxButtons.YesNo);
 
-            if (result != DialogResult.Yes) return;
+            if (result != DialogResult.Yes)
+            {
+                _applyingUpdate = false;
+                return;
+            }
 
             string exePath;
             try
@@ -693,11 +705,11 @@ namespace RedfurSync
             }
             catch (Exception ex)
             {
+                _applyingUpdate = false;
                 ShowAlert("Update Failed!", $"Fissal's claws slipped: {ex.Message}", FissalAlert.AlertLevel.TotalError);
                 return;
             }
 
-            _applyingUpdate = true;
             UpdateStatus("Applying update & verifying health...");
 
             try
@@ -730,34 +742,29 @@ namespace RedfurSync
                         handshakeTimeout: TimeSpan.FromSeconds(30));
                 });
 
+                if (_disposed) return;
+
                 if (!outcome.Ok)
                 {
                     _applyingUpdate = false;
+                    UpdateStatus($"Update failed — running v{RelayVersion.Current}");
                     ShowAlert("Update Failed!", $"Fissal's claws slipped: {outcome.Message}", FissalAlert.AlertLevel.TotalError);
                     return;
                 }
 
+                // Exit message loop cleanly; Program.Main disposes TrayApp BEFORE releasing the single-instance mutex
                 _trayIcon.Visible = false;
-                Program.SafeReleaseMutex();
                 Application.Exit();
             }
             catch (Exception ex)
             {
                 _applyingUpdate = false;
-                ShowAlert("Update Failed!", $"Fissal's claws slipped: {ex.Message}", FissalAlert.AlertLevel.TotalError);
+                if (!_disposed)
+                {
+                    UpdateStatus($"Update failed — running v{RelayVersion.Current}");
+                    ShowAlert("Update Failed!", $"Fissal's claws slipped: {ex.Message}", FissalAlert.AlertLevel.TotalError);
+                }
             }
-        }
-
-        private void OpenProgressForm()
-        {
-            if (_disposed) return;
-            if (_menu.InvokeRequired)
-            {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(OpenProgressForm);
-                return;
-            }
-            OpenMainWindow("sync");
         }
         
         private static Icon BuildFissalIcon()
@@ -821,6 +828,7 @@ namespace RedfurSync
             if (_disposed) return;
             _disposed = true;
 
+            AppConfig.SettingsChanged  -= OnConfigSettingsChanged;
             _watcher.JobsChanged       -= OnJobsChanged;
             _watcher.ConnectionChecked -= OnConnectionChecked;
             _watcher.Dispose();
@@ -832,7 +840,9 @@ namespace RedfurSync
             _batchAlertTimer?.Dispose();
             _compactWindow?.Dispose();
             _mainWindow?.Dispose();
+            _trayIcon.Icon = null;
             _trayIcon.Dispose();
+            _trayIconImage.Dispose();
             _menu.Dispose();
         }
     }
@@ -841,7 +851,6 @@ namespace RedfurSync
     {
         // Derived from FissalTheme — single source of truth (tokens.css parity).
         private static Color CBg    => FissalTheme.CPanelBg;
-        private static Color CHover => FissalTheme.CBarBg;
         private static Color CText  => FissalTheme.CText;
         private static Color CDim   => FissalTheme.CTextSub;
         private static Color CGold  => FissalTheme.CGoldBrt;
@@ -864,22 +873,23 @@ namespace RedfurSync
         {
             var g  = e.Graphics;
             var rc = new Rectangle(1, 1, e.Item.Width - 2, e.Item.Height - 2);
+            if (rc.Width <= 0 || rc.Height <= 0) return;
 
             if (!e.Item.Enabled)
             {
-                using var disabledBrush = new SolidBrush(Color.FromArgb(24, 19, 11));
+                using var disabledBrush = new SolidBrush(FissalTheme.DarkenColor(CBg, 0.2f));
                 g.FillRectangle(disabledBrush, rc);
                 return;
             }
 
             if (e.Item.Selected)
             {
-                using var hg = new LinearGradientBrush(rc,
-                    Color.FromArgb(22, 58, 29), Color.FromArgb(15, 40, 14),
-                    LinearGradientMode.Horizontal);
+                var hiStart = FissalTheme.BrightenColor(FissalTheme.CBarBg, 0.12f);
+                var hiEnd   = FissalTheme.CBarBg;
+                using var hg = new LinearGradientBrush(rc, hiStart, hiEnd, LinearGradientMode.Horizontal);
                 g.FillRectangle(hg, rc);
                 using var goldBrush = new SolidBrush(CGold);
-                g.FillRectangle(goldBrush, new Rectangle(1, rc.Y + 2, 3, rc.Height - 4));
+                g.FillRectangle(goldBrush, new Rectangle(1, rc.Y + 2, 3, Math.Max(1, rc.Height - 4)));
             }
             else
             {

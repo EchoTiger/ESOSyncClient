@@ -8,24 +8,23 @@ namespace RedfurSync.Tests;
 public sealed class PairingAndAssistantTests
 {
     [Fact]
-    public async Task PairAsync_WithEmptyPairingCodeAndApiKey_ReturnsApiKeyModeActive()
+    public async Task PairAsync_WithEmptyPairingCodeAndDeviceToken_ReturnsAlreadyPaired()
     {
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "my-secret-key",
+            DeviceToken = "rfr_verified_token_abc",
             PairingCode = string.Empty,
         };
 
         var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        var (ok, message) = await uploader.PairAsync();
+        var (ok, message) = await uploader.PairAsync(TestContext.Current.CancellationToken);
 
         Assert.True(ok);
-        Assert.Equal("API key mode active", message);
+        Assert.Equal("Already paired", message);
         Assert.Empty(handler.Requests); // Did not make a dummy HTTP request
-        Assert.Empty(config.DeviceToken);
     }
 
     [Fact]
@@ -35,7 +34,6 @@ public sealed class PairingAndAssistantTests
         {
             ServerUrl = "https://relay.invalid/upload",
             PairingCode = "744424",
-            ApiKey = "fixture-key",
         };
 
         var handler = new FakeHttpMessageHandler((req, _) =>
@@ -51,7 +49,7 @@ public sealed class PairingAndAssistantTests
 
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        var (ok, message) = await uploader.PairAsync();
+        var (ok, message) = await uploader.PairAsync(TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.Contains("paired successfully", message, StringComparison.OrdinalIgnoreCase);
@@ -60,21 +58,20 @@ public sealed class PairingAndAssistantTests
     }
 
     [Fact]
-    public async Task AskFissalAsync_WithApiKeyAndNoDeviceToken_SendsApiKeyHeaderAndReturnsModel()
+    public async Task AskFissalAsync_WithDeviceToken_SendsBearerHeaderAndReturnsModel()
     {
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "master-key-xyz",
-            DeviceToken = string.Empty,
+            DeviceToken = "rfr_device_token_xyz",
         };
 
         var handler = new FakeHttpMessageHandler((req, _) =>
         {
             Assert.Equal(HttpMethod.Post, req.Method);
             Assert.Equal("https://relay.invalid/api/relay/v1/assistant", req.RequestUri?.ToString());
-            Assert.True(req.Headers.Contains("X-Api-Key"));
-            Assert.Equal("master-key-xyz", req.Headers.GetValues("X-Api-Key").First());
+            Assert.Equal("Bearer", req.Headers.Authorization?.Scheme);
+            Assert.Equal("rfr_device_token_xyz", req.Headers.Authorization?.Parameter);
 
             var json = JsonSerializer.Serialize(new { text = "Purrs warmly, all gears mesh!", model = "gemini-3.8-flash" });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -85,7 +82,7 @@ public sealed class PairingAndAssistantTests
 
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        var (ok, reply, model) = await uploader.AskFissalAsync("Status report?");
+        var (ok, reply, model) = await uploader.AskFissalAsync("Status report?", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.Equal("Purrs warmly, all gears mesh!", reply);
@@ -93,19 +90,18 @@ public sealed class PairingAndAssistantTests
     }
 
     [Fact]
-    public async Task AskFissalAsync_WithNeitherKeyNorToken_FailsPreflightWithoutNetwork()
+    public async Task AskFissalAsync_WithNoDeviceToken_FailsPreflightWithoutNetwork()
     {
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = string.Empty,
             DeviceToken = string.Empty,
         };
 
         var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        var (ok, reply, _) = await uploader.AskFissalAsync("Hello?");
+        var (ok, reply, _) = await uploader.AskFissalAsync("Hello?", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(ok);
         Assert.Contains("Pair Fissal Relay", reply);
@@ -118,10 +114,10 @@ public sealed class PairingAndAssistantTests
         var standalone = new AppConfig
         {
             ServerUrl = "https://isolated.test/upload",
-            ApiKey = "isolated-key",
+            DisplayName = "IsolatedUnitTestName",
         };
         standalone.Save();
-        Assert.NotEqual("isolated-key", AppConfig.Instance.ApiKey);
+        Assert.NotEqual("IsolatedUnitTestName", AppConfig.Instance.DisplayName);
     }
 
     [Fact]
@@ -147,7 +143,7 @@ public sealed class PairingAndAssistantTests
         });
 
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
-        var (ok, message) = await uploader.PairAsync();
+        var (ok, message) = await uploader.PairAsync(TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.Equal("rfr_new_chu_token", config.DeviceToken);
@@ -177,7 +173,7 @@ public sealed class PairingAndAssistantTests
         });
 
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
-        var (ok, message) = await uploader.EnrollAnonymousAsync();
+        var (ok, message) = await uploader.EnrollAnonymousAsync(TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.True(config.IsAnonymousToken);
@@ -211,7 +207,7 @@ public sealed class PairingAndAssistantTests
         });
 
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
-        var (ok, _) = await uploader.PairAsync();
+        var (ok, _) = await uploader.PairAsync(TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.False(config.IsAnonymousToken);

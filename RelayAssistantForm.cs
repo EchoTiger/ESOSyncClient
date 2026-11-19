@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using static RedfurSync.FissalTheme;
@@ -17,7 +18,7 @@ namespace RedfurSync
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
 
-        private readonly Func<string, Task<(bool ok, string message, string model)>> _ask;
+        private readonly Func<string, Action<string>?, CancellationToken, Task<(bool ok, string message, string model)>> _askStream;
         private readonly Func<string> _getHarnessContext;
         private readonly FissalHarnessService _harnessService;
         private readonly FlowLayoutPanel _transcript;
@@ -29,47 +30,62 @@ namespace RedfurSync
         private CheckBox _writePermissions = null!;
         private readonly float _scale;
         private readonly List<(string role, string text)> _history = new();
+        private CancellationTokenSource? _activeRequestCts;
+
+        private int S(int v) => (int)Math.Round(v * _scale);
 
         public RelayAssistantForm(FileWatcherService watcher)
-            : this(watcher.AskFissalAsync, watcher.GetAssistantContext)
+            : this(watcher.AskFissalStreamAsync, watcher.GetAssistantContext)
         {
         }
 
         public RelayAssistantForm(
             Func<string, Task<(bool ok, string message, string model)>> ask,
             Func<string> getHarnessContext)
+            : this((prompt, _, _) => ask(prompt), getHarnessContext)
         {
-            _ask = ask;
+        }
+
+        public RelayAssistantForm(
+            Func<string, Action<string>?, CancellationToken, Task<(bool ok, string message, string model)>> askStream,
+            Func<string> getHarnessContext)
+        {
+            _askStream = askStream;
             _getHarnessContext = getHarnessContext;
             _harnessService = new FissalHarnessService(AppConfig.Instance);
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
-            MinimumSize = new Size(680, 560);
-            Size = new Size(880, 720);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = CBg;
             ForeColor = CText;
             Text = "Ask Fissal - Relay Assistant";
             KeyPreview = true;
-            _scale = IsHandleCreated ? GetScale(Handle) : GetSystemScale();
+            var _ = Handle;
+            _scale = GetScale(Handle);
+
+            var wa = Screen.FromHandle(Handle)?.WorkingArea ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+            MinimumSize = new Size(Math.Min(S(680), wa.Width - 32), Math.Min(S(540), wa.Height - 40));
+            Size = new Size(Math.Min(S(880), wa.Width - 40), Math.Min(S(720), wa.Height - 48));
 
             var shell = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(20),
+                Padding = new Padding(S(20)),
                 ColumnCount = 1,
                 RowCount = 6,
                 BackColor = CBg,
             };
+            // Row 0: Window bar, Row 1: Header, Row 2: Quick actions, Row 3: Transcript (100%), Row 4: Composer, Row 5: Footer
+            shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            shell.Controls.Add(BuildWindowBar());
-            shell.Controls.Add(BuildHeader());
-            shell.Controls.Add(BuildQuickActions());
+            shell.Controls.Add(BuildWindowBar(), 0, 0);
+            shell.Controls.Add(BuildHeader(), 0, 1);
+            shell.Controls.Add(BuildQuickActions(), 0, 2);
 
             _transcript = new FlowLayoutPanel
             {
@@ -78,12 +94,12 @@ namespace RedfurSync
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 BackColor = CBg,
-                Padding = new Padding(12),
-                Margin = new Padding(0, 10, 0, 10),
+                Padding = new Padding(S(12)),
+                Margin = new Padding(0, S(10), 0, S(10)),
                 AccessibleName = "Conversation with Fissal",
             };
             _transcript.Resize += (_, _) => ResizeMessageCards();
-            shell.Controls.Add(_transcript);
+            shell.Controls.Add(_transcript, 0, 3);
 
             var composer = new TableLayoutPanel
             {
@@ -92,7 +108,7 @@ namespace RedfurSync
                 ColumnCount = 2,
                 RowCount = 1,
                 BackColor = CPanelBg,
-                Padding = new Padding(10),
+                Padding = new Padding(S(10)),
                 Margin = new Padding(0),
             };
             composer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -105,7 +121,7 @@ namespace RedfurSync
                 AcceptsReturn = true,
                 MaxLength = 1200,
                 ScrollBars = ScrollBars.Vertical,
-                MinimumSize = new Size(0, 72),
+                MinimumSize = new Size(0, S(72)),
                 BackColor = CPanelBg,
                 ForeColor = CText,
                 BorderStyle = BorderStyle.FixedSingle,
@@ -116,14 +132,14 @@ namespace RedfurSync
             composer.Controls.Add(_prompt, 0, 0);
 
             _send = MakeButton("Send  >", CGreen);
-            _send.MinimumSize = new Size(104, 72);
-            _send.Margin = new Padding(10, 0, 0, 0);
+            _send.MinimumSize = new Size(S(104), S(72));
+            _send.Margin = new Padding(S(10), 0, 0, 0);
             _send.AccessibleName = "Send message to Fissal";
             _send.Click += async (_, _) => await SendAsync();
             composer.Controls.Add(_send, 1, 0);
-            shell.Controls.Add(composer);
+            shell.Controls.Add(composer, 0, 4);
 
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 8, 0, 0) };
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, S(8), 0, 0) };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             _status = new Label
@@ -139,10 +155,11 @@ namespace RedfurSync
             var close = MakeButton("Close", CTextSub);
             close.DialogResult = DialogResult.Cancel;
             footer.Controls.Add(close, 1, 0);
-            shell.Controls.Add(footer);
+            shell.Controls.Add(footer, 0, 5);
 
             Controls.Add(shell);
             CancelButton = close;
+            FormClosing += (_, _) => CancelActiveRequest();
             Paint += (_, args) =>
             {
                 using var border = new Pen(CBorder, 1);
@@ -155,14 +172,27 @@ namespace RedfurSync
             };
         }
 
+        private void CancelActiveRequest()
+        {
+            var cts = Interlocked.Exchange(ref _activeRequestCts, null);
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
         protected override void WndProc(ref Message message)
         {
             const int WmNcHitTest = 0x0084;
-            const int resizeGrip = 8;
+            int resizeGrip = S(8);
             base.WndProc(ref message);
             if (message.Msg != WmNcHitTest || WindowState == FormWindowState.Maximized) return;
 
-            var cursor = PointToClient(new Point(message.LParam.ToInt32()));
+            long lp = message.LParam.ToInt64();
+            int sx = unchecked((short)(lp & 0xFFFF));
+            int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+            var cursor = PointToClient(new Point(sx, sy));
             var left = cursor.X <= resizeGrip;
             var right = cursor.X >= ClientSize.Width - resizeGrip;
             var top = cursor.Y <= resizeGrip;
@@ -347,6 +377,7 @@ namespace RedfurSync
             var clear = MakeButton("Clear chat", CTextSub);
             clear.Click += (_, _) =>
             {
+                CancelActiveRequest();
                 while (_transcript.Controls.Count > 0)
                 {
                     var ctrl = _transcript.Controls[0];
@@ -408,6 +439,15 @@ namespace RedfurSync
             AddMessage(true, prompt);
             _history.Add(("User", prompt));
             SetBusy(true);
+
+            CancelActiveRequest();
+            var requestCts = new CancellationTokenSource();
+            _activeRequestCts = requestCts;
+
+            var (streamCard, streamContent, streamHeader, streamCopy) = AddMessage(false, "…", isError: false);
+            var streamBuffer = new StringBuilder();
+            long lastUiUpdateTick = 0;
+
             try
             {
                 var request = BuildConversationRequest();
@@ -419,49 +459,138 @@ namespace RedfurSync
                     if (_writePermissions.Checked) request += "\n" + _harnessService.GetCommandContract();
                 }
 
-                var result = await _ask(request);
-                if (IsDisposed) return;
-                
-                var responseText = result.message;
-                if (result.ok) responseText = ProcessHarnessAction(responseText);
-                AddMessage(false, responseText, !result.ok);
-                if (result.ok) _history.Add(("Fissal", responseText));
+                var result = await _askStream(request, chunk =>
+                {
+                    if (string.IsNullOrEmpty(chunk) || requestCts.IsCancellationRequested) return;
+                    string snapshot;
+                    lock (streamBuffer)
+                    {
+                        streamBuffer.Append(chunk);
+                        snapshot = streamBuffer.ToString();
+                    }
+
+                    long now = Environment.TickCount64;
+                    if (now - lastUiUpdateTick < 65) return;
+                    lastUiUpdateTick = now;
+
+                    if (IsDisposed || Disposing || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (IsDisposed || streamContent.IsDisposed) return;
+                            // Strip partial <fissal-action> tags from live view
+                            var display = Regex.Replace(snapshot, @"<fissal-action>.*", string.Empty, RegexOptions.Singleline | RegexOptions.IgnoreCase).TrimEnd();
+                            streamContent.Text = string.IsNullOrWhiteSpace(display) ? "…" : display;
+                            streamContent.Height = MeasureRichTextHeight(streamContent, streamContent.Width);
+                            _transcript.ScrollControlIntoView(streamCard);
+                        });
+                    }
+                    catch { }
+                }, requestCts.Token);
+
+                if (IsDisposed || Disposing || requestCts.IsCancellationRequested) return;
+
+                // Render the visible message FIRST so the user can read Fissal's explanation before any action modal
+                const string actionPattern = @"<fissal-action>(.*?)</fissal-action>";
+                var rawResponse = result.message;
+                var actionMatch = result.ok
+                    ? Regex.Match(rawResponse, actionPattern, RegexOptions.Singleline | RegexOptions.IgnoreCase)
+                    : Match.Empty;
+                var visibleResponse = actionMatch.Success
+                    ? Regex.Replace(rawResponse, actionPattern, string.Empty, RegexOptions.Singleline | RegexOptions.IgnoreCase).Trim()
+                    : rawResponse;
+
+                if (!result.ok)
+                {
+                    streamCard.BackColor = CErrBg;
+                    streamContent.BackColor = CErrBg;
+                    streamHeader.Text = "FISSAL // NEEDS ATTENTION";
+                    streamHeader.ForeColor = CBarFail;
+                }
+
+                ApplyMarkdown(streamContent, visibleResponse);
+                streamContent.Height = MeasureRichTextHeight(streamContent, streamContent.Width);
+                streamCopy.Tag = visibleResponse;
+                _transcript.ScrollControlIntoView(streamCard);
+
+                if (actionMatch.Success)
+                {
+                    var finalResponse = ProcessHarnessAction(visibleResponse, actionMatch.Groups[1].Value);
+                    if (!IsDisposed && !streamContent.IsDisposed)
+                    {
+                        ApplyMarkdown(streamContent, finalResponse);
+                        streamContent.Height = MeasureRichTextHeight(streamContent, streamContent.Width);
+                        streamCopy.Tag = finalResponse;
+                        _transcript.ScrollControlIntoView(streamCard);
+                    }
+                    visibleResponse = finalResponse;
+                }
+
+                if (result.ok) _history.Add(("Fissal", visibleResponse));
                 _model.Text = result.ok && !string.IsNullOrWhiteSpace(result.model)
                     ? $"● {result.model.ToUpperInvariant()}"
                     : result.ok ? "● CONNECTED" : "● ATTENTION";
                 _model.ForeColor = result.ok ? CGreen : CWarn;
                 _status.Text = result.ok ? "Response complete." : "Fissal could not complete that request.";
             }
+            catch (OperationCanceledException)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    if (!streamCard.IsDisposed) { _transcript.Controls.Remove(streamCard); streamCard.Dispose(); }
+                    _status.Text = "Request cancelled.";
+                }
+            }
             catch (Exception ex)
             {
-                AddMessage(false, $"This one could not complete that request. `{ex.Message}`", true);
-                _status.Text = "Request failed. You can edit your question and try again.";
+                if (!IsDisposed && !Disposing)
+                {
+                    streamCard.BackColor = CErrBg;
+                    streamContent.BackColor = CErrBg;
+                    streamHeader.Text = "FISSAL // NEEDS ATTENTION";
+                    streamHeader.ForeColor = CBarFail;
+                    ApplyMarkdown(streamContent, $"This one could not complete that request. `{ex.Message}`");
+                    streamContent.Height = MeasureRichTextHeight(streamContent, streamContent.Width);
+                    _status.Text = "Request failed. You can edit your question and try again.";
+                }
             }
             finally
             {
-                SetBusy(false);
-                _prompt.Focus();
+                if (ReferenceEquals(_activeRequestCts, requestCts))
+                    _activeRequestCts = null;
+                requestCts.Dispose();
+                if (!IsDisposed && !Disposing)
+                {
+                    SetBusy(false);
+                    if (!_prompt.IsDisposed) _prompt.Focus();
+                }
             }
         }
 
-        private string ProcessHarnessAction(string response)
+        private string ProcessHarnessAction(string visibleResponse, string actionJson)
         {
-            const string pattern = @"<fissal-action>(.*?)</fissal-action>";
-            var match = Regex.Match(response, pattern, RegexOptions.Singleline | RegexOptions.IgnoreCase);
-            if (!match.Success) return response;
-
-            var visibleResponse = Regex.Replace(response, pattern, string.Empty, RegexOptions.Singleline | RegexOptions.IgnoreCase).Trim();
             if (!_harness.Checked || !_writePermissions.Checked)
                 return visibleResponse + "\n\n**Local action blocked:** Write permission is disabled.";
 
+            var (valid, setting, newValue, reason) = FissalHarnessService.TryDescribeAction(actionJson);
+            if (!valid)
+                return visibleResponse + "\n\n**Local action rejected:** The requested action payload could not be parsed.";
+
+            var currentValue = _harnessService.GetCurrentSettingValue(setting);
+            var reasonLine = string.IsNullOrWhiteSpace(reason) ? string.Empty : $"\nReason: {reason}";
             var confirmation = FissalBox.Show(
-                "Fissal requested a change to an approved Relay setting. The Relay will validate it, create a recovery backup, and restore the previous configuration if anything fails. Apply this change?",
+                $"Fissal requested a local Relay setting change:\n\n" +
+                $"Setting: {setting}\n" +
+                $"Change: {currentValue}  →  {newValue}" +
+                $"{reasonLine}\n\n" +
+                "The Relay will validate it, create a recovery backup, and restore the previous configuration if anything fails. Apply this change?",
                 "Confirm Local Change",
                 MessageBoxButtons.YesNo);
             if (confirmation != DialogResult.Yes)
                 return visibleResponse + "\n\n**Local action cancelled:** No settings were changed.";
 
-            var execution = _harnessService.Execute(match.Groups[1].Value);
+            var execution = _harnessService.Execute(actionJson);
             return visibleResponse + $"\n\n**Local action {(execution.ok ? "complete" : "failed")}:** {execution.message}";
         }
 
@@ -479,33 +608,35 @@ namespace RedfurSync
 
         private void SetBusy(bool busy)
         {
+            if (IsDisposed || Disposing) return;
             _send.Enabled = !busy;
             _send.Text = busy ? "Thinking..." : "Send  >";
             _status.Text = busy ? "Fissal is reviewing the Relay signal..." : _status.Text;
             UseWaitCursor = busy;
         }
 
-        private void AddMessage(bool fromUser, string text, bool isError = false)
+        private (Panel card, RichTextBox content, Label header, LinkLabel copy) AddMessage(bool fromUser, string text, bool isError = false)
         {
             var card = new Panel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = fromUser ? CPanelBgAlt : isError ? CErrBg : CPanelBg,
-                Padding = new Padding(12),
-                Margin = new Padding(fromUser ? 64 : 0, 0, fromUser ? 0 : 64, 10),
+                Padding = new Padding(S(12)),
+                Margin = new Padding(fromUser ? S(64) : 0, 0, fromUser ? 0 : S(64), S(10)),
                 Tag = "message-card",
                 AccessibleName = fromUser ? "Your message" : "Fissal response",
             };
             var body = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, Margin = new Padding(0) };
-            body.Controls.Add(new Label
+            var headerLabel = new Label
             {
                 AutoSize = true,
                 Text = fromUser ? "YOU" : isError ? "FISSAL // NEEDS ATTENTION" : "FISSAL",
                 ForeColor = fromUser ? CGoldBrt : isError ? CBarFail : CGreen,
                 Font = Mono(8f, _scale, FontStyle.Bold),
-                Margin = new Padding(0, 0, 0, 6),
-            });
+                Margin = new Padding(0, 0, 0, S(6)),
+            };
+            body.Controls.Add(headerLabel);
 
             var content = new RichTextBox
             {
@@ -519,12 +650,32 @@ namespace RedfurSync
                 TabStop = true,
             };
             ApplyMarkdown(content, text);
-            content.Width = Math.Max(360, _transcript.ClientSize.Width - 128);
+            content.Width = Math.Max(S(360), _transcript.ClientSize.Width - S(128));
             content.Height = MeasureRichTextHeight(content, content.Width);
             content.LinkClicked += (_, args) =>
             {
                 if (string.IsNullOrWhiteSpace(args.LinkText)) return;
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(args.LinkText) { UseShellExecute = true }); } catch { }
+                if (!Uri.TryCreate(args.LinkText, UriKind.Absolute, out var uri)
+                    || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+                    || !string.IsNullOrEmpty(uri.UserInfo))
+                {
+                    FissalBox.Show(
+                        "Blocked unsafe link. Only standard https:// or http:// links without embedded credentials may be opened from Ask Fissal.",
+                        "Link Blocked");
+                    return;
+                }
+
+                var confirm = FissalBox.Show(
+                    $"Open external web link in your default browser?\n\nHost: {uri.Host}\n{uri.AbsoluteUri}",
+                    "Open External Link",
+                    MessageBoxButtons.YesNo);
+                if (confirm != DialogResult.Yes) return;
+
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                }
+                catch { }
             };
             body.Controls.Add(content);
 
@@ -536,19 +687,22 @@ namespace RedfurSync
                 ActiveLinkColor = CGoldBrt,
                 VisitedLinkColor = CTextSub,
                 Font = Body(7.5f, _scale),
-                Margin = new Padding(0, 8, 0, 0),
+                Margin = new Padding(0, S(8), 0, 0),
                 Visible = !fromUser,
+                Tag = text,
                 AccessibleName = "Copy Fissal response",
             };
             copy.LinkClicked += (_, _) =>
             {
-                try { Clipboard.SetText(text); _status.Text = "Response copied to clipboard."; } catch { _status.Text = "Could not access the clipboard."; }
+                var toCopy = copy.Tag as string ?? content.Text;
+                try { Clipboard.SetText(toCopy); _status.Text = "Response copied to clipboard."; } catch { _status.Text = "Could not access the clipboard."; }
             };
             body.Controls.Add(copy);
             card.Controls.Add(body);
             _transcript.Controls.Add(card);
             ResizeMessageCards();
             _transcript.ScrollControlIntoView(card);
+            return (card, content, headerLabel, copy);
         }
 
         private void ResizeMessageCards()
@@ -601,10 +755,19 @@ namespace RedfurSync
         {
             var text = Regex.Replace(raw ?? string.Empty, "(?m)^#{1,6}\\s+", string.Empty);
             text = Regex.Replace(text, "(?m)^[-*]\\s+", "• ");
-            box.Text = text;
-            FormatMatches(box, @"\*\*(.+?)\*\*", FontStyle.Bold, CGoldBrt, true);
-            FormatMatches(box, @"(?<!\*)\*([^*\r\n]+)\*(?!\*)", FontStyle.Italic, CText, true);
-            FormatMatches(box, @"`([^`]+)`", FontStyle.Regular, CWarn, true, true);
+            bool wasReadOnly = box.ReadOnly;
+            box.ReadOnly = false;
+            try
+            {
+                box.Text = text;
+                FormatMatches(box, @"\*\*(.+?)\*\*", FontStyle.Bold, CGoldBrt, true);
+                FormatMatches(box, @"(?<!\*)\*([^*\r\n]+)\*(?!\*)", FontStyle.Italic, CText, true);
+                FormatMatches(box, @"`([^`]+)`", FontStyle.Regular, CWarn, true, true);
+            }
+            finally
+            {
+                box.ReadOnly = wasReadOnly;
+            }
         }
 
         private void FormatMatches(RichTextBox box, string pattern, FontStyle style, Color color, bool removeMarkers, bool monospace = false)

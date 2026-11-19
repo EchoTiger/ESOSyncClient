@@ -30,8 +30,45 @@ namespace RedfurSync
                 + "Do not claim the change succeeded; the Relay executes, validates, and reports the result locally.";
         }
 
+        public static (bool valid, string setting, string value, string reason) TryDescribeAction(string actionJson)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(actionJson);
+                var root = document.RootElement;
+                if (!root.TryGetProperty("action", out var action)
+                    || !string.Equals(action.GetString(), "set_setting", StringComparison.OrdinalIgnoreCase))
+                    return (false, string.Empty, string.Empty, string.Empty);
+
+                var setting = root.TryGetProperty("setting", out var settingValue) ? settingValue.GetString() ?? string.Empty : string.Empty;
+                var value = root.TryGetProperty("value", out var valueElement) ? valueElement.ToString() : string.Empty;
+                var reason = root.TryGetProperty("reason", out var reasonElement) ? reasonElement.GetString() ?? string.Empty : string.Empty;
+                return (!string.IsNullOrWhiteSpace(setting), setting, value, reason);
+            }
+            catch
+            {
+                return (false, string.Empty, string.Empty, string.Empty);
+            }
+        }
+
+        public string GetCurrentSettingValue(string setting)
+        {
+            return setting.ToLowerInvariant() switch
+            {
+                "displayname" => _config.DisplayName,
+                "runonstartup" => _config.RunOnStartup.ToString(),
+                "silentsync" => _config.SilentSync.ToString(),
+                "debouncems" => _config.DebounceMs.ToString(CultureInfo.InvariantCulture),
+                "maxlogskept" => _config.MaxLogsKept.ToString(CultureInfo.InvariantCulture),
+                "appscale" => _config.AppScale.ToString(CultureInfo.InvariantCulture),
+                "visualfidelity" => _config.VisualFidelity.ToString(),
+                _ => "(unsupported)"
+            };
+        }
+
         public (bool ok, string message) Execute(string actionJson)
         {
+            string configPath = _config.StoragePath ?? AppConfig.ConfigPath;
             string? backupPath = null;
             string? setting = null;
             string? previousValue = null;
@@ -48,30 +85,35 @@ namespace RedfurSync
                 if (string.IsNullOrWhiteSpace(setting) || value == null)
                     return (false, "The local action did not include a setting and value.");
 
-                backupPath = BackupConfiguration();
+                backupPath = BackupConfiguration(configPath);
                 previousValue = ApplySetting(setting, value);
-                _config.Save();
-                ValidateSavedConfiguration();
-                return (true, $"Updated {setting} from {previousValue} to {value}. A recovery backup was created.");
+                _config.SaveOrThrow();
+                ValidateSavedConfiguration(configPath);
+                CleanupBackup(backupPath);
+                AppConfig.NotifySettingsChanged();
+                return (true, $"Updated {setting} from {previousValue} to {value}. Configuration validated and saved.");
             }
             catch (Exception ex)
             {
-                if (!string.IsNullOrWhiteSpace(backupPath)) RestoreConfiguration(backupPath);
+                if (!string.IsNullOrWhiteSpace(backupPath)) RestoreConfiguration(backupPath, configPath);
                 if (!string.IsNullOrWhiteSpace(setting) && previousValue != null)
                 {
-                    try { ApplySetting(setting, previousValue); } catch { }
+                    try { ApplySetting(setting, previousValue, isRollback: true); } catch { }
                 }
+                CleanupBackup(backupPath);
                 return (false, $"The change was rejected and the previous configuration was restored: {ex.Message}");
             }
         }
 
-        private string ApplySetting(string setting, string value)
+        private string ApplySetting(string setting, string value, bool isRollback = false)
         {
             switch (setting.ToLowerInvariant())
             {
                 case "displayname":
-                    var normalized = UploadService.NormalizeLabel(value)
-                        ?? throw new InvalidOperationException("Display name contains unsupported characters.");
+                    // Block reserved staff labels via harness unless rolling back to an already-set value
+                    bool allowReserved = isRollback || string.Equals(value.Trim(), _config.DisplayName, StringComparison.OrdinalIgnoreCase);
+                    var normalized = UploadService.NormalizeLabel(value, allowReserved)
+                        ?? throw new InvalidOperationException("Display name is reserved or contains unsupported characters.");
                     var previousName = _config.DisplayName;
                     _config.DisplayName = normalized;
                     return previousName;
@@ -95,13 +137,13 @@ namespace RedfurSync
                     return previousLogs.ToString(CultureInfo.InvariantCulture);
                 case "appscale":
                     var previousScale = _config.AppScale;
-                    if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var scale) || scale < 0.75f || scale > 2f)
-                        throw new InvalidOperationException("AppScale must be between 0.75 and 2.0.");
+                    if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var scale) || scale < 0.75f || scale > 1.75f)
+                        throw new InvalidOperationException("AppScale must be between 0.75 and 1.75.");
                     _config.AppScale = scale;
                     return previousScale.ToString(CultureInfo.InvariantCulture);
                 case "visualfidelity":
                     var previousFidelity = _config.VisualFidelity;
-                    if (!Enum.TryParse<FidelityMode>(value, true, out var fidelity))
+                    if (!Enum.TryParse<FidelityMode>(value, true, out var fidelity) || !Enum.IsDefined(typeof(FidelityMode), fidelity))
                         throw new InvalidOperationException("VisualFidelity must be Low, Medium, or High.");
                     _config.VisualFidelity = fidelity;
                     return previousFidelity.ToString();
@@ -123,30 +165,41 @@ namespace RedfurSync
             throw new InvalidOperationException($"{setting} must be between {minimum} and {maximum}.");
         }
 
-        private static string BackupConfiguration()
+        private static string BackupConfiguration(string configPath)
         {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            var backupPath = Path.Combine(AppConfig.ConfigDirectory, "config.fissal-recovery.json");
-            if (File.Exists(AppConfig.ConfigPath)) File.Copy(AppConfig.ConfigPath, backupPath, true);
+            var dir = Path.GetDirectoryName(configPath) ?? AppConfig.ConfigDirectory;
+            Directory.CreateDirectory(dir);
+            var backupPath = Path.Combine(dir, "config.fissal-recovery.json");
+            if (File.Exists(configPath)) File.Copy(configPath, backupPath, true);
             return backupPath;
         }
 
-        private static void ValidateSavedConfiguration()
+        private static void ValidateSavedConfiguration(string configPath)
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(AppConfig.ConfigPath));
+            using var document = JsonDocument.Parse(File.ReadAllText(configPath));
             if (document.RootElement.ValueKind != JsonValueKind.Object)
                 throw new InvalidOperationException("Saved configuration did not pass validation.");
         }
 
-        private static void RestoreConfiguration(string backupPath)
+        private static void RestoreConfiguration(string backupPath, string configPath)
         {
             try
             {
-                if (File.Exists(backupPath)) File.Copy(backupPath, AppConfig.ConfigPath, true);
+                if (File.Exists(backupPath)) File.Copy(backupPath, configPath, true);
             }
             catch
             {
             }
+        }
+
+        private static void CleanupBackup(string? backupPath)
+        {
+            if (string.IsNullOrWhiteSpace(backupPath)) return;
+            try
+            {
+                if (File.Exists(backupPath)) File.Delete(backupPath);
+            }
+            catch { }
         }
     }
 }

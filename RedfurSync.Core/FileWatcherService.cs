@@ -1,28 +1,30 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("RedfurSync.Tests")]
 
 namespace RedfurSync
 {
-    public class FileWatcherService : IDisposable
+    public class FileWatcherService : IDisposable, IAsyncDisposable
     {
-        private static readonly HashSet<string> WatchedFiles = new(StringComparer.OrdinalIgnoreCase)
+        internal static readonly HashSet<string> WatchedFiles = new(StringComparer.OrdinalIgnoreCase)
         {
             "GS00Data.lua",  "GS01Data.lua",  "GS02Data.lua",  "GS03Data.lua",
             "GS04Data.lua",  "GS05Data.lua",  "GS06Data.lua",  "GS07Data.lua",
             "GS08Data.lua",  "GS09Data.lua",  "GS10Data.lua",  "GS11Data.lua",
             "GS12Data.lua",  "GS13Data.lua",  "GS14Data.lua",  "GS15Data.lua",
             "GS16Data.lua",  "GS17Data.lua",  "RaffleGold.lua", "RaffleGoldRTP.lua", "RaffleGoldRD.lua",
-            "FissalRelay.lua", "TamrielTradeCentre.lua"
+            "FissalRelay.lua"
         };
 
         public static bool IsGsFile(string? fileName)
@@ -32,10 +34,10 @@ namespace RedfurSync
                    fileName.EndsWith("Data.lua", StringComparison.OrdinalIgnoreCase);
         }
 
-        private readonly AppConfig      _config;
-        private readonly UploadService  _uploader;
+        private readonly AppConfig _config;
+        private readonly UploadService _uploader;
         private readonly Action<string> _onStatus;
-        private readonly string         _spoolDirectory;
+        private readonly string _spoolDirectory;
         private readonly Action<AppConfig> _saveConfig;
 
         public ObservableCollection<UploadJob> Jobs { get; } = new();
@@ -66,7 +68,7 @@ namespace RedfurSync
         {
             lock (_jobLock)
             {
-                var done = Jobs.Where(j => j.Status is UploadStatus.Done or UploadStatus.Cancelled).ToList();
+                var done = Jobs.Where(j => j.Status is UploadStatus.Done or UploadStatus.Cancelled && !_activeJobWorkers.Contains(j)).ToList();
                 foreach (var j in done)
                 {
                     CleanupSnapshot(j);
@@ -87,7 +89,8 @@ namespace RedfurSync
                     try { job.Cts.Cancel(); } catch (ObjectDisposedException) { }
                     job.Status = UploadStatus.Cancelled;
                 }
-                CleanupSnapshot(job);
+                if (!_activeJobWorkers.Contains(job))
+                    CleanupSnapshot(job);
                 removed = Jobs.Remove(job);
             }
             if (removed) NotifyChanged();
@@ -106,7 +109,8 @@ namespace RedfurSync
                         try { job.Cts.Cancel(); } catch (ObjectDisposedException) { }
                         job.Status = UploadStatus.Cancelled;
                     }
-                    CleanupSnapshot(job);
+                    if (!_activeJobWorkers.Contains(job))
+                        CleanupSnapshot(job);
                     if (Jobs.Remove(job)) count++;
                 }
             }
@@ -116,42 +120,48 @@ namespace RedfurSync
 
         public DateTime? LastCompletedSyncUtc { get; private set; }
 
-        public event Action?               JobsChanged;
+        public event Action? JobsChanged;
         public event Action<bool, string>? ConnectionChecked;
 
         public Task<(bool ok, string msg)> PingServerAsync()
-            => _uploader.PingAsync();
+            => _uploader.PingAsync(_lifetimeCts.Token);
 
         public async Task<(bool ok, string msg)> PairDeviceAsync()
         {
-            var res = await _uploader.PairAsync().ConfigureAwait(false);
+            var res = await _uploader.PairAsync(_lifetimeCts.Token).ConfigureAwait(false);
             if (res.ok)
             {
                 lock (_hashLock)
                 {
                     _lastFileHashes.Clear();
+                    _lastKioskDigest = null;
                 }
             }
             return res;
         }
 
         public Task<(bool ok, string msg)> EnrollAnonymousDeviceAsync()
-            => _uploader.EnrollAnonymousAsync();
+            => _uploader.EnrollAnonymousAsync(_lifetimeCts.Token);
+
+        public Task<(bool ok, string msg)> UpdateDeviceLabelAsync(string label, CancellationToken ct = default)
+            => _uploader.UpdateDeviceLabelAsync(label, ct);
 
         public async Task ForceSyncNowAsync()
         {
+            if (_disposed) return;
             lock (_hashLock)
             {
                 _lastFileHashes.Clear();
-                _config.SyncedFileHashes.Clear();
+                _lastKioskDigest = null;
             }
+            _config.WithLock(cfg => cfg.SyncedFileHashes.Clear());
             _saveConfig(_config);
             if (_watchers.Count == 0) SetupWatchers();
             await ReconcileExistingFilesAsync().ConfigureAwait(false);
         }
 
-        public Task<(bool ok, string message, string model)> AskFissalAsync(string prompt)
-            => _uploader.AskFissalAsync(prompt);
+        public Task<(bool ok, string message, string model)> AskFissalAsync(string prompt, CancellationToken ct = default)
+            => _uploader.AskFissalAsync(prompt, ct);
 
         public Task<(bool ok, string message, string model)> AskFissalStreamAsync(
             string prompt,
@@ -162,77 +172,77 @@ namespace RedfurSync
         public string GetAssistantContext()
         {
             var esoBase = WatchRootProvider();
-            var folders = new[]
+            var savedVarsDir = Path.Combine(esoBase, "SavedVariables");
+            bool folderExists = Directory.Exists(savedVarsDir);
+
+            var files = Array.Empty<FileInfo>();
+            if (folderExists)
             {
-                Path.Combine(esoBase, "SavedVariables"),
-            };
-            var discovered = folders.Where(Directory.Exists).ToArray();
-            var files = discovered
-                .SelectMany(folder =>
-                {
-                    bool hasFissalRelay = File.Exists(Path.Combine(folder, "FissalRelay.lua"));
-                    return WatchedFiles
-                        .Where(name => !(hasFissalRelay && !_config.SyncMasterMerchantFiles && IsGsFile(name)))
-                        .Select(name => Path.Combine(folder, name));
-                })
-                .Where(File.Exists)
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .Take(20)
-                .ToArray();
+                bool hasFissalRelay = File.Exists(Path.Combine(savedVarsDir, "FissalRelay.lua"));
+                files = WatchedFiles
+                    .Where(name => !(hasFissalRelay && !_config.SyncMasterMerchantFiles && IsGsFile(name)))
+                    .Select(name => Path.Combine(savedVarsDir, name))
+                    .Where(File.Exists)
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(file => file.LastWriteTimeUtc)
+                    .Take(20)
+                    .ToArray();
+            }
+
             UploadJob[] jobs;
             lock (_jobLock) jobs = Jobs.OrderByDescending(job => job.QueuedAt).Take(8).ToArray();
 
-            var builder = new System.Text.StringBuilder();
+            var builder = new StringBuilder();
             string authMode = _config.IsAnonymousToken
                 ? "Anonymous (Quarantine-Isolated Bank Sync)"
-                : (!string.IsNullOrWhiteSpace(_config.DeviceToken) ? "Verified Paired" : (!string.IsNullOrWhiteSpace(_config.ApiKey) ? "Master Key" : "Unpaired"));
-            builder.AppendLine($"Machine: {Environment.MachineName}");
-            builder.AppendLine($"Paired: {!string.IsNullOrWhiteSpace(_config.DeviceToken) || !string.IsNullOrWhiteSpace(_config.ApiKey)} ({authMode})");
+                : (!string.IsNullOrWhiteSpace(_config.DeviceToken) ? "Verified Paired" : "Unpaired");
+            builder.AppendLine($"Paired: {!string.IsNullOrWhiteSpace(_config.DeviceToken)} ({authMode})");
             builder.AppendLine($"Active FileSystemWatchers: {_watchers.Count}");
-            builder.AppendLine($"Watcher folders detected: {discovered.Length}/{folders.Length}");
-            foreach (var folder in folders)
-                builder.AppendLine($"- {(Directory.Exists(folder) ? "available" : "missing")}: {folder}");
+            builder.AppendLine($"ESO SavedVariables folder: {(folderExists ? "detected" : "missing")}");
             builder.AppendLine($"Recognized data files found: {files.Length}");
             foreach (var file in files)
-                builder.AppendLine($"- {file.Name}: {file.Length:N0} bytes, modified {file.LastWriteTime:O}");
+                builder.AppendLine($"- {file.Name}: {file.Length:N0} bytes, modified {file.LastWriteTimeUtc:O}");
             builder.AppendLine($"Recent sync jobs: {jobs.Length}");
             foreach (var job in jobs)
                 builder.AppendLine($"- {job.FileName}: {job.Status}, queued {job.QueuedAt:O}, error: {(string.IsNullOrWhiteSpace(job.ErrorMessage) ? "none" : job.ErrorMessage)}");
-            builder.AppendLine("Harness policy: read-only Relay metadata only; no file contents and no arbitrary file access.");
+            builder.AppendLine("Harness policy: read-only Relay metadata only; no file contents, hostnames, or local paths shared.");
             return builder.ToString();
         }
 
-        private readonly List<FileSystemWatcher>               _watchers       = new();
-        private readonly Dictionary<string, System.Timers.Timer> _debounceTimers = new();
-        private readonly Dictionary<string, string>            _lastFileHashes = new();
-        private readonly HashSet<string>                        _pendingSources = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<FileSystemWatcher> _watchers = new();
+        private readonly Dictionary<string, System.Timers.Timer> _debounceTimers = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _lastFileHashes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _pendingSources = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<UploadJob> _activeJobWorkers = new();
+        private readonly HashSet<UploadJob> _pendingRetries = new();
+        private readonly ConcurrentDictionary<Task, byte> _trackedTasks = new();
+        private readonly CancellationTokenSource _lifetimeCts = new();
         private readonly object _timerLock = new();
-        private readonly object _jobLock   = new();
-        private readonly object _hashLock  = new();
+        private readonly object _jobLock = new();
+        private readonly object _hashLock = new();
+        private readonly object _watcherLock = new();
         private readonly System.Timers.Timer _updateTimer = new();
         private readonly System.Timers.Timer _raffleTimer = new();
-        private readonly SemaphoreSlim _updateCheckLock = new SemaphoreSlim(1, 1);
-        private readonly SemaphoreSlim _raffleSyncLock = new SemaphoreSlim(1, 1);
-        private readonly SemaphoreSlim _uploadThrottle = new SemaphoreSlim(3, 3); // Max 3 concurrent uploads
-        private readonly SemaphoreSlim _diskScanThrottle = new SemaphoreSlim(1, 1); // Max 1 concurrent file scan/snapshot on HDD
-        private readonly SemaphoreSlim _startLock = new SemaphoreSlim(1, 1);
-        private bool _disposed;
+        private readonly SemaphoreSlim _updateCheckLock = new(1, 1);
+        private readonly SemaphoreSlim _raffleSyncLock = new(1, 1);
+        private readonly SemaphoreSlim _uploadThrottle = new(3, 3); // Max 3 concurrent uploads
+        private readonly SemaphoreSlim _diskScanThrottle = new(1, 1); // Max 1 concurrent file scan/snapshot on HDD
+        private readonly SemaphoreSlim _startLock = new(1, 1);
+        private string? _lastKioskDigest;
+        private int _watcherRecoveryPending;
+        private volatile bool _disposed;
 
-        /// <summary>Inject the ESO "live" watch root so tests can point watchers at a temp dir.
-        /// Default mirrors the original MyDocuments/Elder Scrolls Online/live path.</summary>
+        /// <summary>Inject the ESO "live" watch root so tests can point watchers at a temp dir.</summary>
         internal Func<string> WatchRootProvider { get; set; } =
             () => AddonInstallerService.FindEsoLiveDirectory() ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "Elder Scrolls Online",
                 "live");
 
-        /// <summary>Cadence of the self-re-arming update timer. Injectable so tests can keep it
-        /// from firing instead of sleeping 60 minutes.</summary>
+        /// <summary>Cadence of the self-re-arming update timer.</summary>
         internal TimeSpan UpdateInterval { get; set; } = TimeSpan.FromMinutes(60);
 
-        /// <summary>Delay before the one-shot startup update check. Injectable so tests can
-        /// observe the update HTTP call count deterministically.</summary>
+        /// <summary>Delay before the one-shot startup update check.</summary>
         internal TimeSpan StartupUpdateDelay { get; set; } = TimeSpan.FromSeconds(8);
 
         /// <summary>Cadence of the background raffle manifest sync timer.</summary>
@@ -241,11 +251,11 @@ namespace RedfurSync
         /// <summary>Delay before the one-shot startup raffle manifest check.</summary>
         internal TimeSpan StartupRaffleDelay { get; set; } = TimeSpan.FromSeconds(5);
 
-        /// <summary>Number of live <see cref="FileSystemWatcher"/> instances. Lets tests assert
-        /// a single watcher set survives repeated StartAsync calls.</summary>
-        public int ActiveWatcherCount => _watchers.Count;
+        public int ActiveWatcherCount
+        {
+            get { lock (_watcherLock) return _watchers.Count; }
+        }
 
-        // Guarded by _startLock so only the first StartAsync arms the update machinery.
         private bool _updateCheckScheduled;
         private bool _raffleSyncScheduled;
 
@@ -271,44 +281,85 @@ namespace RedfurSync
             _uploader = uploader;
             _spoolDirectory = spoolDirectory;
             _saveConfig = saveConfig;
-            foreach (var entry in _config.SyncedFileHashes)
-                _lastFileHashes[entry.Key] = entry.Value;
+
+            _config.WithLock(cfg =>
+            {
+                foreach (var entry in cfg.SyncedFileHashes)
+                    _lastFileHashes[entry.Key] = entry.Value;
+            });
 
             _updateTimer.Interval = UpdateInterval.TotalMilliseconds;
             _updateTimer.AutoReset = false;
-            _updateTimer.Elapsed += async (_, _) =>
+            _updateTimer.Elapsed += (_, _) =>
             {
-                try { await CheckForUpdatesAsync().ConfigureAwait(false); }
-                finally { if (!_disposed) _updateTimer.Start(); }
+                if (_disposed) return;
+                TrackTask(Task.Run(async () =>
+                {
+                    try { await CheckForUpdatesAsync().ConfigureAwait(false); }
+                    finally
+                    {
+                        lock (_timerLock)
+                        {
+                            if (!_disposed)
+                            {
+                                try { _updateTimer.Start(); } catch (ObjectDisposedException) { }
+                            }
+                        }
+                    }
+                }));
             };
 
             _raffleTimer.Interval = RaffleSyncInterval.TotalMilliseconds;
             _raffleTimer.AutoReset = false;
-            _raffleTimer.Elapsed += async (_, _) =>
+            _raffleTimer.Elapsed += (_, _) =>
             {
-                try { await SyncRaffleManifestAsync().ConfigureAwait(false); }
-                finally { if (!_disposed) _raffleTimer.Start(); }
+                if (_disposed) return;
+                TrackTask(Task.Run(async () =>
+                {
+                    try { await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false); }
+                    finally
+                    {
+                        lock (_timerLock)
+                        {
+                            if (!_disposed)
+                            {
+                                try { _raffleTimer.Start(); } catch (ObjectDisposedException) { }
+                            }
+                        }
+                    }
+                }));
             };
+        }
+
+        private void TrackTask(Task task)
+        {
+            if (task.IsCompleted) return;
+            _trackedTasks[task] = 0;
+            _ = task.ContinueWith(
+                static (t, state) => ((ConcurrentDictionary<Task, byte>)state!).TryRemove(t, out _),
+                _trackedTasks,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         private async Task CheckForUpdatesAsync()
         {
-            if (string.IsNullOrWhiteSpace(_config.UpdateUrl)) return;
+            if (_disposed || string.IsNullOrWhiteSpace(_config.UpdateUrl)) return;
             if (!await _updateCheckLock.WaitAsync(0).ConfigureAwait(false)) return;
 
             try
             {
+                if (_disposed) return;
                 Console.WriteLine("[RedfurSync] Checking for updates...");
 
                 if (GetJobsSnapshot().Any(j => j.Status == UploadStatus.Uploading)) return;
 
                 var version = RelayVersion.Current;
-                var payload = await _uploader.CheckForUpdateAsync(version).ConfigureAwait(false);
+                var payload = await _uploader.CheckForUpdateAsync(version, _lifetimeCts.Token).ConfigureAwait(false);
 
-                if (payload == null)
-                {
+                if (payload == null || _disposed)
                     return;
-                }
 
                 UploadJob? existingUpdate;
                 lock (_jobLock)
@@ -327,18 +378,18 @@ namespace RedfurSync
 
                 var job = new UploadJob
                 {
-                    IsUpdate       = true,
+                    IsUpdate = true,
                     CurrentVersion = version,
-                    UpdateVersion  = payload.Version,
-                    Changelog      = payload.Changelog,
-                    DownloadUrl    = payload.DownloadUrl,
-                    UpdateSha256   = payload.Sha256,
-                    FilePath       = tmpPath,
-                    FileName       = $"RedfurSync v{payload.Version}",
-                    FileSizeBytes  = payload.SizeBytes,
-                    QueuedAt       = DateTime.Now,
-                    Status         = UploadStatus.Queued,
-                    IsExpanded     = true
+                    UpdateVersion = payload.Version,
+                    Changelog = payload.Changelog,
+                    DownloadUrl = payload.DownloadUrl,
+                    UpdateSha256 = payload.Sha256,
+                    FilePath = tmpPath,
+                    FileName = $"RedfurSync v{payload.Version}",
+                    FileSizeBytes = payload.SizeBytes,
+                    QueuedAt = DateTime.Now,
+                    Status = UploadStatus.Queued,
+                    IsExpanded = true
                 };
 
                 lock (_jobLock)
@@ -350,10 +401,16 @@ namespace RedfurSync
 
                 await ProcessUpdateDownloadAsync(job).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (_disposed)
+            {
+            }
             catch (Exception ex)
             {
-                _onStatus($"Update check failed: {ex.Message}");
-                Console.WriteLine($"[Update Error] ✖ Error: {ex.Message}");
+                if (!_disposed)
+                {
+                    _onStatus($"Update check failed: {ex.Message}");
+                    Console.WriteLine($"[Update Error] ✖ Error: {ex.Message}");
+                }
             }
             finally
             {
@@ -363,22 +420,45 @@ namespace RedfurSync
 
         private async Task ProcessUpdateDownloadAsync(UploadJob job)
         {
-            job.Status = UploadStatus.Uploading;
-            NotifyChanged();
+            lock (_jobLock)
+            {
+                if (_disposed) return;
+                if (!_activeJobWorkers.Add(job)) return;
+            }
 
-            bool success = await _uploader.DownloadUpdateAsync(job).ConfigureAwait(false);
+            try
+            {
+                job.Status = UploadStatus.Uploading;
+                NotifyChanged();
 
-            job.Status = job.Cts.Token.IsCancellationRequested
-                ? UploadStatus.Cancelled
-                : success ? UploadStatus.UpdateReady : UploadStatus.Failed;
-            NotifyChanged();
+                bool success = await _uploader.DownloadUpdateAsync(job).ConfigureAwait(false);
+
+                job.Status = job.Cts.Token.IsCancellationRequested
+                    ? UploadStatus.Cancelled
+                    : success ? UploadStatus.UpdateReady : UploadStatus.Failed;
+                NotifyChanged();
+            }
+            finally
+            {
+                bool shouldRetry;
+                lock (_jobLock)
+                {
+                    _activeJobWorkers.Remove(job);
+                    shouldRetry = !_disposed && _pendingRetries.Remove(job);
+                }
+                if (shouldRetry)
+                    RetryJob(job);
+            }
         }
 
         public async Task StartAsync()
         {
-            await _startLock.WaitAsync().ConfigureAwait(false);
+            if (_disposed) return;
+            await _startLock.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
             try
             {
+                if (_disposed) return;
+
                 if (Directory.Exists(_spoolDirectory))
                 {
                     bool hasActiveJobs;
@@ -406,21 +486,34 @@ namespace RedfurSync
                 if (!_updateCheckScheduled)
                 {
                     _updateCheckScheduled = true;
-                    _updateTimer.Interval = UpdateInterval.TotalMilliseconds;
-                    _updateTimer.Stop();
-                    _updateTimer.Start();
-                    _ = Task.Run(async () =>
+                    lock (_timerLock)
                     {
-                        await Task.Delay(StartupUpdateDelay).ConfigureAwait(false);
-                        await CheckForUpdatesAsync().ConfigureAwait(false);
-                    });
+                        if (!_disposed)
+                        {
+                            _updateTimer.Interval = UpdateInterval.TotalMilliseconds;
+                            _updateTimer.Stop();
+                            _updateTimer.Start();
+                        }
+                    }
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(StartupUpdateDelay, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (!_disposed)
+                                await CheckForUpdatesAsync().ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                    }));
                 }
 
                 _onStatus("Establishing connection...");
-                var (paired, pairingMessage) = await _uploader.PairAsync().ConfigureAwait(false);
-                if (!paired && AutoEnrollAnonymousOnStart && string.IsNullOrWhiteSpace(_config.DeviceToken) && string.IsNullOrWhiteSpace(_config.ApiKey))
+                var (paired, pairingMessage) = await _uploader.PairAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                if (_disposed) return;
+
+                if (!paired && AutoEnrollAnonymousOnStart && string.IsNullOrWhiteSpace(_config.DeviceToken))
                 {
-                    var (anonOk, anonMsg) = await _uploader.EnrollAnonymousAsync().ConfigureAwait(false);
+                    var (anonOk, anonMsg) = await _uploader.EnrollAnonymousAsync(_lifetimeCts.Token).ConfigureAwait(false);
                     if (anonOk)
                     {
                         paired = true;
@@ -430,30 +523,46 @@ namespace RedfurSync
                 if (!paired)
                 {
                     _onStatus(pairingMessage);
-                    if (!string.IsNullOrWhiteSpace(_config.PairingCode) || !string.IsNullOrWhiteSpace(_config.DeviceToken) || !string.IsNullOrWhiteSpace(_config.ApiKey))
+                    if (!string.IsNullOrWhiteSpace(_config.PairingCode) || !string.IsNullOrWhiteSpace(_config.DeviceToken))
                     {
                         ConnectionChecked?.Invoke(false, pairingMessage);
                     }
                     return;
                 }
-                var (ok, msg) = await _uploader.PingAsync().ConfigureAwait(false);
+
+                var (ok, msg) = await _uploader.PingAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                if (_disposed) return;
 
                 _onStatus(ok ? (_config.IsAnonymousToken ? "Anonymous sync active (guild bank only)" : "Connection established!") : $"Signal lost: {msg}");
                 ConnectionChecked?.Invoke(ok, msg);
-                if (ok) _ = ReconcileExistingFilesAsync();
+                if (ok) TrackTask(ReconcileExistingFilesAsync());
 
                 if (!_raffleSyncScheduled)
                 {
                     _raffleSyncScheduled = true;
-                    _raffleTimer.Interval = RaffleSyncInterval.TotalMilliseconds;
-                    _raffleTimer.Stop();
-                    _raffleTimer.Start();
-                    _ = Task.Run(async () =>
+                    lock (_timerLock)
                     {
-                        await Task.Delay(StartupRaffleDelay).ConfigureAwait(false);
-                        await SyncRaffleManifestAsync().ConfigureAwait(false);
-                    });
+                        if (!_disposed)
+                        {
+                            _raffleTimer.Interval = RaffleSyncInterval.TotalMilliseconds;
+                            _raffleTimer.Stop();
+                            _raffleTimer.Start();
+                        }
+                    }
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(StartupRaffleDelay, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (!_disposed)
+                                await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                    }));
                 }
+            }
+            catch (OperationCanceledException) when (_disposed)
+            {
             }
             finally
             {
@@ -465,23 +574,30 @@ namespace RedfurSync
 
         private void SetupWatchers()
         {
-            foreach (var watcher in _watchers) watcher.Dispose();
-            _watchers.Clear();
-
-            int count   = 0;
-            var esoBase = WatchRootProvider();
-
-            if (!string.IsNullOrWhiteSpace(esoBase) && Directory.Exists(esoBase))
+            if (_disposed) return;
+            int count = 0;
+            lock (_watcherLock)
             {
-                var savedVarsDir = Path.Combine(esoBase, "SavedVariables");
-                if (!Directory.Exists(savedVarsDir))
+                foreach (var watcher in _watchers)
                 {
-                    try { Directory.CreateDirectory(savedVarsDir); } catch { }
+                    try { watcher.EnableRaisingEvents = false; watcher.Dispose(); } catch { }
                 }
-                if (Directory.Exists(savedVarsDir))
+                _watchers.Clear();
+
+                var esoBase = WatchRootProvider();
+
+                if (!string.IsNullOrWhiteSpace(esoBase) && Directory.Exists(esoBase))
                 {
-                    AddWatcher(savedVarsDir);
-                    count++;
+                    var savedVarsDir = Path.Combine(esoBase, "SavedVariables");
+                    if (!Directory.Exists(savedVarsDir))
+                    {
+                        try { Directory.CreateDirectory(savedVarsDir); } catch { }
+                    }
+                    if (Directory.Exists(savedVarsDir))
+                    {
+                        AddWatcherLocked(savedVarsDir);
+                        count++;
+                    }
                 }
             }
 
@@ -490,10 +606,16 @@ namespace RedfurSync
 
         internal async Task ReconcileExistingFilesAsync()
         {
-            if (_config.SyncedFileHashes.Count == 0)
+            if (_disposed) return;
+            bool configEmpty = _config.WithLock(cfg => cfg.SyncedFileHashes.Count == 0);
+            if (configEmpty)
             {
-                _lastFileHashes.Clear();
+                lock (_hashLock)
+                {
+                    _lastFileHashes.Clear();
+                }
             }
+
             var esoBase = WatchRootProvider();
             var folders = new[]
             {
@@ -502,9 +624,11 @@ namespace RedfurSync
 
             foreach (var folder in folders.Where(Directory.Exists))
             {
+                if (_disposed) return;
                 bool hasFissalRelay = File.Exists(Path.Combine(folder, "FissalRelay.lua"));
                 foreach (var fileName in WatchedFiles)
                 {
+                    if (_disposed) return;
                     if (_config.IsAnonymousToken && !FissalRelayScanner.IsFissalRelayFile(fileName))
                         continue;
                     if (hasFissalRelay && !_config.SyncMasterMerchantFiles && IsGsFile(fileName))
@@ -519,37 +643,52 @@ namespace RedfurSync
             }
         }
 
-        private void AddWatcher(string folder)
+        private void AddWatcherLocked(string folder)
         {
             var w = new FileSystemWatcher(folder, "*.lua")
             {
-                NotifyFilter          = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime | NotifyFilters.FileName,
-                InternalBufferSize    = 65536, 
-                EnableRaisingEvents   = true,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime | NotifyFilters.FileName,
+                InternalBufferSize = 65536,
+                EnableRaisingEvents = true,
                 IncludeSubdirectories = false
             };
-            
+
             w.Changed += OnFileChanged;
             w.Created += OnFileChanged;
             w.Renamed += (sender, e) => OnFileChanged(sender, new FileSystemEventArgs(WatcherChangeTypes.Changed, Path.GetDirectoryName(e.FullPath)!, e.Name!));
-            w.Error += (sender, e) =>
+            w.Error += (_, e) =>
             {
-                Console.WriteLine($"[RedfurSync] ⚠ Watcher lost the scent (Buffer Overflow): {e.GetException().Message}");
-                _ = Task.Run(async () =>
+                Console.WriteLine($"[RedfurSync] ⚠ Watcher lost the scent (Buffer Overflow / Handle Error): {e.GetException().Message}");
+                if (_disposed) return;
+                if (Interlocked.CompareExchange(ref _watcherRecoveryPending, 1, 0) != 0) return;
+
+                TrackTask(Task.Run(async () =>
                 {
                     try
                     {
-                        await Task.Delay(2000).ConfigureAwait(false);
-                        if (!_disposed) await ReconcileExistingFilesAsync().ConfigureAwait(false);
+                        await Task.Delay(2000, _lifetimeCts.Token).ConfigureAwait(false);
+                        if (_disposed) return;
+                        // Recreate faulted watchers so event delivery resumes reliably on Windows
+                        SetupWatchers();
+                        await ReconcileExistingFilesAsync().ConfigureAwait(false);
                     }
-                    catch { }
-                });
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RedfurSync] Watcher recovery failed: {ex.Message}");
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _watcherRecoveryPending, 0);
+                    }
+                }));
             };
             _watchers.Add(w);
         }
 
         private void OnFileChanged(object sender, FileSystemEventArgs e)
         {
+            if (_disposed) return;
             var fileName = Path.GetFileName(e.FullPath);
             if (!WatchedFiles.Contains(fileName)) return;
             if (_config.IsAnonymousToken && !FissalRelayScanner.IsFissalRelayFile(fileName)) return;
@@ -561,43 +700,59 @@ namespace RedfurSync
                 return;
             }
 
+            int debounceMs = Math.Clamp(_config.DebounceMs, 500, 60000);
             lock (_timerLock)
             {
+                if (_disposed) return;
                 if (_debounceTimers.TryGetValue(e.FullPath, out var existing))
-                { existing.Stop(); existing.Dispose(); }
+                {
+                    existing.Stop();
+                    existing.Dispose();
+                }
 
-                var t = new System.Timers.Timer(_config.DebounceMs) { AutoReset = false };
-                t.Elapsed += (_, _) => _ = EnqueueUploadAsync(e.FullPath);
+                var t = new System.Timers.Timer(debounceMs) { AutoReset = false };
+                var fullPath = e.FullPath;
+                t.Elapsed += (_, _) =>
+                {
+                    lock (_timerLock)
+                    {
+                        if (_debounceTimers.TryGetValue(fullPath, out var current) && ReferenceEquals(current, t))
+                        {
+                            _debounceTimers.Remove(fullPath);
+                        }
+                        try { t.Dispose(); } catch { }
+                    }
+                    if (!_disposed)
+                    {
+                        TrackTask(EnqueueUploadAsync(fullPath));
+                    }
+                };
                 t.Start();
-                _debounceTimers[e.FullPath] = t;
+                _debounceTimers[fullPath] = t;
             }
         }
 
         public void RetryJob(UploadJob original)
         {
+            if (_disposed) return;
+
             lock (_jobLock)
             {
-                if (original.Status == UploadStatus.Queued || original.Status == UploadStatus.Uploading) return;
+                if (original.Status == UploadStatus.Queued || original.Status == UploadStatus.Uploading)
+                    return;
 
-                if (original.IsSnapshot && !File.Exists(original.FilePath) &&
-                    !string.IsNullOrWhiteSpace(original.SourcePath) && File.Exists(original.SourcePath))
+                // If the previous worker for this job is still unwinding from cancellation,
+                // mark it for deferred retry instead of disposing its CTS mid-flight!
+                if (_activeJobWorkers.Contains(original))
                 {
-                    try
-                    {
-                        var (recreatedSnapshot, hash, sizeBytes) = CreateSnapshotAndHash(original.SourcePath);
-                        original.FilePath = recreatedSnapshot;
-                        original.ContentHash = hash;
-                        original.FileSizeBytes = sizeBytes;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[RedfurSync] Failed to re-create snapshot on retry: {ex.Message}");
-                    }
+                    _pendingRetries.Add(original);
+                    return;
                 }
 
                 var prevCts = original.Cts;
-                original.Cts = new CancellationTokenSource();
+                original.Cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
                 try { prevCts.Dispose(); } catch { }
+
                 original.Status = UploadStatus.Queued;
                 original.Progress = 0f;
                 original.ErrorMessage = string.Empty;
@@ -606,15 +761,16 @@ namespace RedfurSync
             NotifyChanged();
 
             if (original.IsUpdate)
-                _ = ProcessUpdateDownloadAsync(original);
+                TrackTask(ProcessUpdateDownloadAsync(original));
             else
-                _ = ProcessUploadAsync(original);
+                TrackTask(ProcessUploadAsync(original));
         }
 
         public void CancelJob(UploadJob job)
         {
             lock (_jobLock)
             {
+                _pendingRetries.Remove(job);
                 try { job.Cts.Cancel(); } catch (ObjectDisposedException) { }
                 job.Status = UploadStatus.Cancelled;
             }
@@ -656,6 +812,11 @@ namespace RedfurSync
                 var hashHex = Convert.ToHexString(hashBytes).ToLowerInvariant();
                 return (snapshotPath, hashHex, totalBytes);
             }
+            catch
+            {
+                try { if (File.Exists(snapshotPath)) File.Delete(snapshotPath); } catch { }
+                throw;
+            }
             finally
             {
                 System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
@@ -679,17 +840,18 @@ namespace RedfurSync
             lock (_hashLock)
             {
                 _lastFileHashes[job.SourcePath] = syncedHash;
-                _config.SyncedFileHashes[job.SourcePath] = syncedHash;
             }
+            _config.WithLock(cfg => cfg.SyncedFileHashes[job.SourcePath] = syncedHash);
             _saveConfig(_config);
         }
 
         internal Task EnqueueFileForTestAsync(string filePath) => EnqueueUploadAsync(filePath);
 
-        private async Task EnqueueUploadAsync(string filePath)
+        private async Task EnqueueUploadAsync(string filePath, int lockDeferAttempt = 0)
         {
+            if (_disposed) return;
+
             UploadJob job;
-            int currentJobCount;
 
             lock (_jobLock)
             {
@@ -701,7 +863,8 @@ namespace RedfurSync
             }
 
             int lockWaitRetries = 0;
-            using var lockWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var lockWaitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+            lockWaitCts.CancelAfter(TimeSpan.FromSeconds(30));
             while (IsFileLocked(filePath) && lockWaitRetries < 5)
             {
                 try { await Task.Delay(2000, lockWaitCts.Token).ConfigureAwait(false); }
@@ -709,9 +872,28 @@ namespace RedfurSync
                 lockWaitRetries++;
             }
 
+            if (_disposed) return;
+
             if (IsFileLocked(filePath))
             {
-                Console.WriteLine($"[RedfurSync] File {Path.GetFileName(filePath)} is persistently locked. Deferring.");
+                if (lockDeferAttempt < 3)
+                {
+                    int backoffMs = 10000 * (lockDeferAttempt + 1);
+                    Console.WriteLine($"[RedfurSync] File {Path.GetFileName(filePath)} is locked; retrying in {backoffMs / 1000}s (attempt {lockDeferAttempt + 1}/3).");
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(backoffMs, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (!_disposed) await EnqueueUploadAsync(filePath, lockDeferAttempt + 1).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                    }));
+                }
+                else
+                {
+                    Console.WriteLine($"[RedfurSync] File {Path.GetFileName(filePath)} remained locked after 3 deferred retries.");
+                }
                 return;
             }
 
@@ -736,6 +918,12 @@ namespace RedfurSync
                 return;
             }
 
+            if (_disposed)
+            {
+                try { File.Delete(snapshotPath); } catch { }
+                return;
+            }
+
             lock (_hashLock)
             {
                 if (!string.IsNullOrEmpty(currentHash))
@@ -744,7 +932,7 @@ namespace RedfurSync
                     {
                         Console.WriteLine($"[RedfurSync] {Path.GetFileName(filePath)} contents have not changed. Ignoring.");
                         try { File.Delete(snapshotPath); } catch { }
-                        return; 
+                        return;
                     }
                 }
             }
@@ -763,28 +951,28 @@ namespace RedfurSync
 
                 job = new UploadJob
                 {
-                    FilePath       = snapshotPath,
-                    SourcePath     = filePath,
-                    ContentHash    = currentHash,
-                    IsSnapshot     = true,
-                    FileName       = Path.GetFileName(filePath),
-                    FileSizeBytes  = snapshotSize,
-                    QueuedAt       = DateTime.Now,
-                    RetryCount     = 0
+                    FilePath = snapshotPath,
+                    SourcePath = filePath,
+                    ContentHash = currentHash,
+                    IsSnapshot = true,
+                    FileName = Path.GetFileName(filePath),
+                    FileSizeBytes = snapshotSize,
+                    QueuedAt = DateTime.Now,
+                    RetryCount = 0,
+                    Cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token)
                 };
 
                 PruneOldJobs();
                 Jobs.Add(job);
-                currentJobCount = Jobs.Count;
             }
 
             NotifyChanged();
-            _ = ProcessUploadAsync(job);
+            TrackTask(ProcessUploadAsync(job));
         }
 
         private async Task EnqueuePendingSourceAsync(UploadJob job)
         {
-            if (string.IsNullOrWhiteSpace(job.SourcePath)) return;
+            if (_disposed || string.IsNullOrWhiteSpace(job.SourcePath)) return;
 
             lock (_jobLock)
             {
@@ -794,177 +982,273 @@ namespace RedfurSync
             await EnqueueUploadAsync(job.SourcePath).ConfigureAwait(false);
         }
 
+        private static string ComputeKioskPayloadDigest(
+            IReadOnlyList<KioskObservation> kiosks,
+            IReadOnlyDictionary<int, string>? knownGuilds)
+        {
+            var sb = new StringBuilder(kiosks.Count * 64);
+            foreach (var k in kiosks.OrderBy(x => x.Trader, StringComparer.OrdinalIgnoreCase))
+            {
+                sb.Append(k.Trader).Append('|').Append(k.GuildId).Append('|').Append(k.GuildName)
+                  .Append('|').Append(k.Timestamp).Append('\n');
+            }
+            if (knownGuilds != null)
+            {
+                foreach (var kv in knownGuilds.OrderBy(x => x.Key))
+                {
+                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
+                }
+            }
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+            return Convert.ToHexString(hash);
+        }
+
         private async Task ProcessUploadAsync(UploadJob job)
         {
-            _onStatus($"Dispatching {job.FileName}...");
-            bool success = false;
-            int uploadRetries = 0;
-            const int maxUploadRetries = 3; 
-
-            bool isSales = MasterMerchantSaleScanner.IsSalesFile(job.FileName);
-            bool isFissal = FissalRelayScanner.IsFissalRelayFile(job.FileName);
-
-            if (isSales)
+            lock (_jobLock)
             {
-                try
+                if (_disposed) return;
+                if (!_activeJobWorkers.Add(job)) return;
+            }
+
+            try
+            {
+                _onStatus($"Dispatching {job.FileName}...");
+
+                // Recreate snapshot off the UI thread if this is a retry whose previous snapshot was cleaned up
+                if (job.IsSnapshot && !File.Exists(job.FilePath) &&
+                    !string.IsNullOrWhiteSpace(job.SourcePath) && File.Exists(job.SourcePath))
                 {
-                    await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<string> saleIds;
                     try
                     {
-                        saleIds = MasterMerchantSaleScanner.ReadSaleIds(job.FilePath);
+                        await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                        try
+                        {
+                            var (recreatedSnapshot, hash, sizeBytes) = CreateSnapshotAndHash(job.SourcePath);
+                            job.FilePath = recreatedSnapshot;
+                            job.ContentHash = hash;
+                            job.FileSizeBytes = sizeBytes;
+                        }
+                        finally
+                        {
+                            _diskScanThrottle.Release();
+                        }
+                    }
+                    catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
+                    {
+                        job.Status = UploadStatus.Cancelled;
+                        NotifyChanged();
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        job.ErrorMessage = $"Failed to recreate snapshot: {ex.Message}";
+                        job.Status = UploadStatus.Failed;
+                        NotifyChanged();
+                        return;
+                    }
+                }
+
+                bool success = false;
+                int uploadRetries = 0;
+                const int maxUploadRetries = 3;
+
+                bool isSales = MasterMerchantSaleScanner.IsSalesFile(job.FileName);
+                bool isFissal = FissalRelayScanner.IsFissalRelayFile(job.FileName);
+
+                if (isSales)
+                {
+                    try
+                    {
+                        await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                        IReadOnlyList<string> saleIds;
+                        try
+                        {
+                            saleIds = MasterMerchantSaleScanner.ReadSaleIds(job.FilePath, cancellationToken: job.Cts.Token);
+                        }
+                        finally
+                        {
+                            _diskScanThrottle.Release();
+                        }
+
+                        if (saleIds.Count > 0 && !job.Cts.Token.IsCancellationRequested)
+                        {
+                            _onStatus($"Comparing {saleIds.Count:N0} sales in {job.FileName}...");
+                            var missing = await _uploader.GetMissingSaleIdsAsync(saleIds, job.Cts.Token).ConfigureAwait(false);
+                            if (missing is { Count: 0 })
+                            {
+                                job.Progress = 1f;
+                                job.Status = UploadStatus.Done;
+                                job.ErrorMessage = "No upload needed; every sale is already stored by Redfur.";
+                                RecordSuccessfulSync(job);
+                                CleanupSnapshot(job);
+                                NotifyChanged();
+                                _onStatus($"{job.FileName} is already synchronized.");
+                                await EnqueuePendingSourceAsync(job).ConfigureAwait(false);
+                                return;
+                            }
+                            if (missing is { Count: > 0 })
+                            {
+                                _onStatus($"{missing.Count:N0} new sale(s) found; sending the source file safely...");
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
+                    {
+                        // fall through to cancelled handling
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RedfurSync] Sale comparison skipped for {job.FileName}: {ex.Message}");
+                    }
+                }
+                else if (isFissal && !_config.IsAnonymousToken)
+                {
+                    try
+                    {
+                        await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                        IReadOnlyList<KioskObservation> kiosks;
+                        IReadOnlyDictionary<int, string> knownGuilds;
+                        try
+                        {
+                            (kiosks, knownGuilds) = KioskReconScanner.ReadKiosksAndKnownGuilds(job.FilePath);
+                        }
+                        finally
+                        {
+                            _diskScanThrottle.Release();
+                        }
+
+                        if (kiosks.Count > 0 && !job.Cts.Token.IsCancellationRequested)
+                        {
+                            var digest = ComputeKioskPayloadDigest(kiosks, knownGuilds);
+                            bool digestChanged;
+                            lock (_hashLock)
+                            {
+                                digestChanged = !string.Equals(_lastKioskDigest, digest, StringComparison.Ordinal);
+                            }
+
+                            if (digestChanged)
+                            {
+                                _onStatus($"Syncing {kiosks.Count} ground recon kiosk(s)...");
+                                bool kioskOk = await _uploader.UploadKioskObservationsAsync(kiosks, job.Cts.Token, knownGuilds).ConfigureAwait(false);
+                                if (kioskOk)
+                                {
+                                    lock (_hashLock) _lastKioskDigest = digest;
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RedfurSync] Kiosk recon scan skipped for {job.FileName}: {ex.Message}");
+                    }
+                }
+
+                while (uploadRetries < maxUploadRetries && !success && !job.Cts.Token.IsCancellationRequested)
+                {
+                    job.Status = UploadStatus.Queued;
+                    NotifyChanged();
+
+                    try
+                    {
+                        await _uploadThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        if (job.Cts.Token.IsCancellationRequested) break;
+
+                        job.Status = UploadStatus.Uploading;
+                        NotifyChanged();
+
+                        success = await _uploader.UploadAsync(job).ConfigureAwait(false);
                     }
                     finally
                     {
-                        _diskScanThrottle.Release();
+                        _uploadThrottle.Release();
                     }
 
-                    if (saleIds.Count > 0)
+                    if (!success && !job.Cts.Token.IsCancellationRequested)
                     {
-                        _onStatus($"Comparing {saleIds.Count:N0} sales in {job.FileName}...");
-                        var missing = await _uploader.GetMissingSaleIdsAsync(saleIds, job.Cts.Token).ConfigureAwait(false);
-                        if (missing is { Count: 0 })
+                        uploadRetries++;
+                        job.Status = UploadStatus.Queued;
+                        if (string.IsNullOrWhiteSpace(job.ErrorMessage))
+                            job.ErrorMessage = "Transmission failed.";
+
+                        NotifyChanged();
+
+                        try { await Task.Delay(3000 * uploadRetries, job.Cts.Token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { break; }
+
+                        int lockWait = 0;
+                        while (IsFileLocked(job.FilePath) && lockWait < 6 && !job.Cts.Token.IsCancellationRequested)
                         {
-                            job.Progress = 1f;
-                            job.Status = UploadStatus.Done;
-                            job.ErrorMessage = "No upload needed; every sale is already stored by Redfur.";
-                            RecordSuccessfulSync(job);
-                            CleanupSnapshot(job);
-                            NotifyChanged();
-                            _onStatus($"{job.FileName} is already synchronized.");
-                            await EnqueuePendingSourceAsync(job).ConfigureAwait(false);
-                            return;
-                        }
-                        if (missing is { Count: > 0 })
-                        {
-                            _onStatus($"{missing.Count:N0} new sale(s) found; sending the source file safely...");
+                            try { await Task.Delay(2000, job.Cts.Token).ConfigureAwait(false); }
+                            catch (OperationCanceledException) { break; }
+                            lockWait++;
                         }
                     }
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RedfurSync] Sale comparison skipped for {job.FileName}: {ex.Message}");
-                }
-            }
-            else if (isFissal && !_config.IsAnonymousToken)
-            {
-                try
-                {
-                    await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<KioskObservation> kiosks;
-                    IReadOnlyDictionary<int, string> knownGuilds;
-                    try
-                    {
-                        (kiosks, knownGuilds) = KioskReconScanner.ReadKiosksAndKnownGuilds(job.FilePath);
-                    }
-                    finally
-                    {
-                        _diskScanThrottle.Release();
-                    }
 
-                    if (kiosks.Count > 0)
-                    {
-                        _onStatus($"Syncing {kiosks.Count} ground recon kiosk(s)...");
-                        await _uploader.UploadKioskObservationsAsync(kiosks, job.Cts.Token, knownGuilds).ConfigureAwait(false);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RedfurSync] Kiosk recon scan skipped for {job.FileName}: {ex.Message}");
-                }
-            }
+                if (job.Cts.Token.IsCancellationRequested)
+                    job.Status = UploadStatus.Cancelled;
+                else
+                    job.Status = success ? UploadStatus.Done : UploadStatus.Failed;
 
-            while (uploadRetries < maxUploadRetries && !success && !job.Cts.Token.IsCancellationRequested)
-            {
-                job.Status = UploadStatus.Queued;
+                // Reclaim the spool file before announcing the terminal status, so no observer
+                // ever sees a finished job whose snapshot is still on disk.
+                if (success)
+                {
+                    RecordSuccessfulSync(job);
+                }
+                CleanupSnapshot(job);
+
                 NotifyChanged();
 
-                try
+                if (success)
                 {
-                    await _uploadThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                try
-                {
-                    if (job.Cts.Token.IsCancellationRequested) break;
-
-                    job.Status = UploadStatus.Uploading;
-                    NotifyChanged();
-
-                    success = await _uploader.UploadAsync(job).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _uploadThrottle.Release();
-                }
-
-                if (!success && !job.Cts.Token.IsCancellationRequested)
-                {
-                    uploadRetries++;
-                    job.Status = UploadStatus.Queued;
-                    // [Req 2] Do not overwrite the actual error message
-                    if (string.IsNullOrWhiteSpace(job.ErrorMessage))
-                        job.ErrorMessage = _uploader.LastError ?? "Transmission failed.";
-                    
-                    NotifyChanged();
-                    
-                    try { await Task.Delay(3000 * uploadRetries, job.Cts.Token).ConfigureAwait(false); }
-                    catch (TaskCanceledException) { break; }
-                    
-                    int lockWait = 0;
-                    while (IsFileLocked(job.FilePath) && lockWait < 6 && !job.Cts.Token.IsCancellationRequested)
+                    Console.WriteLine($"[RedfurSync] ✦ {job.FileName} uploaded successfully.");
+                    _onStatus($"{job.FileName} delivered!");
+                    if (_raffleSyncScheduled && !_disposed)
                     {
-                        try { await Task.Delay(2000, job.Cts.Token).ConfigureAwait(false); }
-                        catch (TaskCanceledException) { break; }
-                        lockWait++;
+                        TrackTask(Task.Run(async () =>
+                        {
+                            try { await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false); }
+                            catch { /* best-effort event-driven sync */ }
+                        }));
                     }
                 }
-            }
-
-            if (job.Cts.Token.IsCancellationRequested)
-                job.Status = UploadStatus.Cancelled;
-            else
-                job.Status = success ? UploadStatus.Done : UploadStatus.Failed;
-
-            // Reclaim the spool file before announcing the terminal status, so no observer
-            // ever sees a finished job whose snapshot is still on disk.
-            if (success)
-            {
-                RecordSuccessfulSync(job);
-            }
-            CleanupSnapshot(job);
-
-            NotifyChanged();
-
-            if (success)
-            {
-                Console.WriteLine($"[RedfurSync] ✦ {job.FileName} uploaded successfully.");
-                _onStatus($"{job.FileName} delivered!");
-                if (_raffleSyncScheduled)
+                else if (job.Status == UploadStatus.Cancelled)
                 {
-                    _ = Task.Run(async () =>
-                    {
-                        try { await SyncRaffleManifestAsync().ConfigureAwait(false); }
-                        catch { /* best-effort event-driven sync */ }
-                    });
+                    _onStatus("Transmission aborted.");
                 }
-            }
-            else if (job.Status == UploadStatus.Cancelled)
-            {
-                _onStatus("Transmission aborted.");
-            }
-            else
-            {
-                _onStatus($"Transmission failed: {job.FileName}");
-            }
+                else
+                {
+                    _onStatus($"Transmission failed: {job.FileName}");
+                }
 
-            await EnqueuePendingSourceAsync(job).ConfigureAwait(false);
+                await EnqueuePendingSourceAsync(job).ConfigureAwait(false);
+            }
+            finally
+            {
+                bool shouldRetry;
+                lock (_jobLock)
+                {
+                    _activeJobWorkers.Remove(job);
+                    shouldRetry = !_disposed && _pendingRetries.Remove(job);
+                }
+                if (shouldRetry)
+                    RetryJob(job);
+            }
         }
-        
+
         internal static bool IsFileLocked(string filePath)
         {
             try
@@ -993,9 +1277,8 @@ namespace RedfurSync
 
             foreach (var job in sortedJobs)
             {
-                // [Req 4] Group by Day
-                bool isNewGroup = groupStartTime == null || 
-                                  job.QueuedAt.Date != groupStartTime.Value.Date || 
+                bool isNewGroup = groupStartTime == null ||
+                                  job.QueuedAt.Date != groupStartTime.Value.Date ||
                                   (lastWasUpdate.HasValue && lastWasUpdate.Value != job.IsUpdate);
 
                 if (isNewGroup || currentGroup == null)
@@ -1008,8 +1291,8 @@ namespace RedfurSync
                 lastWasUpdate = job.IsUpdate;
             }
 
-            int maxLogs = AppConfig.Instance.MaxLogsKept;
-            
+            int maxLogs = Math.Clamp(_config.MaxLogsKept, 1, 100);
+
             if (groups.Count > maxLogs)
             {
                 int groupsToRemove = groups.Count - maxLogs;
@@ -1017,7 +1300,8 @@ namespace RedfurSync
                 {
                     foreach (var jobToRemove in groups[i])
                     {
-                        if (jobToRemove.Status is UploadStatus.Done or UploadStatus.Failed or UploadStatus.Cancelled)
+                        if (jobToRemove.Status is UploadStatus.Done or UploadStatus.Failed or UploadStatus.Cancelled
+                            && !_activeJobWorkers.Contains(jobToRemove))
                         {
                             CleanupSnapshot(jobToRemove);
                             Jobs.Remove(jobToRemove);
@@ -1034,20 +1318,28 @@ namespace RedfurSync
                 _jobVersion++;
                 _jobsSnapshot = Jobs.ToImmutableArray();
             }
-            JobsChanged?.Invoke();
+            if (!_disposed)
+                JobsChanged?.Invoke();
         }
 
         public async Task<bool> SyncRaffleManifestAsync(CancellationToken ct = default)
         {
-            if (!await _raffleSyncLock.WaitAsync(0, ct)) return false;
+            if (_disposed) return false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            if (!await _raffleSyncLock.WaitAsync(0, linked.Token).ConfigureAwait(false)) return false;
             try
             {
+                if (_disposed) return false;
                 var esoBase = WatchRootProvider();
-                return await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, ct);
+                return await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
             }
             catch (Exception ex)
             {
-                _onStatus($"[Raffle] Sync error: {ex.Message}");
+                if (!_disposed) _onStatus($"[Raffle] Sync error: {ex.Message}");
                 return false;
             }
             finally
@@ -1056,29 +1348,75 @@ namespace RedfurSync
             }
         }
 
+        private void BeginShutdown()
+        {
+            _disposed = true;
+            try { _lifetimeCts.Cancel(); } catch { }
+
+            lock (_timerLock)
+            {
+                try { _updateTimer.Stop(); _updateTimer.Dispose(); } catch { }
+                try { _raffleTimer.Stop(); _raffleTimer.Dispose(); } catch { }
+                foreach (var t in _debounceTimers.Values)
+                {
+                    try { t.Stop(); t.Dispose(); } catch { }
+                }
+                _debounceTimers.Clear();
+            }
+
+            lock (_watcherLock)
+            {
+                foreach (var w in _watchers)
+                {
+                    try { w.EnableRaisingEvents = false; w.Dispose(); } catch { }
+                }
+                _watchers.Clear();
+            }
+
+            lock (_jobLock)
+            {
+                _pendingRetries.Clear();
+                foreach (var job in Jobs.Where(job => job.Status is UploadStatus.Queued or UploadStatus.Uploading))
+                {
+                    try { job.Cts.Cancel(); } catch (ObjectDisposedException) { }
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_disposed) return;
+            BeginShutdown();
+
+            var pending = _trackedTasks.Keys.ToArray();
+            if (pending.Length > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                }
+                catch { }
+            }
+
+            _uploader.Dispose();
+            _lifetimeCts.Dispose();
+        }
+
         public void Dispose()
         {
             if (_disposed) return;
-            _disposed = true;
+            BeginShutdown();
 
-            _updateTimer.Stop();
-            _updateTimer.Dispose();
-            _raffleTimer.Stop();
-            _raffleTimer.Dispose();
-            _raffleSyncLock.Dispose();
-            foreach (var w in _watchers) w.Dispose();
-            _watchers.Clear();
-            lock (_timerLock)
+            var pending = _trackedTasks.Keys.ToArray();
+            if (pending.Length > 0)
             {
-                foreach (var t in _debounceTimers.Values) { t.Stop(); t.Dispose(); }
-                _debounceTimers.Clear();
+                try { Task.WaitAll(pending, TimeSpan.FromMilliseconds(500)); } catch { }
             }
-            lock (_jobLock)
-            {
-                foreach (var job in Jobs.Where(job => job.Status is UploadStatus.Queued or UploadStatus.Uploading))
-                    job.Cts.Cancel();
-            }
+
+            // Do not dispose SemaphoreSlim instances synchronously while background continuations may still release them;
+            // only dispose _uploader and _lifetimeCts after cancellation/drain.
             _uploader.Dispose();
+            _lifetimeCts.Dispose();
         }
     }
 }

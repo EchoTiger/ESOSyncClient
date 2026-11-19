@@ -238,7 +238,7 @@ public sealed class UpdateTrustAndHandshakeTests : IDisposable
         };
         using var uploader = new UploadService(config, FakeHttpMessageHandler.Returning(HttpStatusCode.OK), handler);
 
-        var payload = await uploader.CheckForUpdateAsync("1.9.5");
+        var payload = await uploader.CheckForUpdateAsync("1.9.5", TestContext.Current.CancellationToken);
 
         Assert.Null(payload);
         Assert.Contains(".sig", uploader.LastError ?? string.Empty, StringComparison.OrdinalIgnoreCase);
@@ -284,14 +284,14 @@ public sealed class UpdateTrustAndHandshakeTests : IDisposable
         };
         using var uploader = new UploadService(config, FakeHttpMessageHandler.Returning(HttpStatusCode.OK), handler);
 
-        var blocked = await uploader.CheckForUpdateAsync("1.9.6");
+        var blocked = await uploader.CheckForUpdateAsync("1.9.6", TestContext.Current.CancellationToken);
         Assert.Null(blocked);
         Assert.Contains("Manual update required", uploader.LastError ?? string.Empty, StringComparison.Ordinal);
         Assert.Equal(80, config.LastVerifiedSequence);
         Assert.Contains(rotatedPubB64, config.ExtraTrustedKeysB64);
         Assert.Contains("deadbeef00000000", config.RevokedKeyIds);
 
-        var allowed = await uploader.CheckForUpdateAsync("2.0.0");
+        var allowed = await uploader.CheckForUpdateAsync("2.0.0", TestContext.Current.CancellationToken);
         Assert.NotNull(allowed);
         Assert.Equal("2.5.0", allowed!.Version);
     }

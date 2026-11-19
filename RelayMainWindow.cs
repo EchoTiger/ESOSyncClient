@@ -111,11 +111,6 @@ namespace RedfurSync
         // Top-level layout
         private DoubleBufferedTableLayoutPanel _rootLayout = null!;
         private DoubleBufferedTableLayoutPanel _headerConsole = null!;
-        private Label _titleMarkLabel = new();
-        private Label _titleTextLabel = new();
-        private Label _titleThemeBadge = new();
-        private Label _titleStatusLabel = new();
-        private Label _messageBoardLabel = new();
         private string _messageBoardText = "All guild trader lines & bank deposits verified • Watching ESO";
         private Color _messageBoardColor = CGreen;
         private Panel _navRail = null!;
@@ -146,7 +141,11 @@ namespace RedfurSync
         private System.Collections.Immutable.ImmutableArray<UploadJob> _cachedPaintJobs = System.Collections.Immutable.ImmutableArray<UploadJob>.Empty;
         private bool _cachedHasActiveUpload = false;
         private float _lastAppliedTextScale = 1f;
-        private readonly Dictionary<Control, (FontFamily family, float basePxAt1x, FontStyle style)> _baseControlFonts = new();
+        private readonly Dictionary<Control, (string familyName, float basePxAt1x, FontStyle style)> _baseControlFonts = new();
+        private volatile bool _isWindowActiveVisible;
+        private int _readinessCheckInFlight;
+        private System.Windows.Forms.Timer? _scaleSaveTimer;
+        private bool _suppressFidelityEvent;
 
         // Nav buttons
         private readonly List<(string id, Panel panel, Button btn, Panel viewPanel)> _navItems = new();
@@ -391,14 +390,18 @@ namespace RedfurSync
             int initialH = (int)(baseH * _scale);
 
             var activeScreen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
+            int minW = (int)(920 * _scale);
+            int minH = (int)(580 * _scale);
             if (activeScreen != null)
             {
                 var work = activeScreen.WorkingArea;
                 if (initialW > work.Width * 0.94f) initialW = (int)(work.Width * 0.94f);
                 if (initialH > work.Height * 0.94f) initialH = (int)(work.Height * 0.94f);
+                minW = Math.Min(minW, Math.Max(480, work.Width - 16));
+                minH = Math.Min(minH, Math.Max(360, work.Height - 16));
             }
 
-            MinimumSize = new Size((int)(920 * _scale), (int)(580 * _scale));
+            MinimumSize = new Size(minW, minH);
             Size = new Size(initialW, initialH);
 
             FissalTheme.SetTheme(AppConfig.Instance.Theme);
@@ -418,9 +421,11 @@ namespace RedfurSync
             _watcher.JobsChanged += OnWatcherJobsChanged;
             _watcher.ConnectionChecked += OnWatcherConnectionChecked;
             FissalTheme.ThemeChanged += OnGlobalThemeChanged;
+            AppConfig.SettingsChanged += OnAppConfigSettingsChanged;
 
             Shown += (_, _) =>
             {
+                _isWindowActiveVisible = Visible && WindowState != FormWindowState.Minimized;
                 RefreshAllViews();
                 SeedInitialTelemetry();
                 ApplyDarkModeScrollbars();
@@ -491,8 +496,9 @@ namespace RedfurSync
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
+            _isWindowActiveVisible = !IsDisposed && IsHandleCreated && Visible && WindowState != FormWindowState.Minimized;
             UpdateIdleTimerInterval();
-            if (Visible && WindowState != FormWindowState.Minimized && _lastRenderedJobVersion != _watcher.CurrentJobVersion)
+            if (_isWindowActiveVisible && Interlocked.Read(ref _lastRenderedJobVersion) != _watcher.CurrentJobVersion)
             {
                 RefreshSyncView();
             }
@@ -501,6 +507,7 @@ namespace RedfurSync
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            _isWindowActiveVisible = !IsDisposed && IsHandleCreated && Visible && WindowState != FormWindowState.Minimized;
             UpdateIdleTimerInterval();
         }
 
@@ -508,7 +515,10 @@ namespace RedfurSync
         {
             if (disposing)
             {
+                _isWindowActiveVisible = false;
                 _syncCoalesceTimer?.Dispose();
+                _scaleSaveTimer?.Stop();
+                _scaleSaveTimer?.Dispose();
                 _animTimer?.Stop();
                 _animTimer?.Dispose();
                 _winToolTip?.Dispose();
@@ -523,15 +533,53 @@ namespace RedfurSync
                 _watcher.JobsChanged -= OnWatcherJobsChanged;
                 _watcher.ConnectionChecked -= OnWatcherConnectionChecked;
                 FissalTheme.ThemeChanged -= OnGlobalThemeChanged;
+                AppConfig.SettingsChanged -= OnAppConfigSettingsChanged;
             }
             base.Dispose(disposing);
         }
 
-        public void NavigateToTab(string tabId)
+        private void OnAppConfigSettingsChanged()
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(() => NavigateToTab(tabId));
+                try { BeginInvoke(OnAppConfigSettingsChanged); } catch { }
+                return;
+            }
+
+            var cfg = AppConfig.Instance;
+            if (_fidelityCombo != null && !_fidelityCombo.IsDisposed)
+            {
+                int idx = (int)cfg.VisualFidelity;
+                if (idx >= 0 && idx < _fidelityCombo.Items.Count && _fidelityCombo.SelectedIndex != idx)
+                {
+                    _suppressFidelityEvent = true;
+                    try { _fidelityCombo.SelectedIndex = idx; }
+                    finally { _suppressFidelityEvent = false; }
+                }
+            }
+            if (_scaleTrackBar != null && !_scaleTrackBar.IsDisposed)
+            {
+                int scaleVal = Math.Clamp((int)Math.Round(cfg.AppScale * 100), _scaleTrackBar.Minimum, _scaleTrackBar.Maximum);
+                if (_scaleTrackBar.Value != scaleVal)
+                {
+                    _scaleTrackBar.Value = scaleVal;
+                    if (_scaleValueLabel != null && !_scaleValueLabel.IsDisposed)
+                        _scaleValueLabel.Text = $"{scaleVal}%";
+                }
+            }
+            ApplyDynamicTextScale();
+            RefreshPreferencesControls();
+            UpdateIdleTimerInterval();
+        }
+
+        public void NavigateToTab(string tabId)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                if (!IsHandleCreated) return;
+                try { BeginInvoke(() => NavigateToTab(tabId)); } catch { }
                 return;
             }
             SwitchTab(tabId);
@@ -539,7 +587,7 @@ namespace RedfurSync
             {
                 Show();
             }
-            if (tabId == "sync" && _lastRenderedJobVersion != _watcher.CurrentJobVersion)
+            if (tabId == "sync" && Interlocked.Read(ref _lastRenderedJobVersion) != _watcher.CurrentJobVersion)
             {
                 RefreshSyncView();
             }
@@ -552,16 +600,6 @@ namespace RedfurSync
             BringToFront();
             TopMost = false;
             try { SetForegroundWindow(Handle); } catch { }
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED: Paints all descendants using double-buffering
-                return cp;
-            }
         }
 
         // ── Window Resizing & Frame Handling ─────────────────────────────────
@@ -1098,7 +1136,7 @@ namespace RedfurSync
                 g.DrawString($"v{RelayVersion.Current} • WIN-X64", f2, b2, (int)(8 * _scale), (int)(24 * _scale));
 
                 bool isAnon = AppConfig.Instance.IsAnonymousToken;
-                bool isPaired = (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) && !isAnon) || !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey);
+                bool isPaired = AppConfig.Instance.IsVerifiedPaired;
                 string badgeStatus = isAnon ? "● ANON (BANK)" : (!isPaired ? "● UNPAIRED" : (_isConnected ? "● ONLINE" : "● OFFLINE"));
                 Color badgeCol = (isAnon || !isPaired) ? CWarn : (_isConnected ? CGreen : CBarFail);
 
@@ -1713,7 +1751,7 @@ namespace RedfurSync
                     var statusBefore = AddonInstallerService.CheckAddonInstallStatus(resolvedLive);
                     if (statusBefore.State != AddonInstallState.UpToDate)
                     {
-                        await Task.Run(() => AddonInstallerService.InstallOrUpdateAddon(resolvedLive, out _));
+                        await AddonInstallerService.InstallOrUpdateAddonAsync(resolvedLive);
                     }
                     if (!statusBefore.LibHistoireInstalled)
                     {
@@ -1723,6 +1761,7 @@ namespace RedfurSync
                     {
                         await AddonInstallerService.DownloadAndInstallDependencyAsync(resolvedLive, "LibAddonMenu-2.0", AddonInstallerService.LibAddonMenuDownloadUrl);
                     }
+                    if (IsDisposed) return;
                     _lastReadinessCheckUtc = DateTime.MinValue;
                     RefreshAddonView();
                     RefreshSetupView();
@@ -1731,7 +1770,8 @@ namespace RedfurSync
                 }
                 finally
                 {
-                    _btnSyncReadinessAction.Enabled = true;
+                    if (!IsDisposed && _btnSyncReadinessAction != null && !_btnSyncReadinessAction.IsDisposed)
+                        _btnSyncReadinessAction.Enabled = true;
                 }
             }
         }
@@ -1739,55 +1779,89 @@ namespace RedfurSync
         private void UpdateSyncReadinessAndMetrics(bool forceDiskCheck = false)
         {
             var nowUtc = DateTime.UtcNow;
-            if (forceDiskCheck || (nowUtc - _lastReadinessCheckUtc).TotalSeconds >= 30)
+            if ((forceDiskCheck || (nowUtc - _lastReadinessCheckUtc).TotalSeconds >= 30)
+                && Interlocked.CompareExchange(ref _readinessCheckInFlight, 1, 0) == 0)
             {
                 _lastReadinessCheckUtc = nowUtc;
-                var status = AddonInstallerService.CheckAddonInstallStatus();
-                string addonVer = status.InstalledVersion != null ? $"v{status.InstalledVersion}" : "Missing";
-                string lhTag = status.LibHistoireInstalled ? "LibHistoire ✓" : "LibHistoire Missing";
-                _cachedAddonMetricsPart = status.EsoLiveFound
-                    ? $"Addon: {addonVer} ({lhTag})"
-                    : "Addon: ESO folder not set";
-
-                if (!_readinessDismissed && _syncReadinessBanner != null && !_syncReadinessBanner.IsDisposed)
+                _ = Task.Run(() =>
                 {
-                    var cfg = AppConfig.Instance;
-                    bool isAnon = cfg.IsAnonymousToken;
-                    bool isPaired = (!string.IsNullOrWhiteSpace(cfg.DeviceToken) && !isAnon) || !string.IsNullOrWhiteSpace(cfg.ApiKey);
+                    AddonStatusResult? status = null;
+                    try
+                    {
+                        status = AddonInstallerService.CheckAddonInstallStatus();
+                    }
+                    catch { }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _readinessCheckInFlight, 0);
+                    }
 
-                    if (!status.EsoLiveFound || status.State == AddonInstallState.NotInstalled || status.State == AddonInstallState.UpdateAvailable || !status.LibHistoireInstalled)
+                    if (status == null || IsDisposed || !IsHandleCreated) return;
+                    try
                     {
-                        _readinessActionMode = "addon";
-                        string issue = !status.EsoLiveFound
-                            ? "⚠ ESO Live folder not located — configure your ESO AddOns path so Fissal can sync."
-                            : status.State == AddonInstallState.NotInstalled
-                                ? "⚠ FissalRelay ESO Addon is not installed yet."
-                                : !status.LibHistoireInstalled
-                                    ? "⚠ LibHistoire is missing — required for in-game guild sales history sync."
-                                    : $"▲ Addon update v{status.LatestVersion} is ready to install.";
-                        _lblSyncReadinessText.Text = issue;
-                        _lblSyncReadinessText.ForeColor = CWarn;
-                        _btnSyncReadinessAction.Text = !status.EsoLiveFound ? "Configure ESO Path →" : "⚡ Install Addon & Dependencies";
-                        _syncReadinessBanner.Visible = true;
+                        BeginInvoke(() => ApplyAddonReadinessStatus(status));
                     }
-                    else if (!isPaired)
-                    {
-                        _readinessActionMode = "pair";
-                        _lblSyncReadinessText.Text = isAnon
-                            ? "● Anonymous Mode (Bank-Only) — Pair a 6-digit Discord code for full sales & raffle credit."
-                            : "⚠ Device Unpaired — Enter your 6-digit Discord pairing code to start syncing.";
-                        _lblSyncReadinessText.ForeColor = CGoldBrt;
-                        _btnSyncReadinessAction.Text = "Pair 6-Digit Code →";
-                        _syncReadinessBanner.Visible = true;
-                    }
-                    else
-                    {
-                        _readinessActionMode = "";
-                        _syncReadinessBanner.Visible = false;
-                    }
+                    catch { }
+                });
+            }
+
+            // Update idle metrics bar on UI thread immediately using latest cached addon info
+            ApplyIdleMetricsText();
+        }
+
+        private void ApplyAddonReadinessStatus(AddonStatusResult status)
+        {
+            if (IsDisposed) return;
+            string addonVer = status.InstalledVersion != null ? $"v{status.InstalledVersion}" : "Missing";
+            string lhTag = status.LibHistoireInstalled ? "LibHistoire ✓" : "LibHistoire Missing";
+            _cachedAddonMetricsPart = status.EsoLiveFound
+                ? $"Addon: {addonVer} ({lhTag})"
+                : "Addon: ESO folder not set";
+
+            if (!_readinessDismissed && _syncReadinessBanner != null && !_syncReadinessBanner.IsDisposed)
+            {
+                var cfg = AppConfig.Instance;
+                bool isAnon = cfg.IsAnonymousToken;
+                bool isPaired = cfg.IsVerifiedPaired;
+
+                if (!status.EsoLiveFound || status.State == AddonInstallState.NotInstalled || status.State == AddonInstallState.UpdateAvailable || !status.LibHistoireInstalled)
+                {
+                    _readinessActionMode = "addon";
+                    string issue = !status.EsoLiveFound
+                        ? "⚠ ESO Live folder not located — configure your ESO AddOns path so Fissal can sync."
+                        : status.State == AddonInstallState.NotInstalled
+                            ? "⚠ FissalRelay ESO Addon is not installed yet."
+                            : !status.LibHistoireInstalled
+                                ? "⚠ LibHistoire is missing — required for in-game guild sales history sync."
+                                : $"▲ Addon update v{status.LatestVersion} is ready to install.";
+                    _lblSyncReadinessText.Text = issue;
+                    _lblSyncReadinessText.ForeColor = CWarn;
+                    _btnSyncReadinessAction.Text = !status.EsoLiveFound ? "Configure ESO Path →" : "⚡ Install Addon & Dependencies";
+                    _syncReadinessBanner.Visible = true;
+                }
+                else if (!isPaired)
+                {
+                    _readinessActionMode = "pair";
+                    _lblSyncReadinessText.Text = isAnon
+                        ? "● Anonymous Mode (Bank-Only) — Pair a 6-digit Discord code for full sales & raffle credit."
+                        : "⚠ Device Unpaired — Enter your 6-digit Discord pairing code to start syncing.";
+                    _lblSyncReadinessText.ForeColor = CGoldBrt;
+                    _btnSyncReadinessAction.Text = "Pair 6-Digit Code →";
+                    _syncReadinessBanner.Visible = true;
+                }
+                else
+                {
+                    _readinessActionMode = "";
+                    _syncReadinessBanner.Visible = false;
                 }
             }
 
+            ApplyIdleMetricsText();
+        }
+
+        private void ApplyIdleMetricsText()
+        {
+            var nowUtc = DateTime.UtcNow;
             string lastSyncText;
             var lastSyncUtc = _watcher.LastCompletedSyncUtc;
             if (lastSyncUtc.HasValue)
@@ -1985,9 +2059,10 @@ namespace RedfurSync
 
         public void LogTelemetry(string tag, string message, Color color)
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(() => LogTelemetry(tag, message, color));
+                try { BeginInvoke(() => LogTelemetry(tag, message, color)); } catch { }
                 return;
             }
             if (_syncLogBox == null || _syncLogBox.IsDisposed) return;
@@ -1999,8 +2074,17 @@ namespace RedfurSync
                 int charIdx = _syncLogBox.GetFirstCharIndexFromLine(50);
                 if (charIdx > 0)
                 {
-                    _syncLogBox.Select(0, charIdx);
-                    _syncLogBox.SelectedText = "";
+                    bool wasReadOnly = _syncLogBox.ReadOnly;
+                    _syncLogBox.ReadOnly = false;
+                    try
+                    {
+                        _syncLogBox.Select(0, charIdx);
+                        _syncLogBox.SelectedText = "";
+                    }
+                    finally
+                    {
+                        _syncLogBox.ReadOnly = wasReadOnly;
+                    }
                 }
             }
 
@@ -2054,19 +2138,20 @@ namespace RedfurSync
 
         private void RefreshSyncView()
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(RefreshSyncView);
+                try { BeginInvoke(RefreshSyncView); } catch { }
                 return;
             }
 
-            if (IsDisposed || !IsHandleCreated || !Visible || WindowState == FormWindowState.Minimized) return;
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
             if (_isRefreshingSyncView) return;
             _isRefreshingSyncView = true;
 
             try
             {
-                _lastRenderedJobVersion = _watcher.CurrentJobVersion;
+                Interlocked.Exchange(ref _lastRenderedJobVersion, _watcher.CurrentJobVersion);
                 var jobs = _watcher.GetJobsSnapshot();
                 _cachedPaintJobs = jobs;
                 int queued = jobs.Count(j => j.Status == UploadStatus.Queued);
@@ -2083,8 +2168,6 @@ namespace RedfurSync
                     _syncStateBadge.ForeColor = CGoldBrt;
                     _messageBoardText = $"Transmitting {uploading} active file{(uploading == 1 ? "" : "s")} ({queued} queued)...";
                     _messageBoardColor = CGoldBrt;
-                    _titleStatusLabel.Text = "⚡ TRANSMITTING TELEMETRY";
-                    _titleStatusLabel.ForeColor = CGoldBrt;
                 }
                 else if (queued > 0)
                 {
@@ -2092,8 +2175,6 @@ namespace RedfurSync
                     _syncStateBadge.ForeColor = CWarn;
                     _messageBoardText = $"Sync Queued: {queued} file{(queued == 1 ? "" : "s")} ready to upload";
                     _messageBoardColor = CWarn;
-                    _titleStatusLabel.Text = "⏳ QUEUED FOR TRANSMISSION";
-                    _titleStatusLabel.ForeColor = CWarn;
                 }
                 else
                 {
@@ -2106,14 +2187,6 @@ namespace RedfurSync
                             ? "Anonymous Mode (Bank-Only) • Pair in Setup for Discord Credit & Full Sync"
                             : "All guild data synchronized • Watching for ESO updates");
                     _messageBoardColor = failed > 0 ? CBarFail : (isAnonMode ? CGoldBrt : CGreen);
-                    _titleStatusLabel.Text = failed > 0 ? "⚠ ATTENTION NEEDED" : (isAnonMode ? "● ANONYMOUS MODE (BANK-ONLY)" : "● CONNECTED TO REDFUR RELAY");
-                    _titleStatusLabel.ForeColor = failed > 0 ? CBarFail : (isAnonMode ? CGoldBrt : CGreen);
-                }
-
-                if (_messageBoardLabel != null)
-                {
-                    _messageBoardLabel.Text = _messageBoardText;
-                    _messageBoardLabel.ForeColor = _messageBoardColor;
                 }
 
                 // Stream batch logging boundary markers
@@ -2318,6 +2391,7 @@ namespace RedfurSync
 
         private SessionCardControls BuildSessionCard(SyncSessionModel session)
         {
+            SessionCardControls controls = null!;
             var card = new DoubleBufferedPanel
             {
                 BackColor = Color.FromArgb(13, 11, 9),
@@ -2330,6 +2404,7 @@ namespace RedfurSync
 
             card.Paint += (s, e) =>
             {
+                var cur = controls?.Session ?? session;
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -2341,7 +2416,7 @@ namespace RedfurSync
                 DrawTerminalMesh(g, bounds, _scale, 7);
 
                 // 2. Status perimeter border
-                Color borderCol = session.AggregateStatus switch
+                Color borderCol = cur.AggregateStatus switch
                 {
                     UploadStatus.Done => Color.FromArgb(100, CGreen),
                     UploadStatus.Uploading => CGoldBrt,
@@ -2354,7 +2429,7 @@ namespace RedfurSync
                     g.DrawRectangle(pen, bounds);
 
                 // 3. Left status crystal pillar & energy flare
-                Color accentCol = session.AggregateStatus switch
+                Color accentCol = cur.AggregateStatus switch
                 {
                     UploadStatus.Done => CGreen,
                     UploadStatus.Uploading => Color.FromArgb(60, 200, 240),
@@ -2366,13 +2441,12 @@ namespace RedfurSync
                 using (var pillarBrush = new SolidBrush(accentCol))
                     g.FillRectangle(pillarBrush, 1, 1, pillarW, card.Height - 2);
 
-                int flareAlpha = session.AggregateStatus == UploadStatus.Uploading ? (int)(50 + 20 * Math.Sin(_animFrame * 0.3f)) : 30;
+                int flareAlpha = cur.AggregateStatus == UploadStatus.Uploading ? (int)(50 + 20 * Math.Sin(_animFrame * 0.3f)) : 30;
                 using (var flareBrush = new SolidBrush(Color.FromArgb(Math.Clamp(flareAlpha, 15, 80), accentCol)))
                     g.FillRectangle(flareBrush, 1 + pillarW, 1, (int)(8 * _scale), card.Height - 2);
 
                 // 4. Dwemer brass chassis corner rivets
                 int rivetOffset = (int)(6 * _scale);
-                int rivetR = Math.Max(2, (int)(1.75f * _scale));
                 DrawCornerRivets(g, card.Width, card.Height, rivetOffset, Color.FromArgb(90, CGoldMid));
             };
 
@@ -2410,16 +2484,17 @@ namespace RedfurSync
 
             headerPanel.Paint += (s, e) =>
             {
+                var cur = controls?.Session ?? session;
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
-                if (IsSessionExpanded(session))
+                if (IsSessionExpanded(cur))
                 {
                     using var divPen = new Pen(Color.FromArgb(70, CGoldMid), 1f);
                     g.DrawLine(divPen, (int)(8 * _scale), headerPanel.Height - 1, headerPanel.Width - (int)(8 * _scale), headerPanel.Height - 1);
                 }
 
-                if (session.AggregateStatus == UploadStatus.Uploading)
+                if (cur.AggregateStatus == UploadStatus.Uploading)
                 {
                     int barH = Math.Max(3, (int)(3 * _scale));
                     int barPadX = (int)(14 * _scale);
@@ -2433,7 +2508,7 @@ namespace RedfurSync
                         using var groovePen = new Pen(Color.FromArgb(40, CGoldMid), 1f);
                         g.DrawRectangle(groovePen, barPadX, barY, barW, barH);
 
-                        float prog = Math.Clamp(session.AggregateProgress, 0.05f, 1f);
+                        float prog = Math.Clamp(cur.AggregateProgress, 0.05f, 1f);
                         int fillW = (int)(barW * prog);
 
                         if (fillW > 0)
@@ -2537,16 +2612,17 @@ namespace RedfurSync
 
             void ToggleSession()
             {
-                bool isExp = IsSessionExpanded(session);
+                var cur = controls?.Session ?? session;
+                bool isExp = IsSessionExpanded(cur);
                 if (isExp)
                 {
-                    _userExpandedSessions.Remove(session.Id);
-                    _userCollapsedSessions.Add(session.Id);
+                    _userExpandedSessions.Remove(cur.Id);
+                    _userCollapsedSessions.Add(cur.Id);
                 }
                 else
                 {
-                    _userCollapsedSessions.Remove(session.Id);
-                    _userExpandedSessions.Add(session.Id);
+                    _userCollapsedSessions.Remove(cur.Id);
+                    _userExpandedSessions.Add(cur.Id);
                 }
                 RefreshSyncView();
             }
@@ -2564,7 +2640,7 @@ namespace RedfurSync
             card.Controls.SetChildIndex(headerPanel, 1);
             card.Controls.SetChildIndex(filesContainer, 0);
 
-            var controls = new SessionCardControls
+            controls = new SessionCardControls
             {
                 Card = card,
                 ChevronLabel = chevronLabel,
@@ -2641,7 +2717,7 @@ namespace RedfurSync
                     var btnRetryAll = MakeStyledButton("Retry Failed", CGoldBrt);
                     btnRetryAll.Click += (_, _) =>
                     {
-                        foreach (var f in session.Jobs.Where(j => j.Status == UploadStatus.Failed))
+                        foreach (var f in controls.Session.Jobs.Where(j => j.CanRetry))
                             _watcher.RetryJob(f);
                     };
                     controls.ActionFlow.Controls.Add(btnRetryAll);
@@ -3240,9 +3316,10 @@ namespace RedfurSync
         // ═════════════════════════════════════════════════════════════════════
         public void ToggleCompactMode()
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action(ToggleCompactMode));
+                try { BeginInvoke(new Action(ToggleCompactMode)); } catch { }
                 return;
             }
 
@@ -3280,7 +3357,16 @@ namespace RedfurSync
                 }
                 else
                 {
-                    MinimumSize = new Size((int)(920 * _scale), (int)(580 * _scale));
+                    int minW = (int)(920 * _scale);
+                    int minH = (int)(580 * _scale);
+                    var scr = Screen.FromControl(this) ?? Screen.PrimaryScreen;
+                    if (scr != null)
+                    {
+                        var wa = scr.WorkingArea;
+                        minW = Math.Min(minW, Math.Max(480, wa.Width - 16));
+                        minH = Math.Min(minH, Math.Max(360, wa.Height - 16));
+                    }
+                    MinimumSize = new Size(minW, minH);
                     _navRail.Visible = true;
                     _rootLayout.ColumnStyles[0].Width = (int)(204 * _scale);
                     Size = _normalSize.Width > 0 ? _normalSize : new Size((int)(1060 * _scale), (int)(690 * _scale));
@@ -3381,8 +3467,8 @@ namespace RedfurSync
                     }
                     else
                     {
-                        if (lbl.Font.Bold || lbl.Font.Size >= 10f) lbl.ForeColor = CGoldBrt;
-                        else if (lbl.Font.Italic || lbl.Font.Size <= 8f) lbl.ForeColor = CTextSub;
+                        if (lbl.Font.Bold || lbl.Font.SizeInPoints >= 10f) lbl.ForeColor = CGoldBrt;
+                        else if (lbl.Font.Italic || lbl.Font.SizeInPoints <= 8f) lbl.ForeColor = CTextSub;
                         else lbl.ForeColor = CText;
                     }
                 }
@@ -3641,22 +3727,33 @@ namespace RedfurSync
 
                 _btnInstallOrUpdateAddon.Enabled = false;
                 _btnInstallOrUpdateAddon.Text = "Installing...";
-                string resolvedPath = path;
-                var (ok, msg) = await Task.Run(() =>
+                try
                 {
-                    bool result = AddonInstallerService.InstallOrUpdateAddon(resolvedPath, out string statusMsg);
-                    return (result, statusMsg);
-                });
-                _btnInstallOrUpdateAddon.Enabled = true;
+                    string resolvedPath = path;
+                    var (ok, msg) = await AddonInstallerService.InstallOrUpdateAddonAsync(resolvedPath);
+                    if (IsDisposed) return;
 
-                RefreshAddonView();
-                RefreshSetupView();
+                    RefreshAddonView();
+                    RefreshSetupView();
 
-                string fullMsg = ok
-                    ? $"{msg}\n\nNotice: If Elder Scrolls Online is currently running, remember to type /reloadui in-game chat to load the new scripts into memory!"
-                    : msg;
-                FissalBox.Show(fullMsg, ok ? "Addon Installation Successful" : "Installation Notice");
-                return;
+                    string fullMsg = ok
+                        ? $"{msg}\n\nNotice: If Elder Scrolls Online is currently running, remember to type /reloadui in-game chat to load the new scripts into memory!"
+                        : msg;
+                    FissalBox.Show(fullMsg, ok ? "Addon Installation Successful" : "Installation Notice");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed)
+                        FissalBox.Show($"Addon installation error:\n\n{ex.Message}", "Installation Notice");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnInstallOrUpdateAddon.IsDisposed)
+                    {
+                        _btnInstallOrUpdateAddon.Enabled = true;
+                        RefreshAddonView();
+                    }
+                }
             };
             actionFlow.Controls.Add(_btnInstallOrUpdateAddon);
 
@@ -3666,11 +3763,26 @@ namespace RedfurSync
             {
                 _btnRefreshAddon.Enabled = false;
                 _btnRefreshAddon.Text = "Checking...";
-                await AddonInstallerService.CheckRemoteAddonVersionAsync(AppConfig.Instance.ServerUrl);
-                RefreshAddonView();
-                _btnRefreshAddon.Enabled = true;
-                _btnRefreshAddon.Text = "Check Status";
-                FissalBox.Show("Addon installation status refreshed from server & disk.", "Status Refreshed");
+                try
+                {
+                    await AddonInstallerService.CheckRemoteAddonVersionAsync(AppConfig.Instance.ServerUrl);
+                    if (IsDisposed) return;
+                    RefreshAddonView();
+                    FissalBox.Show("Addon installation status refreshed from server & disk.", "Status Refreshed");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed)
+                        FissalBox.Show($"Could not refresh status: {ex.Message}", "Status Check Error");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnRefreshAddon.IsDisposed)
+                    {
+                        _btnRefreshAddon.Enabled = true;
+                        _btnRefreshAddon.Text = "Check Status";
+                    }
+                }
             };
             actionFlow.Controls.Add(_btnRefreshAddon);
 
@@ -3766,11 +3878,25 @@ namespace RedfurSync
                 }
                 _btnInstallLibHistoire.Enabled = false;
                 _btnInstallLibHistoire.Text = "Installing...";
-                bool ok = await AddonInstallerService.DownloadAndInstallDependencyAsync(live, "LibHistoire", AddonInstallerService.LibHistoireDownloadUrl);
-                _btnInstallLibHistoire.Enabled = true;
-                _btnInstallLibHistoire.Text = "⚡ Install LibHistoire";
-                RefreshAddonView();
-                FissalBox.Show(ok ? "LibHistoire installed successfully! If ESO is running, type /reloadui in-game." : "Failed to install LibHistoire from repository mirror.", "LibHistoire");
+                try
+                {
+                    bool ok = await AddonInstallerService.DownloadAndInstallDependencyAsync(live, "LibHistoire", AddonInstallerService.LibHistoireDownloadUrl);
+                    if (IsDisposed) return;
+                    RefreshAddonView();
+                    FissalBox.Show(ok ? "LibHistoire installed successfully! If ESO is running, type /reloadui in-game." : "Failed to install LibHistoire from repository mirror.", "LibHistoire");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed) FissalBox.Show($"LibHistoire install error: {ex.Message}", "LibHistoire");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnInstallLibHistoire.IsDisposed)
+                    {
+                        _btnInstallLibHistoire.Enabled = true;
+                        _btnInstallLibHistoire.Text = "⚡ Install LibHistoire";
+                    }
+                }
             };
             depsPanel.Controls.Add(_btnInstallLibHistoire, 2, 1);
 
@@ -3801,11 +3927,25 @@ namespace RedfurSync
                 }
                 _btnInstallLibAddonMenu.Enabled = false;
                 _btnInstallLibAddonMenu.Text = "Installing...";
-                bool ok = await AddonInstallerService.DownloadAndInstallDependencyAsync(live, "LibAddonMenu-2.0", AddonInstallerService.LibAddonMenuDownloadUrl);
-                _btnInstallLibAddonMenu.Enabled = true;
-                _btnInstallLibAddonMenu.Text = "⚡ Install LibAddonMenu";
-                RefreshAddonView();
-                FissalBox.Show(ok ? "LibAddonMenu-2.0 installed successfully! If ESO is running, type /reloadui in-game." : "Failed to install LibAddonMenu-2.0 from repository mirror.", "LibAddonMenu-2.0");
+                try
+                {
+                    bool ok = await AddonInstallerService.DownloadAndInstallDependencyAsync(live, "LibAddonMenu-2.0", AddonInstallerService.LibAddonMenuDownloadUrl);
+                    if (IsDisposed) return;
+                    RefreshAddonView();
+                    FissalBox.Show(ok ? "LibAddonMenu-2.0 installed successfully! If ESO is running, type /reloadui in-game." : "Failed to install LibAddonMenu-2.0 from repository mirror.", "LibAddonMenu-2.0");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed) FissalBox.Show($"LibAddonMenu install error: {ex.Message}", "LibAddonMenu-2.0");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnInstallLibAddonMenu.IsDisposed)
+                    {
+                        _btnInstallLibAddonMenu.Enabled = true;
+                        _btnInstallLibAddonMenu.Text = "⚡ Install LibAddonMenu";
+                    }
+                }
             };
             depsPanel.Controls.Add(_btnInstallLibAddonMenu, 2, 2);
 
@@ -3845,10 +3985,24 @@ namespace RedfurSync
                 }
                 _btnUpdateTtcPriceTable.Enabled = false;
                 _btnUpdateTtcPriceTable.Text = "Downloading...";
-                bool ok = await AddonInstallerService.DownloadAndInstallTtcPriceTableAsync(live);
-                _btnUpdateTtcPriceTable.Enabled = true;
-                _btnUpdateTtcPriceTable.Text = "⚡ Update Price Table";
-                FissalBox.Show(ok ? "TTC PriceTable downloaded and updated successfully! If ESO is running, type /reloadui in-game." : "Failed to download TTC PriceTable from server.", "TTC PriceTable");
+                try
+                {
+                    bool ok = await AddonInstallerService.DownloadAndInstallTtcPriceTableAsync(live);
+                    if (IsDisposed) return;
+                    FissalBox.Show(ok ? "TTC PriceTable downloaded and updated successfully! If ESO is running, type /reloadui in-game." : "Failed to download TTC PriceTable from server.", "TTC PriceTable");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed) FissalBox.Show($"TTC PriceTable error: {ex.Message}", "TTC PriceTable");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnUpdateTtcPriceTable.IsDisposed)
+                    {
+                        _btnUpdateTtcPriceTable.Enabled = true;
+                        _btnUpdateTtcPriceTable.Text = "⚡ Update Price Table";
+                    }
+                }
             };
             ttcFlow.Controls.Add(_btnUpdateTtcPriceTable);
 
@@ -4207,7 +4361,7 @@ namespace RedfurSync
 
             // Run on Windows Startup
             prefsPanel.Controls.Add(MakeFieldLabel("Windows Startup:"), 0, 2);
-            _tglRunOnStartup = new DwemerToggleControl("Launch Fissal Relay automatically on login", CGreen, _scale, StartupHelper.IsStartupEnabled(), toggleW)
+            _tglRunOnStartup = new DwemerToggleControl("Launch Fissal Relay automatically on login", () => CGreen, _scale, StartupHelper.IsStartupEnabled(), toggleW)
             {
                 Margin = new Padding(0, (int)(3 * _scale), 0, (int)(6 * _scale))
             };
@@ -4225,7 +4379,7 @@ namespace RedfurSync
 
             // Silent Background Sync
             prefsPanel.Controls.Add(MakeFieldLabel("Background Alerts:"), 0, 3);
-            _tglSilentSync = new DwemerToggleControl("Mute routine sync popups & chimes", CGreen, _scale, AppConfig.Instance.SilentSync, toggleW)
+            _tglSilentSync = new DwemerToggleControl("Mute routine sync popups & chimes", () => CGreen, _scale, AppConfig.Instance.SilentSync, toggleW)
             {
                 Margin = new Padding(0, (int)(3 * _scale), 0, (int)(6 * _scale))
             };
@@ -4241,7 +4395,7 @@ namespace RedfurSync
 
             // MasterMerchant Sync Toggle
             prefsPanel.Controls.Add(MakeFieldLabel("MasterMerchant Sync:"), 0, 4);
-            _tglSyncMm = new DwemerToggleControl("Upload legacy GS00–GS17 files (off = auto-optimized)", CWarn, _scale, AppConfig.Instance.SyncMasterMerchantFiles, toggleW)
+            _tglSyncMm = new DwemerToggleControl("Upload legacy GS00–GS17 files (off = auto-optimized)", () => CWarn, _scale, AppConfig.Instance.SyncMasterMerchantFiles, toggleW)
             {
                 Margin = new Padding(0, (int)(3 * _scale), 0, (int)(8 * _scale))
             };
@@ -4283,7 +4437,7 @@ namespace RedfurSync
                 }
 
                 var rawName = _txtDisplayName.Text.Trim();
-                bool allowReserved = !string.IsNullOrWhiteSpace(cfg.ApiKey);
+                bool allowReserved = cfg.IsVerifiedPaired;
                 string finalName = cfg.DisplayName;
                 if (!string.IsNullOrWhiteSpace(rawName))
                 {
@@ -4307,18 +4461,26 @@ namespace RedfurSync
                 cfg.Save();
                 RefreshSetupView();
 
-                if (nameChanged && !string.IsNullOrWhiteSpace(cfg.DeviceToken))
+                _btnSaveSetup.Enabled = false;
+                try
                 {
-                    try
+                    if (nameChanged && !string.IsNullOrWhiteSpace(cfg.DeviceToken))
                     {
-                        using var svc = new UploadService(cfg);
-                        var labelTask = svc.UpdateDeviceLabelAsync(cfg.DisplayName);
-                        await System.Threading.Tasks.Task.WhenAny(labelTask, System.Threading.Tasks.Task.Delay(3000));
+                        try
+                        {
+                            using var cts = new CancellationTokenSource(3000);
+                            await _watcher.UpdateDeviceLabelAsync(cfg.DisplayName, cts.Token);
+                        }
+                        catch { }
                     }
-                    catch { }
+                    if (IsDisposed) return;
+                    FissalBox.Show("Relay settings saved successfully!", "Settings Saved");
                 }
-
-                FissalBox.Show("Relay settings saved successfully!", "Settings Saved");
+                finally
+                {
+                    if (!IsDisposed && !_btnSaveSetup.IsDisposed)
+                        _btnSaveSetup.Enabled = true;
+                }
             };
             btnRow.Controls.Add(_btnSaveSetup);
 
@@ -4328,10 +4490,25 @@ namespace RedfurSync
             {
                 _btnTestConnection.Enabled = false;
                 _btnTestConnection.Text = "Pinging...";
-                var (ok, msg) = await _watcher.PingServerAsync();
-                _btnTestConnection.Enabled = true;
-                _btnTestConnection.Text = "Test Server Ping";
-                FissalBox.Show(ok ? $"Connected to Redfur server lattice! ({msg})" : $"Could not establish signal to the upload endpoint: {msg}", "Connection Test");
+                try
+                {
+                    var (ok, msg) = await _watcher.PingServerAsync();
+                    if (IsDisposed) return;
+                    FissalBox.Show(ok ? $"Connected to Redfur server lattice! ({msg})" : $"Could not establish signal to the upload endpoint: {msg}", "Connection Test");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed)
+                        FissalBox.Show($"Ping error: {ex.Message}", "Connection Test");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnTestConnection.IsDisposed)
+                    {
+                        _btnTestConnection.Enabled = true;
+                        _btnTestConnection.Text = "Test Server Ping";
+                    }
+                }
             };
             btnRow.Controls.Add(_btnTestConnection);
 
@@ -4346,18 +4523,10 @@ namespace RedfurSync
         {
             string code = _txtPairingCode.Text.Replace(" ", "").Replace("-", "").Trim();
             var cfg = AppConfig.Instance;
-            bool usingApiKey = false;
             if (string.IsNullOrWhiteSpace(code))
             {
-                if (!string.IsNullOrWhiteSpace(cfg.ApiKey))
-                {
-                    usingApiKey = true;
-                }
-                else
-                {
-                    FissalBox.Show("Please enter a pairing code from the Redfur web interface, or configure an API key.", "Pairing Code Missing");
-                    return;
-                }
+                FissalBox.Show("Please enter a 6-digit pairing code from the Redfur web interface.", "Pairing Code Missing");
+                return;
             }
 
             var candidateUrl = _txtServerUrl.Text.Trim();
@@ -4380,11 +4549,11 @@ namespace RedfurSync
 
             try
             {
-                cfg.PairingCode = usingApiKey ? string.Empty : code;
+                cfg.PairingCode = code;
                 var rawName = _txtDisplayName.Text.Trim();
                 if (!string.IsNullOrWhiteSpace(rawName))
                 {
-                    var normalized = UploadService.NormalizeLabel(rawName, allowReserved: !string.IsNullOrWhiteSpace(cfg.ApiKey));
+                    var normalized = UploadService.NormalizeLabel(rawName, allowReserved: cfg.IsVerifiedPaired);
                     if (normalized != null) cfg.DisplayName = normalized;
                 }
                 if (!string.IsNullOrWhiteSpace(candidateUrl))
@@ -4392,6 +4561,7 @@ namespace RedfurSync
                 cfg.Save();
 
                 var (paired, message) = await _watcher.PairDeviceAsync();
+                if (IsDisposed) return;
 
                 if (paired)
                 {
@@ -4401,12 +4571,12 @@ namespace RedfurSync
                     {
                         if (!string.IsNullOrWhiteSpace(cfg.DisplayName))
                         {
-                            using var svc = new UploadService(cfg);
-                            var labelTask = svc.UpdateDeviceLabelAsync(cfg.DisplayName);
-                            await System.Threading.Tasks.Task.WhenAny(labelTask, System.Threading.Tasks.Task.Delay(3000));
+                            using var cts = new CancellationTokenSource(3000);
+                            await _watcher.UpdateDeviceLabelAsync(cfg.DisplayName, cts.Token);
                         }
                     }
                     catch { }
+                    if (IsDisposed) return;
                     _ = _watcher.StartAsync();
                     RefreshSyncView();
                     FissalBox.Show(message, "Pairing Complete");
@@ -4418,13 +4588,17 @@ namespace RedfurSync
             }
             catch (Exception ex)
             {
-                FissalBox.Show($"Exception during pairing: {ex.Message}", "Pairing Exception");
+                if (!IsDisposed)
+                    FissalBox.Show($"Exception during pairing: {ex.Message}", "Pairing Exception");
             }
             finally
             {
-                _btnPairDevice.Enabled = true;
-                _btnPairDevice.Text = "Pair Device Now";
-                RefreshSetupView();
+                if (!IsDisposed && !_btnPairDevice.IsDisposed)
+                {
+                    _btnPairDevice.Enabled = true;
+                    _btnPairDevice.Text = "Pair Device Now";
+                    RefreshSetupView();
+                }
             }
         }
 
@@ -4437,7 +4611,6 @@ namespace RedfurSync
 
             bool hasToken = !string.IsNullOrWhiteSpace(cfg.DeviceToken);
             bool isAnon = cfg.IsAnonymousToken;
-            bool hasKey = !string.IsNullOrWhiteSpace(cfg.ApiKey);
 
             if (hasToken && !isAnon)
             {
@@ -4448,11 +4621,6 @@ namespace RedfurSync
             {
                 _lblPairingStatus.Text = "● ANONYMOUS SYNC MODE (Bank-Only / Quarantine Flagged — Enter 6-Digit Code for Full Recognition)";
                 _lblPairingStatus.ForeColor = CGoldBrt;
-            }
-            else if (hasKey)
-            {
-                _lblPairingStatus.Text = "◆ MASTER / DEDICATED API KEY (Owner Mode Active)";
-                _lblPairingStatus.ForeColor = CWarn;
             }
             else
             {
@@ -4466,9 +4634,7 @@ namespace RedfurSync
                 ? "Anonymous Token (rfr_anon_... / Bank-Only Quarantine)"
                 : hasToken
                     ? "Verified Device Token (rfr_... / DPAPI Encrypted)"
-                    : hasKey
-                        ? "Master API Key (Direct Owner Access)"
-                        : "Unlinked";
+                    : "Unlinked";
             _lblDeviceInfo.Text = $"Auth Mode: {authMode}\nToken Storage: DPAPI Encrypted (CurrentUser)\nUpdate Endpoint: {cfg.UpdateUrl}";
             RefreshPreferencesControls();
             UpdateSyncReadinessAndMetrics(forceDiskCheck: true);
@@ -4501,10 +4667,10 @@ namespace RedfurSync
 
         public void RefreshPreferencesControls()
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(RefreshPreferencesControls);
+                try { BeginInvoke(RefreshPreferencesControls); } catch { }
                 return;
             }
             _suppressPrefToggleEvents = true;
@@ -4601,10 +4767,12 @@ namespace RedfurSync
             _fidelityCombo.SelectedIndex = (int)AppConfig.Instance.VisualFidelity;
             _fidelityCombo.SelectedIndexChanged += (_, _) =>
             {
+                if (_suppressFidelityEvent) return;
                 var mode = (FidelityMode)_fidelityCombo.SelectedIndex;
                 AppConfig.Instance.VisualFidelity = mode;
                 AppConfig.Instance.Save();
                 UploadProgressForm.AppConfig.SetMode(mode);
+                AppConfig.NotifySettingsChanged();
                 UpdateIdleTimerInterval();
             };
             footer.Controls.Add(_fidelityCombo, 1, 0);
@@ -4632,12 +4800,20 @@ namespace RedfurSync
                 TextAlign = ContentAlignment.MiddleLeft,
             };
 
+            _scaleSaveTimer = new System.Windows.Forms.Timer { Interval = 350 };
+            _scaleSaveTimer.Tick += (_, _) =>
+            {
+                _scaleSaveTimer.Stop();
+                AppConfig.Instance.Save();
+            };
+
             _scaleTrackBar.Scroll += (_, _) =>
             {
                 _scaleValueLabel.Text = $"{_scaleTrackBar.Value}%";
                 AppConfig.Instance.AppScale = _scaleTrackBar.Value / 100f;
-                AppConfig.Instance.Save();
                 ApplyDynamicTextScale();
+                _scaleSaveTimer.Stop();
+                _scaleSaveTimer.Start();
             };
 
             scaleLayout.Controls.Add(_scaleTrackBar, 0, 0);
@@ -4691,15 +4867,18 @@ namespace RedfurSync
                 {
                     if (!_baseControlFonts.TryGetValue(c, out var baseFontInfo))
                     {
-                        float basePx = c.Font.Size / Math.Max(0.5f, prevTextScale);
-                        baseFontInfo = (c.Font.FontFamily, basePx, c.Font.Style);
+                        float currentPx = c.Font.Unit == GraphicsUnit.Pixel
+                            ? c.Font.Size
+                            : c.Font.SizeInPoints * (96f / 72f);
+                        float basePx = currentPx / Math.Max(0.5f, prevTextScale);
+                        baseFontInfo = (c.Font.Name, basePx, c.Font.Style);
                         _baseControlFonts[c] = baseFontInfo;
                         c.Disposed += (_, _) => _baseControlFonts.Remove(c);
                     }
 
                     float scaledPx = Math.Max(8f, (float)Math.Round(baseFontInfo.basePxAt1x * newTextScale));
                     var prevFont = c.Font;
-                    c.Font = new Font(baseFontInfo.family, scaledPx, baseFontInfo.style, GraphicsUnit.Pixel);
+                    c.Font = new Font(baseFontInfo.familyName, scaledPx, baseFontInfo.style, GraphicsUnit.Pixel);
                     if (!ReferenceEquals(prevFont, parent.Font) && !ReferenceEquals(prevFont, Font))
                     {
                         try { prevFont.Dispose(); } catch { }
@@ -4904,14 +5083,21 @@ namespace RedfurSync
             };
 
             _btnOpenConfigDir = MakeStyledButton("Open AppData Folder", CGoldMid);
-            _btnOpenConfigDir.Click += (_, _) => Process.Start("explorer.exe", AppConfig.ConfigDirectory);
+            _btnOpenConfigDir.Click += (_, _) => AddonInstallerService.OpenFolderInExplorer(AppConfig.ConfigDirectory);
             btnBar.Controls.Add(_btnOpenConfigDir);
 
             _btnOpenConfigFile = MakeStyledButton("Open config.json", CText);
             _btnOpenConfigFile.Click += (_, _) =>
             {
                 if (!File.Exists(AppConfig.ConfigPath)) AppConfig.Instance.Save();
-                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{AppConfig.ConfigPath}\"") { UseShellExecute = true });
+                try
+                {
+                    Process.Start(new ProcessStartInfo("notepad.exe", $"\"{AppConfig.ConfigPath}\"") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    FissalBox.Show($"Could not open config.json: {ex.Message}", "Open Config Failed");
+                }
             };
             btnBar.Controls.Add(_btnOpenConfigFile);
 
@@ -4919,9 +5105,21 @@ namespace RedfurSync
             _btnRestartWatcher.Click += async (_, _) =>
             {
                 _btnRestartWatcher.Enabled = false;
-                await _watcher.StartAsync();
-                _btnRestartWatcher.Enabled = true;
-                RefreshDiagnosticsView();
+                try
+                {
+                    await _watcher.StartAsync();
+                    if (IsDisposed) return;
+                    RefreshDiagnosticsView();
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed) FissalBox.Show($"Watcher restart failed: {ex.Message}", "Watcher Error");
+                }
+                finally
+                {
+                    if (!IsDisposed && !_btnRestartWatcher.IsDisposed)
+                        _btnRestartWatcher.Enabled = true;
+                }
             };
             btnBar.Controls.Add(_btnRestartWatcher);
 
@@ -4983,9 +5181,10 @@ namespace RedfurSync
         // ═════════════════════════════════════════════════════════════════════
         private void OnGlobalThemeChanged()
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(OnGlobalThemeChanged);
+                try { BeginInvoke(OnGlobalThemeChanged); } catch { }
                 return;
             }
 
@@ -4994,11 +5193,6 @@ namespace RedfurSync
 
             _rootLayout.BackColor = CBg;
             _headerConsole.BackColor = CPanelBgAlt;
-            _titleMarkLabel.Text = ThemeMark + " ";
-            _titleMarkLabel.ForeColor = CGoldBrt;
-            _titleTextLabel.ForeColor = CGoldBrt;
-            _titleThemeBadge.Text = $"[{Current.DisplayName.ToUpperInvariant()}]";
-            _titleThemeBadge.ForeColor = CGreen;
 
             _navRail.BackColor = CPanelBg;
             _contentHost.BackColor = CBg;
@@ -5056,10 +5250,10 @@ namespace RedfurSync
 
         private void OnSyncCoalesceTick(object? state)
         {
-            if (IsDisposed || !IsHandleCreated || !Visible || WindowState == FormWindowState.Minimized) return;
+            if (!_isWindowActiveVisible) return;
             if (_isRefreshingSyncView) return;
             long currentVer = _watcher.CurrentJobVersion;
-            if (currentVer != _lastRenderedJobVersion)
+            if (currentVer != Interlocked.Read(ref _lastRenderedJobVersion))
             {
                 _syncContext?.Post(_ =>
                 {
@@ -5082,22 +5276,16 @@ namespace RedfurSync
 
         private void OnWatcherConnectionChecked(bool ok, string msg)
         {
+            if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(() => OnWatcherConnectionChecked(ok, msg));
+                try { BeginInvoke(() => OnWatcherConnectionChecked(ok, msg)); } catch { }
                 return;
             }
             _isConnected = ok;
             _navBadgePanel?.Invalidate();
-            _titleStatusLabel.Text = ok ? "● CONNECTED TO REDFUR RELAY" : "⚠ DISCONNECTED";
-            _titleStatusLabel.ForeColor = ok ? CGreen : CBarFail;
             _messageBoardText = ok ? "All guild trader lines & bank deposits verified • Watching ESO" : "Connection Degraded — Check server URL in Setup";
             _messageBoardColor = ok ? CGreen : CBarFail;
-            if (_messageBoardLabel != null)
-            {
-                _messageBoardLabel.Text = _messageBoardText;
-                _messageBoardLabel.ForeColor = _messageBoardColor;
-            }
 
             LogTelemetry(ok ? "ONLINE" : "ALERT", ok ? $"Server connection verified: {msg}" : $"Connection issue: {msg}", ok ? CGreen : CBarFail);
         }
@@ -5192,7 +5380,7 @@ namespace RedfurSync
         {
             private bool _checked;
             private readonly string _label;
-            private readonly Color _activeColor;
+            private readonly Func<Color> _activeColorProvider;
             private readonly float _scale;
 
             public event EventHandler? CheckedChanged;
@@ -5212,13 +5400,16 @@ namespace RedfurSync
                 }
             }
 
-            public DwemerToggleControl(string label, Color activeColor, float scale, bool initialChecked, int widthPx = 0)
+            public DwemerToggleControl(string label, Func<Color> activeColorProvider, float scale, bool initialChecked, int widthPx = 0)
             {
                 _label = label;
-                _activeColor = activeColor;
+                _activeColorProvider = activeColorProvider;
                 _scale = scale;
                 _checked = initialChecked;
-                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+                TabStop = true;
+                AccessibleName = label;
+                AccessibleRole = AccessibleRole.CheckButton;
                 Cursor = Cursors.Hand;
                 Height = (int)(28 * _scale);
                 Width = widthPx > 0 ? widthPx : (int)(340 * _scale);
@@ -5227,13 +5418,32 @@ namespace RedfurSync
             protected override void OnClick(EventArgs e)
             {
                 base.OnClick(e);
+                Focus();
                 if (Enabled) Checked = !Checked;
             }
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    Checked = !Checked;
+                }
+            }
+
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
-                FissalTheme.DrawDwemerToggle(e.Graphics, ClientRectangle, _label, _checked && Enabled, Enabled ? _activeColor : Color.FromArgb(80, CBorderSub), _scale);
+                FissalTheme.DrawDwemerToggle(e.Graphics, ClientRectangle, _label, _checked && Enabled, Enabled ? _activeColorProvider() : Color.FromArgb(80, CBorderSub), _scale);
+                if (Focused && ShowFocusCues)
+                {
+                    ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(1, 1, Math.Max(1, Width - 2), Math.Max(1, Height - 2)));
+                }
             }
         }
     }

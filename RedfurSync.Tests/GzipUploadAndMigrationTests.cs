@@ -30,7 +30,7 @@ public sealed class GzipUploadAndMigrationTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "ChuTest"
         };
 
@@ -46,7 +46,7 @@ public sealed class GzipUploadAndMigrationTests
         var ok = await uploader.UploadAsync(job);
         Assert.True(ok, uploader.LastError);
 
-        var captured = Assert.Single(handler.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/upload", StringComparison.OrdinalIgnoreCase));
+        var captured = Assert.Single(handler.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/api/relay/v1/files", StringComparison.OrdinalIgnoreCase));
         Assert.True(captured.Headers.TryGetValue("X-Relay-Content-Encoding", out var encValues));
         Assert.Equal("gzip", encValues.Single());
         Assert.True(captured.Headers.TryGetValue("X-Uncompressed-Bytes", out var sizeValues));
@@ -79,7 +79,7 @@ public sealed class GzipUploadAndMigrationTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "ChuTest"
         };
 
@@ -95,7 +95,7 @@ public sealed class GzipUploadAndMigrationTests
         var ok = await uploader.UploadAsync(job);
         Assert.True(ok, uploader.LastError);
 
-        var captured = Assert.Single(handler.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/upload", StringComparison.OrdinalIgnoreCase));
+        var captured = Assert.Single(handler.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/api/relay/v1/files", StringComparison.OrdinalIgnoreCase));
         Assert.False(captured.Headers.ContainsKey("X-Relay-Content-Encoding"));
 
         var partBytes = ExtractMultipartFileBytes(captured.BodyBytes, captured.ContentType!, out var partHeaderText);

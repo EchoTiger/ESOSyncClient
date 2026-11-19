@@ -68,6 +68,8 @@ namespace RedfurSync
         public string State { get; set; } = "applying";
         public long Started { get; set; }
         public string? Reason { get; set; }
+        public string? TargetExePath { get; set; }
+        public string? BackupPath { get; set; }
     }
 
     /// <summary>Outcome of an update apply attempt.</summary>
@@ -176,16 +178,6 @@ namespace RedfurSync
                 if (_fileSystem.FileExists(healthyPath))
                     _fileSystem.DeleteFile(healthyPath);
 
-                var pendingRecord = new PendingUpdateRecord
-                {
-                    Sequence = sequence,
-                    FromVersion = fromVersion,
-                    ToVersion = toVersion,
-                    State = "applying",
-                    Started = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                };
-                _fileSystem.WriteAllText(pendingPath, JsonSerializer.Serialize(pendingRecord));
-
                 if (_fileSystem.FileExists(prevPath))
                 {
                     try { _fileSystem.DeleteFile(prevPath); }
@@ -195,6 +187,18 @@ namespace RedfurSync
                 {
                     try { _fileSystem.DeleteFile(oldPath); } catch { }
                 }
+
+                var pendingRecord = new PendingUpdateRecord
+                {
+                    Sequence = sequence,
+                    FromVersion = fromVersion,
+                    ToVersion = toVersion,
+                    State = "applying",
+                    Started = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    TargetExePath = exePath,
+                    BackupPath = prevPath
+                };
+                _fileSystem.WriteAllText(pendingPath, JsonSerializer.Serialize(pendingRecord));
 
                 _fileSystem.MoveFile(exePath, prevPath);
                 originalMoved = true;
@@ -261,7 +265,19 @@ namespace RedfurSync
                     if (originalMoved && _fileSystem.FileExists(prevPath))
                     {
                         if (_fileSystem.FileExists(exePath))
-                            _fileSystem.DeleteFile(exePath);
+                        {
+                            try
+                            {
+                                _fileSystem.DeleteFile(exePath);
+                            }
+                            catch
+                            {
+                                // On Windows, a hung child process locks DeleteFile on exePath,
+                                // but renaming a running executable out of the way succeeds!
+                                string quarantinePath = exePath + ".failed." + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                                _fileSystem.MoveFile(exePath, quarantinePath);
+                            }
+                        }
                         _fileSystem.MoveFile(prevPath, exePath);
 
                         var rollbackRecord = new PendingUpdateRecord
@@ -271,7 +287,9 @@ namespace RedfurSync
                             ToVersion = toVersion,
                             State = "rolled_back",
                             Started = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                            Reason = message
+                            Reason = message,
+                            TargetExePath = exePath,
+                            BackupPath = prevPath
                         };
                         _fileSystem.WriteAllText(pendingPath, JsonSerializer.Serialize(rollbackRecord));
                     }
@@ -302,15 +320,20 @@ namespace RedfurSync
 
                 if ((string.Equals(pending.State, "applying", StringComparison.OrdinalIgnoreCase) || string.Equals(pending.State, "launching", StringComparison.OrdinalIgnoreCase)) && !fs.FileExists(healthyPath))
                 {
-                    foreach (var prevFile in fs.EnumerateFiles(installDir, "*.prev").ToList())
+                    if (!string.IsNullOrWhiteSpace(pending.BackupPath)
+                        && !string.IsNullOrWhiteSpace(pending.TargetExePath)
+                        && fs.FileExists(pending.BackupPath))
                     {
-                        string targetFile = prevFile.Substring(0, prevFile.Length - ".prev".Length);
-                        try
+                        RestoreBackup(fs, pending.BackupPath, pending.TargetExePath);
+                    }
+                    else
+                    {
+                        foreach (var prevFile in fs.EnumerateFiles(installDir, "*.prev").ToList())
                         {
-                            if (fs.FileExists(targetFile)) fs.DeleteFile(targetFile);
-                            fs.MoveFile(prevFile, targetFile);
+                            // Handle both "RedfurSync.exe.prev" and timestamped "RedfurSync.exe.1763570000000.prev"
+                            string targetFile = StripPrevSuffix(prevFile);
+                            RestoreBackup(fs, prevFile, targetFile);
                         }
-                        catch { }
                     }
 
                     pending.State = "recovered_rollback";
@@ -322,6 +345,45 @@ namespace RedfurSync
             {
                 Console.WriteLine($"[Update Recovery Error] {ex.Message}");
             }
+        }
+
+        private static string StripPrevSuffix(string prevFile)
+        {
+            string withoutPrev = prevFile.Substring(0, prevFile.Length - ".prev".Length);
+            int lastDot = withoutPrev.LastIndexOf('.');
+            if (lastDot > 0)
+            {
+                var trailing = withoutPrev.AsSpan(lastDot + 1);
+                if (trailing.Length >= 10 && trailing.Length <= 16)
+                {
+                    bool allDigits = true;
+                    for (int i = 0; i < trailing.Length; i++)
+                    {
+                        if (!char.IsAsciiDigit(trailing[i])) { allDigits = false; break; }
+                    }
+                    if (allDigits)
+                        return withoutPrev.Substring(0, lastDot);
+                }
+            }
+            return withoutPrev;
+        }
+
+        private static void RestoreBackup(IUpdateFileSystem fs, string prevFile, string targetFile)
+        {
+            try
+            {
+                if (fs.FileExists(targetFile))
+                {
+                    try { fs.DeleteFile(targetFile); }
+                    catch
+                    {
+                        string quarantinePath = targetFile + ".failed." + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        fs.MoveFile(targetFile, quarantinePath);
+                    }
+                }
+                fs.MoveFile(prevFile, targetFile);
+            }
+            catch { }
         }
     }
 }

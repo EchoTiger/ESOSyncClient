@@ -1,12 +1,14 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RedfurSync
 {
     /// <summary>
-    /// Wraps a readable stream and fires a progress callback as bytes are read.
-    /// Used so HttpClient can report upload progress as it sends the file.
+    /// Wraps a readable stream and fires a throttled progress callback as bytes are read.
+    /// Overrides both sync and async read methods to avoid sync-over-async overhead in HttpClient.
     /// </summary>
     public class ProgressStream : Stream
     {
@@ -14,7 +16,7 @@ namespace RedfurSync
         private readonly long _totalLength;
         private readonly Action<float> _onProgress;
         private long _bytesRead = 0;
-        // PERF Track C P0: throttle progress callbacks to ~64KB or 16ms to cut UI churn on fast reads
+        // Throttle progress callbacks to ~64KB or 16ms to avoid UI churn on fast reads
         private long _bytesSinceLastReport = 0;
         private readonly Stopwatch _sw = Stopwatch.StartNew();
 
@@ -25,25 +27,48 @@ namespace RedfurSync
             _onProgress = onProgress;
         }
 
+        private void RecordRead(int n)
+        {
+            if (n <= 0) return;
+            _bytesRead += n;
+            _bytesSinceLastReport += n;
+            if (_totalLength > 0)
+            {
+                bool shouldReport = _bytesSinceLastReport >= 65536 || _sw.ElapsedMilliseconds >= 16 || _bytesRead >= _totalLength;
+                if (shouldReport)
+                {
+                    _onProgress(Math.Clamp((float)_bytesRead / _totalLength, 0f, 1f));
+                    _bytesSinceLastReport = 0;
+                    _sw.Restart();
+                }
+            }
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
             int n = _inner.Read(buffer, offset, count);
-            if (n > 0)
-            {
-                _bytesRead += n;
-                _bytesSinceLastReport += n;
-                if (_totalLength > 0)
-                {
-                    // Throttle: report only every 64KB or 16ms; always report final 100% in caller
-                    bool shouldReport = _bytesSinceLastReport >= 65536 || _sw.ElapsedMilliseconds >= 16 || _bytesRead == _totalLength;
-                    if (shouldReport)
-                    {
-                        _onProgress((float)_bytesRead / _totalLength);
-                        _bytesSinceLastReport = 0;
-                        _sw.Restart();
-                    }
-                }
-            }
+            RecordRead(n);
+            return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = _inner.Read(buffer);
+            RecordRead(n);
+            return n;
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            int n = await _inner.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            RecordRead(n);
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int n = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            RecordRead(n);
             return n;
         }
 
@@ -68,5 +93,7 @@ namespace RedfurSync
             if (disposing) _inner.Dispose();
             base.Dispose(disposing);
         }
+
+        public override ValueTask DisposeAsync() => _inner.DisposeAsync();
     }
 }

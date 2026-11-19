@@ -17,7 +17,7 @@ public sealed class FileWatcherServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
         using var uploader = new UploadService(config, requests, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
@@ -129,7 +129,7 @@ public sealed class FileWatcherServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture",
             SyncMasterMerchantFiles = false,
         };
@@ -157,7 +157,7 @@ public sealed class FileWatcherServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture",
             SyncMasterMerchantFiles = false,
         };
@@ -185,7 +185,7 @@ public sealed class FileWatcherServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture",
             SyncMasterMerchantFiles = true,
         };
@@ -233,7 +233,6 @@ public sealed class FileWatcherServiceTests
             ServerUrl = "https://relay.invalid/upload",
             UpdateUrl = string.Empty,
             DeviceToken = string.Empty,
-            ApiKey = string.Empty,
             PairingCode = string.Empty
         };
         using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
@@ -261,7 +260,7 @@ public sealed class FileWatcherServiceTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
         using var uploader = new UploadService(config, FakeHttpMessageHandler.Returning(HttpStatusCode.OK), FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
@@ -319,6 +318,9 @@ public sealed class FileWatcherServiceTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            if (request.RequestUri?.AbsolutePath.EndsWith("/events", StringComparison.OrdinalIgnoreCase) == true)
+                return new HttpResponseMessage(HttpStatusCode.Created);
+
             var pending = new SequencedRequest(
                 System.Text.Encoding.UTF8.GetString(await request.Content!.ReadAsByteArrayAsync(cancellationToken)));
             Interlocked.Increment(ref _count);

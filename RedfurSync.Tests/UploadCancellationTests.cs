@@ -19,7 +19,7 @@ public sealed class UploadCancellationTests
         var config = new AppConfig
         {
             ServerUrl = "https://relay.invalid/upload",
-            ApiKey = "fixture-key",
+            DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
         using var uploader = new UploadService(config, requests, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
@@ -117,6 +117,9 @@ public sealed class UploadCancellationTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            if (request.RequestUri?.AbsolutePath.EndsWith("/events", StringComparison.OrdinalIgnoreCase) == true)
+                return new HttpResponseMessage(HttpStatusCode.Created);
+
             Interlocked.Increment(ref _count);
             var pending = new SequencedRequest();
             await _requests.Writer.WriteAsync(pending, cancellationToken);

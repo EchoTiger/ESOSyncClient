@@ -33,6 +33,7 @@ namespace RedfurSync
         private readonly Button  _cancelBtn;
         private readonly Button  _checkBtn;
         private readonly Button  _checkNameBtn;
+        private readonly ToolTip _closeTip;
 
         private readonly int     _dividerY;
 
@@ -107,8 +108,8 @@ namespace RedfurSync
             closeBtn.MouseEnter += (_, _) => { closeBtn.BackColor = Color.FromArgb(90, 28, 24); closeBtn.ForeColor = Color.White; };
             closeBtn.MouseLeave += (_, _) => { closeBtn.BackColor = Color.FromArgb(24, 18, 12); closeBtn.ForeColor = CGoldMid; };
             closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-            var closeTip = new ToolTip();
-            closeTip.SetToolTip(closeBtn, "Skip for now (configure later in Setup)");
+            _closeTip = new ToolTip();
+            _closeTip.SetToolTip(closeBtn, "Skip for now (configure later in Setup)");
             Controls.Add(closeBtn);
 
             // Sequential layout calculation
@@ -186,7 +187,7 @@ namespace RedfurSync
             _checkNameBtn.Size = new Size(checkBtnW, inputH);
             _checkNameBtn.Click += async (_, _) =>
             {
-                bool allowReserved = !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey);
+                bool allowReserved = AppConfig.Instance.IsVerifiedPaired;
                 if (string.IsNullOrWhiteSpace(_input.Text))
                 {
                     _checkNameBtn.Text = "Empty";
@@ -217,7 +218,7 @@ namespace RedfurSync
                 }
 
                 await System.Threading.Tasks.Task.Delay(2000);
-                if (!IsDisposed)
+                if (!IsDisposed && !_checkNameBtn.IsDisposed)
                 {
                     _checkNameBtn.Text = "Check Format";
                     _checkNameBtn.ForeColor = Color.FromArgb(60, 180, 220);
@@ -267,13 +268,13 @@ namespace RedfurSync
                 g.DrawLine(ap, codeHousing.Width - 1, codeHousing.Height - 1, codeHousing.Width - 1, codeHousing.Height - 1 - S(4));
             };
 
-            bool isAlreadyPaired = (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) && !AppConfig.Instance.IsAnonymousToken) || !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey);
+            bool isAlreadyPaired = AppConfig.Instance.IsVerifiedPaired;
 
             _codeInput = new TextBox
             {
                 Text            = AppConfig.Instance.PairingCode,
                 PlaceholderText = isAlreadyPaired
-                    ? (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) ? "Paired (Token)" : "Paired (Master Key)")
+                    ? "Paired (Token)"
                     : (AppConfig.Instance.IsAnonymousToken ? "6 digits (Anon)" : "6 digits"),
                 BackColor       = codeHousing.BackColor,
                 ForeColor       = CGoldBrt,
@@ -290,6 +291,11 @@ namespace RedfurSync
             _codeInput.KeyPress += (_, e) =>
             {
                 if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+            };
+            _codeInput.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)  { e.SuppressKeyPress = true; TrySave(); }
+                if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
             };
 
             codeHousing.Controls.Add(_codeInput);
@@ -332,36 +338,49 @@ namespace RedfurSync
 
                 _checkBtn.Text = "Syncing...";
                 _checkBtn.Enabled = false;
-
-                AppConfig.Instance.PairingCode = code;
-                using var svc = new UploadService(AppConfig.Instance);
-                var (ok, msg) = await svc.PairAsync();
-
-                if (ok)
+                bool ok = false;
+                try
                 {
-                    isAlreadyPaired = true;
-                    _codeInput.Text = string.Empty;
-                    _codeInput.PlaceholderText = "Paired (Token)";
-                    _checkBtn.Text = "Synced!";
-                    _checkBtn.ForeColor = CGreen;
-                    _checkBtn.FlatAppearance.BorderColor = CGreen;
-                    AddConsoleLine("# [FIS-DBG] " + msg, CGreen);
+                    AppConfig.Instance.PairingCode = code;
+                    using var svc = new UploadService(AppConfig.Instance);
+                    string msg;
+                    (ok, msg) = await svc.PairAsync();
+                    if (IsDisposed) return;
+
+                    if (ok)
+                    {
+                        isAlreadyPaired = true;
+                        _codeInput.Text = string.Empty;
+                        _codeInput.PlaceholderText = "Paired (Token)";
+                        _checkBtn.Text = "Synced!";
+                        _checkBtn.ForeColor = CGreen;
+                        _checkBtn.FlatAppearance.BorderColor = CGreen;
+                        AddConsoleLine("# [FIS-DBG] " + msg, CGreen);
+                    }
+                    else
+                    {
+                        _checkBtn.Text = "Failed";
+                        _checkBtn.ForeColor = Color.IndianRed;
+                        _checkBtn.FlatAppearance.BorderColor = Color.IndianRed;
+                        AddConsoleLine("# [FIS-DBG] " + msg, Color.IndianRed);
+                    }
+
+                    await System.Threading.Tasks.Task.Delay(2000);
                 }
-                else
+                catch (Exception ex)
                 {
-                    _checkBtn.Text = "Failed";
-                    _checkBtn.ForeColor = Color.IndianRed;
-                    _checkBtn.FlatAppearance.BorderColor = Color.IndianRed;
-                    AddConsoleLine("# [FIS-DBG] " + msg, Color.IndianRed);
+                    if (!IsDisposed)
+                        AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, Color.IndianRed);
                 }
-
-                await System.Threading.Tasks.Task.Delay(2000);
-                if (!IsDisposed)
+                finally
                 {
-                    _checkBtn.Text = ok ? "Linked ✔" : "Pair Code";
-                    _checkBtn.Enabled = true;
-                    _checkBtn.ForeColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
-                    _checkBtn.FlatAppearance.BorderColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
+                    if (!IsDisposed && !_checkBtn.IsDisposed)
+                    {
+                        _checkBtn.Text = ok ? "Linked ✔" : "Pair Code";
+                        _checkBtn.Enabled = true;
+                        _checkBtn.ForeColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
+                        _checkBtn.FlatAppearance.BorderColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
+                    }
                 }
             };
 
@@ -389,6 +408,7 @@ namespace RedfurSync
                     await svc.EnrollAnonymousAsync();
                 }
                 catch { }
+                if (IsDisposed) return;
                 DialogResult = DialogResult.OK;
                 Close();
             };
@@ -487,7 +507,8 @@ namespace RedfurSync
                 if (_glowAlpha >= 240) { _glowAlpha = 240; _glowStep = -targetStep; }
                 if (_glowAlpha <= 40)  { _glowAlpha = 40;  _glowStep = targetStep; }
 
-                Invalidate(); 
+                // Invalidate only the header region so form inputs do not repaint every tick
+                Invalidate(new Rectangle(0, 0, Width, _headerH));
             };
             _pulseTimer.Start();
         }
@@ -523,7 +544,7 @@ namespace RedfurSync
             if (!_saveBtn.Enabled) return;
 
             var rawName = _input.Text.Trim();
-            bool allowReserved = !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey);
+            bool allowReserved = AppConfig.Instance.IsVerifiedPaired;
             var name = UploadService.NormalizeLabel(rawName, allowReserved);
             if (string.IsNullOrWhiteSpace(name))
             {
@@ -565,6 +586,7 @@ namespace RedfurSync
                     {
                         using var svc = new UploadService(AppConfig.Instance);
                         var (ok, msg) = await svc.PairAsync();
+                        if (IsDisposed) return;
                         if (ok)
                         {
                             AddConsoleLine("# [FIS-DBG] " + msg, CGreen);
@@ -578,35 +600,38 @@ namespace RedfurSync
                     }
                     catch (Exception ex)
                     {
+                        if (IsDisposed) return;
                         AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, Color.IndianRed);
                         FissalBox.Show($"Pairing encountered an error:\n\n{ex.Message}", "Pairing Error");
                         return;
                     }
                 }
-                if (string.IsNullOrWhiteSpace(code) && string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) && string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey))
+                if (string.IsNullOrWhiteSpace(code) && string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken))
                 {
                     try
                     {
                         using var svc = new UploadService(AppConfig.Instance);
                         await svc.EnrollAnonymousAsync();
+                        if (IsDisposed) return;
                     }
                     catch { }
                 }
                 AppConfig.Instance.Save();
 
-                // Track D: propagate DisplayName to server device label when paired (best-effort)
+                // Track D: propagate DisplayName to server device label when paired (best-effort with clean cancellation)
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken) || !string.IsNullOrWhiteSpace(AppConfig.Instance.ApiKey))
+                    if (!string.IsNullOrWhiteSpace(AppConfig.Instance.DeviceToken))
                     {
                         var label = AppConfig.Instance.DisplayName;
                         using var svc = new UploadService(AppConfig.Instance);
-                        var task = svc.UpdateDeviceLabelAsync(label);
-                        await System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(3000));
+                        using var cts = new System.Threading.CancellationTokenSource(3000);
+                        await svc.UpdateDeviceLabelAsync(label, cts.Token);
                     }
                 }
                 catch { /* non-fatal: local save already succeeded */ }
 
+                if (IsDisposed) return;
                 DialogResult = DialogResult.OK;
                 Close();
             }
@@ -780,8 +805,18 @@ namespace RedfurSync
             };
             b.FlatAppearance.BorderColor = accent;
             b.FlatAppearance.BorderSize  = 1;
-            b.MouseEnter += (_, _) => { b.BackColor = Color.FromArgb(60, accent); b.ForeColor = Color.White; };
-            b.MouseLeave += (_, _) => { b.BackColor = Color.FromArgb(28, accent); b.ForeColor = accent; };
+            b.MouseEnter += (_, _) =>
+            {
+                var currentAccent = b.FlatAppearance.BorderColor;
+                b.BackColor = Color.FromArgb(60, currentAccent);
+                b.ForeColor = Color.White;
+            };
+            b.MouseLeave += (_, _) =>
+            {
+                var currentAccent = b.FlatAppearance.BorderColor;
+                b.BackColor = Color.FromArgb(28, currentAccent);
+                b.ForeColor = currentAccent;
+            };
             return b;
         }
 
@@ -791,13 +826,9 @@ namespace RedfurSync
             {
                 _pulseTimer?.Stop();
                 _pulseTimer?.Dispose();
+                _closeTip?.Dispose();
             }
             base.Dispose(disposing);
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; }
         }
     }
 }

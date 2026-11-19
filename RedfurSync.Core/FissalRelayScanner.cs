@@ -4,20 +4,6 @@ using System.IO;
 
 namespace RedfurSync
 {
-    public class FissalSaleRecord
-    {
-        public string Id { get; set; } = string.Empty;
-        public long Timestamp { get; set; }
-        public int GuildId { get; set; }
-        public string GuildName { get; set; } = string.Empty;
-        public string Seller { get; set; } = string.Empty;
-        public string Buyer { get; set; } = string.Empty;
-        public string ItemLink { get; set; } = string.Empty;
-        public long Price { get; set; }
-        public int Quant { get; set; } = 1;
-        public bool WasKiosk { get; set; }
-    }
-
     public static class FissalRelayScanner
     {
         public static bool IsFissalRelayFile(string fileName)
