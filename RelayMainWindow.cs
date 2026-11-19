@@ -3892,6 +3892,7 @@ namespace RedfurSync
             {
                 Text = "• /fissal — Displays recorded sales count and courier telemetry in chat.\n" +
                        "• /reloadui — Flushes in-game history and SavedVariables to disk so Fissal Relay can sync immediately.\n" +
+                       "• /fissal speedrun — Opens Flip Speedrun open-kiosk checklist with fastest house/shrine/player ports.\n" +
                        "• In-Person Kiosk Ground Recon: Automatically captures trader ownership, locations, and guild bids.\n" +
                        "• All-Guild Staff Management: Automatically snapshots roster states, bank deposits, and inactivity audits.",
                 ForeColor = CTextSub,

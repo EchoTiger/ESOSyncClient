@@ -223,10 +223,7 @@ namespace RedfurSync
                 else if (config.ServerUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
                     config.ServerUrl = "https://" + config.ServerUrl.Substring("http://".Length);
 
-                if (string.IsNullOrWhiteSpace(config.UpdateUrl))
-                    config.UpdateUrl = "https://redfur.ech-o.net/api/relay/v1/update-manifest";
-                else if (config.UpdateUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
-                    config.UpdateUrl = "https://" + config.UpdateUrl.Substring("http://".Length);
+                config.UpdateUrl = NormalizeUpdateUrl(config.UpdateUrl);
                 
                 // Immediately re-save so defaults are stamped
                 SaveInternal(config, path);
@@ -279,12 +276,31 @@ namespace RedfurSync
             }
         }
 
+        public static string NormalizeUpdateUrl(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "https://redfur.ech-o.net/api/relay/v1/update-manifest";
+
+            var trimmed = raw.Trim();
+            if (trimmed.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
+                trimmed = "https://" + trimmed.Substring("http://".Length);
+
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+                && uri.Host.Equals("redfur.ech-o.net", StringComparison.OrdinalIgnoreCase)
+                && uri.AbsolutePath.TrimEnd('/').Equals("/update/check", StringComparison.OrdinalIgnoreCase))
+            {
+                return "https://redfur.ech-o.net/api/relay/v1/update-manifest";
+            }
+
+            return trimmed;
+        }
+
         public bool IsConfigured()
         {
             if (!string.IsNullOrWhiteSpace(ServerUrl) && ServerUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
                 ServerUrl = "https://" + ServerUrl.Substring("http://".Length);
-            if (!string.IsNullOrWhiteSpace(UpdateUrl) && UpdateUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
-                UpdateUrl = "https://" + UpdateUrl.Substring("http://".Length);
+            if (!string.IsNullOrWhiteSpace(UpdateUrl))
+                UpdateUrl = NormalizeUpdateUrl(UpdateUrl);
 
             if (!IsSecureEndpoint(ServerUrl))
                 return false;

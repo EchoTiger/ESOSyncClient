@@ -27,10 +27,10 @@ FR.IRREGULAR_TRADERS = {
     ["zagh"] = "Zagh gro-Stugh",
     ["jaflinna"] = "Jaflinna Snow-born",
     ["var"] = "Var the Vague",
-    ["janne jonnicent"] = "Thredis",
     ["fintolorwe"] = "Fintilorwe",
     ["victorie madach"] = "Victoire Madach",
     ["lorthodear"] = "Lorthodaer",
+    ["fanyehna"] = "Fanyehha",
 }
 
 -- Canonical 291 Tamriel Guild Traders Directory
@@ -1154,6 +1154,7 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
     local nowTs = GetTimeStamp()
     local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(nowTs) or 0
     local isNewOrChanged = not prevObs or (prevObs.guildName ~= guildName)
+    local isWeekPromoted = not prevObs or ((tonumber(prevObs.timestamp) or 0) < curWeekStart)
 
     if prevObs and not isNewOrChanged then
         local prevTs = tonumber(prevObs.timestamp) or 0
@@ -1219,9 +1220,13 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
         end
     end
 
-    if isNewOrChanged then
+    if isNewOrChanged or isWeekPromoted then
         self._reconDataVersion = (self._reconDataVersion or 0) + 1
+        self._speedrunCache = nil
         if self.MarkHudDirty then self:MarkHudDirty() end
+        if self.OnSpeedrunReconUpdated then
+            self:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged or isWeekPromoted)
+        end
     end
 
     if not silent and isNewOrChanged and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
@@ -1633,8 +1638,12 @@ function FR:StopKioskSweep(reason)
     end
 
     self:UpdateSweepButtonUI()
+    self._speedrunCache = nil
     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() then
         self:UpdateBidsUI()
+    end
+    if self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD()
     end
 
     local totalWeekKiosks = self:GetCurrentWeekKioskCount()
@@ -2189,7 +2198,7 @@ function FR:ExecuteNextGuildProbe()
         local expectedIdx = st.probeIndex
         zo_callLater(function()
             if st.active and st.phase == "guild_probe" and st.probeIndex == expectedIdx then
-                probedMap[guildId] = GetTimeStamp()
+                probedMap[guildId] = -GetTimeStamp()
                 st.pendingGuildId = nil
                 local breatherMs = (st.networkProbesSent % 6 == 0) and 6000 or 3600
                 zo_callLater(function()
@@ -2351,7 +2360,7 @@ function FR:SyncFromAwesomeGuildStore()
         end
         local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
         for traderKey, fleetObs in pairs(self.SpreadsheetKiosks) do
-            if type(fleetObs) == "table" then
+            if type(fleetObs) == "table" and fleetObs.source ~= "Tamriel United" and fleetObs.source ~= "Spreadsheet" then
                 local resolved = self:ResolveCanonicalKiosk(fleetObs.trader or traderKey, fleetObs.city, fleetObs.zone)
                 if resolved and resolved.matchedDirectory and not self:IsBlacklistedTrader(resolved.trader) then
                     local fTs = tonumber(fleetObs.timestamp) or 0
@@ -2415,6 +2424,9 @@ function FR:InitializeKioskReconEngine()
         for _, item in ipairs(toNormalize) do
             local k = item.key
             local obs = item.obs
+            if (obs.trader == "Thredis" or k == "Thredis") and string.find(string.lower(obs.city or ""), "gonfalon bay", 1, true) then
+                obs.trader = "Janne Jonnicent"
+            end
             local resolved = self:ResolveCanonicalKiosk(obs.trader or k, obs.city, obs.zone)
             if not resolved or not resolved.matchedDirectory or self:IsBlacklistedTrader(resolved.trader) then
                 -- Purge non-kiosk banker NPCs (e.g., Slera Cinna, Kargiz)

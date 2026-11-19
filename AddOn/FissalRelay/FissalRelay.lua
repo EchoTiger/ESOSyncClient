@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "1.9.8"
+FR.version = "1.9.10"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -19,6 +19,8 @@ if ZO_CreateStringId then
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_SWEEP_KIOSKS",   "Start / Stop Tamriel Kiosk Sweep")
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_HUD",     "Toggle Floating Telemetry HUD")
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_START_BUMP",     "Start TTC Guild Store Bump")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_SPEEDRUN_PORT",  "Port Next Flip Speedrun Stop")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_SPEEDRUN","Toggle Flip Speedrun Checklist HUD")
 end
 
 -- Defaults for SavedVariables
@@ -87,7 +89,10 @@ local DEFAULT_SAVED_VARS = {
             soundEffects = true,
         },
         raffleMailPos = { x = 0, y = 0 },
+        speedrunHideRefuges = true,
+        speedrunHudPos = { x = 0, y = 0 },
     },
+    speedrun = { weekStart = 0, checkedHubs = {} },
     lastBumpTime = 0,
 }
 
@@ -3183,6 +3188,7 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal audit (or /inactives) - Open Inactivity & Dues Auditor table.")
         PrintChat("/fissal bids (or /scout)   - Open Kiosk Recon & Bids Vault.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
+        PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
         PrintChat("/fissal ui (or /fissal hud) - Toggle floating Fissal status meter HUD.")
         PrintChat("/fissal bump (or /fissal ttc) - Open TTC guild bumper.")
@@ -3200,6 +3206,28 @@ function FR:HandleSlashCommand(arg)
             self:StartKioskSweep({ probeOnly = true })
         else
             PrintChat("Kiosk Recon Probe engine initializing...")
+        end
+    elseif cmd == "speedrun" or cmd == "sr" or cmd == "flip" then
+        if self.ToggleConsole and self.SelectConsoleTab then
+            self.bidsSubView = "speedrun"
+            self:ToggleConsole(true)
+            self:SelectConsoleTab(4)
+        elseif self.ToggleSpeedrunHUD then
+            self:ToggleSpeedrunHUD(true)
+        else
+            PrintChat("Flip Speedrun module not ready.")
+        end
+    elseif cmd == "port" or cmd == "nextstop" or cmd == "hop" then
+        if self.PortNextSpeedrunStop then
+            self:PortNextSpeedrunStop()
+        else
+            PrintChat("Flip Speedrun module not ready.")
+        end
+    elseif cmd == "speedrunhud" or cmd == "srhud" then
+        if self.ToggleSpeedrunHUD then
+            self:ToggleSpeedrunHUD()
+        else
+            PrintChat("Flip Speedrun module not ready.")
         end
     elseif cmd == "ui" or cmd == "hud" then
         if self.ToggleHUD then
@@ -3715,7 +3743,10 @@ local function OnAddOnLoaded(eventCode, addOnName)
         FR.savedVars.settings.bumperBorderlessConfigured = true
     end
     if FR.savedVars.settings.autoSweepKiosksOnReset == nil then FR.savedVars.settings.autoSweepKiosksOnReset = true end
+    if FR.savedVars.settings.speedrunHideRefuges == nil then FR.savedVars.settings.speedrunHideRefuges = true end
+    if not FR.savedVars.settings.speedrunHudPos then FR.savedVars.settings.speedrunHudPos = { x = 0, y = 0 } end
     if not FR.savedVars.auditExclusions then FR.savedVars.auditExclusions = {} end
+    if not FR.savedVars.speedrun then FR.savedVars.speedrun = { weekStart = 0, checkedHubs = {} } end
     if not FR.savedVars.autoWelcome then
         FR.savedVars.autoWelcome = {
             welcomed = {},
@@ -3742,6 +3773,11 @@ local function OnAddOnLoaded(eventCode, addOnName)
     -- Initialize 3-Tier Autonomous Kiosk Recon Engine (Guild Finder Sweep + GuildId Prober + Passive Reticle/Chatter)
     if FR.InitializeKioskReconEngine then
         FR:InitializeKioskReconEngine()
+    end
+
+    -- Initialize Flip Speedrun Open-Spot Scorer & Fast-Travel Checklist HUD
+    if FR.InitializeSpeedrunEngine then
+        FR:InitializeSpeedrunEngine()
     end
 
     -- Wrap InvalidateDepositCache so any deposit cache invalidation also clears _raffleMetricsCache

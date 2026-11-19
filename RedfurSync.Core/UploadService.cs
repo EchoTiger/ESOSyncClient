@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Linq;
@@ -20,6 +22,7 @@ namespace RedfurSync
         private readonly AppConfig  _config;
 
         public string? LastError { get; private set; }
+        public long GzipThresholdBytes { get; set; } = 64 * 1024;
 
         public async Task<UpdatePayload?> CheckForUpdateAsync(string currentVersion)
         {
@@ -261,11 +264,11 @@ namespace RedfurSync
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _syncHttp = new HttpClient(syncHandler ?? throw new ArgumentNullException(nameof(syncHandler)))
             {
-                Timeout = TimeSpan.FromSeconds(120)
+                Timeout = TimeSpan.FromSeconds(600)
             };
             _updateHttp = new HttpClient(updateHandler ?? throw new ArgumentNullException(nameof(updateHandler)))
             {
-                Timeout = TimeSpan.FromSeconds(120)
+                Timeout = TimeSpan.FromSeconds(600)
             };
         }
 
@@ -744,6 +747,7 @@ namespace RedfurSync
         public async Task<bool> UploadAsync(UploadJob job)
         {
             var stopwatch = Stopwatch.StartNew();
+            string? tempGzipPath = null;
             try
             {
                 LastError = null;
@@ -755,17 +759,38 @@ namespace RedfurSync
                     return false;
                 }
 
+                string uploadPath = job.FilePath;
+                long uploadLength = fileInfo.Length;
+                bool shouldGzip = GzipThresholdBytes >= 0
+                    && fileInfo.Length >= GzipThresholdBytes
+                    && job.FileName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase);
+
+                if (shouldGzip)
+                {
+                    tempGzipPath = Path.Combine(Path.GetTempPath(), $"fissal_upload_{Guid.NewGuid():N}.lua.gz");
+                    await using (var sourceStream = new FileStream(
+                        job.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    await using (var targetStream = new FileStream(
+                        tempGzipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+                    await using (var gzipStream = new GZipStream(targetStream, CompressionLevel.Fastest))
+                    {
+                        await sourceStream.CopyToAsync(gzipStream, 65536, job.Cts.Token);
+                    }
+                    uploadPath = tempGzipPath;
+                    uploadLength = new FileInfo(tempGzipPath).Length;
+                }
+
                 await using var fileStream = new FileStream(
-                    job.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    uploadPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
                 await using var progressStream = new ProgressStream(
-                    fileStream, fileInfo.Length, p => job.Progress = p);
+                    fileStream, uploadLength, p => job.Progress = p);
 
                 using var form = new MultipartFormDataContent();
 
                 var streamContent = new StreamContent(progressStream);
                 streamContent.Headers.ContentType      = new MediaTypeHeaderValue("application/octet-stream");
-                streamContent.Headers.ContentLength    = fileInfo.Length;
+                streamContent.Headers.ContentLength    = uploadLength;
 
                 form.Add(streamContent, "file", job.FileName);
                 
@@ -777,6 +802,11 @@ namespace RedfurSync
                 }
 
                 using var request = CreateSyncRequest(HttpMethod.Post, BuildUploadUri(), form);
+                if (shouldGzip)
+                {
+                    request.Headers.TryAddWithoutValidation("X-Relay-Content-Encoding", "gzip");
+                    request.Headers.TryAddWithoutValidation("X-Uncompressed-Bytes", fileInfo.Length.ToString(CultureInfo.InvariantCulture));
+                }
                 using var response = await _syncHttp.SendAsync(request, job.Cts.Token);
 
                 if (!response.IsSuccessStatusCode)
@@ -790,7 +820,8 @@ namespace RedfurSync
 
                 job.Progress = 1f;
                 await ReportEventAsync("sync_completed", filename: job.FileName,
-                    bytes: fileInfo.Length, durationMs: stopwatch.ElapsedMilliseconds);
+                    bytes: fileInfo.Length, durationMs: stopwatch.ElapsedMilliseconds,
+                    detail: shouldGzip ? $"gzip:{uploadLength}" : null);
                 return true;
             }
             catch (OperationCanceledException)
@@ -824,6 +855,10 @@ namespace RedfurSync
             }
             finally
             {
+                if (tempGzipPath != null)
+                {
+                    try { File.Delete(tempGzipPath); } catch { }
+                }
                 if (!string.IsNullOrWhiteSpace(LastError))
                 {
                     await ReportEventAsync("sync_failed", filename: job.FileName,

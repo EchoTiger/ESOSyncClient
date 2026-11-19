@@ -21,7 +21,7 @@ local FR = FissalRelay
 
 local ROWS_PER_PAGE = 10
 
-FR.bidsSubView = "bids" -- "bids" or "recon"
+FR.bidsSubView = "bids" -- "bids", "recon", or "speedrun"
 FR.bidsGuildFilter = "ALL" -- "ALL" or specific guildId (number)
 FR.bidsRoundFilter = "CURRENT" -- "CURRENT", "PRIOR", or "ALL"
 FR.reconStatusFilter = "ALL" -- "ALL", "VERIFIED", "UNVERIFIED", "VACANT", "OUTLAW"
@@ -212,7 +212,7 @@ function FR:EnsureReconMasterCache()
                 isCurrentWeek = isCur,
                 isPriorWeek = (ts > 0 and not isCur),
                 isUnverified = (ts == 0),
-                source = "Spreadsheet",
+                source = sk.source or "Spreadsheet",
                 notes = sk.notes or "",
             }
         end
@@ -229,7 +229,8 @@ function FR:EnsureReconMasterCache()
                 local isOpen = IsKioskVacant(k)
                 local existing = reconMap[traderKey]
                 local ts = tonumber(k.timestamp) or 0
-                if not existing or ts >= (existing.timestamp or 0) then
+                local existingIsSheet = existing and (existing.source == "Spreadsheet" or existing.source == "Tamriel United")
+                if not existing or ts >= (existing.timestamp or 0) or (ts >= curWeekStart and curWeekStart > 0 and existingIsSheet) then
                     local isCur = (ts >= curWeekStart and curWeekStart > 0)
                     local effGuildName = k.guildName or "None"
                     if not isOpen and string.lower(effGuildName) == "vacant" then
@@ -472,6 +473,28 @@ function FR:BuildBidsReconUI(parent)
         self:UpdateBidsUI()
     end)
     self.reconTabBtn = reconBtn
+
+    local speedrunBtn = wm:CreateControl("$(parent)_SpeedrunBtn", card, CT_BUTTON)
+    speedrunBtn:SetAnchor(LEFT, reconBtn, RIGHT, 8, 0)
+    speedrunBtn:SetDimensions(136, 24)
+    speedrunBtn:SetFont("ZoFontGameBold")
+    speedrunBtn:SetText("Flip Speedrun")
+    self:StyleTactileButton(speedrunBtn, {
+        normalBg = { 0.06, 0.06, 0.09, 0.85 },
+        hoverBg = { 0.06, 0.18, 0.12, 0.95 },
+        normalEdge = { 0.25, 0.35, 0.28, 0.65 },
+        hoverEdge = { 0.25, 0.95, 0.55, 1.0 },
+        normalTextColor = { 0.7, 0.85, 0.75, 1 },
+        hoverTextColor = { 0.4, 1, 0.65, 1 },
+        tooltipTitle = "Trader Flip Speedrun Checklist",
+        tooltipText = "Scan-first open-spot predictor & 1-click Housing / Wayshrine / Player teleport checklist for reset night.",
+    })
+    speedrunBtn:SetHandler("OnClicked", function()
+        self.bidsSubView = "speedrun"
+        self.bidsCurrentPage = 1
+        self:UpdateBidsUI()
+    end)
+    self.speedrunTabBtn = speedrunBtn
 
     local scoutNowBtn = wm:CreateControl("$(parent)_ScoutNowBtn", card, CT_BUTTON)
     scoutNowBtn:SetAnchor(TOPRIGHT, card, TOPRIGHT, -12, 6)
@@ -775,6 +798,176 @@ function FR:BuildBidsReconUI(parent)
         self:UpdateBidsUI()
     end)
 
+    -- 3C. Secondary Filter Bar for Flip Speedrun Checklist
+    local speedrunFilterBar = wm:CreateControl("$(parent)_SpeedrunFilterBar", card, CT_CONTROL)
+    speedrunFilterBar:SetAnchor(TOPLEFT, card, TOPLEFT, 12, 34)
+    speedrunFilterBar:SetAnchor(TOPRIGHT, card, TOPRIGHT, -12, 34)
+    speedrunFilterBar:SetHeight(28)
+    speedrunFilterBar:SetHidden(true)
+    self.speedrunFilterBar = speedrunFilterBar
+
+    self.speedrunFilterBtns = {}
+    local srFilters = {
+        { id = "LIKELY",  label = "Likely Open", width = 88, tip = "Eliminate confirmed-owned stalls and rank remaining hubs by scan deduction + historical churn." },
+        { id = "VACANT",  label = "Vacant *",    width = 76, tip = "Show only hubs with a confirmed Vacant / Open trader spot right now." },
+        { id = "VACATED", label = "Vacated",     width = 72, tip = "Show only hubs where a prior-week guild moved elsewhere or probed empty." },
+        { id = "ALL",     label = "All Hubs",    width = 72, tip = "Show all Tamriel trading hubs, including fully verified-owned cities." },
+    }
+    local prevSrBtn = nil
+    for _, sf in ipairs(srFilters) do
+        local sBtn = wm:CreateControl("$(parent)_SF_" .. sf.id, speedrunFilterBar, CT_BUTTON)
+        if not prevSrBtn then
+            sBtn:SetAnchor(LEFT, speedrunFilterBar, LEFT, 0, 0)
+        else
+            sBtn:SetAnchor(LEFT, prevSrBtn, RIGHT, 6, 0)
+        end
+        sBtn:SetDimensions(sf.width, 22)
+        sBtn:SetFont("ZoFontGameSmall")
+        sBtn:SetText(sf.label)
+        self:StyleTactileButton(sBtn, {
+            normalBg = { 0.08, 0.08, 0.12, 0.85 },
+            hoverBg = { 0.06, 0.18, 0.14, 0.95 },
+            normalEdge = { 0.30, 0.30, 0.35, 0.65 },
+            hoverEdge = { 0.25, 0.90, 0.55, 1.0 },
+            tooltipTitle = sf.label,
+            tooltipText = sf.tip,
+        })
+        sBtn:SetHandler("OnClicked", function()
+            self.speedrunFilter = sf.id
+            self.bidsCurrentPage = 1
+            self:UpdateBidsUI()
+        end)
+        self.speedrunFilterBtns[sf.id] = sBtn
+        prevSrBtn = sBtn
+    end
+
+    local srHideRefugesBtn = wm:CreateControl("$(parent)_SrHideRefuges", speedrunFilterBar, CT_BUTTON)
+    srHideRefugesBtn:SetAnchor(LEFT, prevSrBtn, RIGHT, 8, 0)
+    srHideRefugesBtn:SetDimensions(88, 22)
+    srHideRefugesBtn:SetFont("ZoFontGameSmall")
+    srHideRefugesBtn:SetText("No Refuges")
+    self:StyleTactileButton(srHideRefugesBtn, {
+        normalBg = { 0.08, 0.08, 0.12, 0.85 },
+        hoverBg = { 0.12, 0.16, 0.20, 0.95 },
+        normalEdge = { 0.30, 0.30, 0.35, 0.65 },
+        hoverEdge = { 0, 0.90, 0.80, 1.0 },
+        tooltipTitle = "Hide Outlaws Refuges",
+        tooltipText = "Hide Outlaws Refuge single-stall hubs unless a Vacant spot is confirmed there.",
+    })
+    srHideRefugesBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local cur = (self.savedVars.settings.speedrunHideRefuges ~= false)
+        self.savedVars.settings.speedrunHideRefuges = not cur
+        self:UpdateBidsUI()
+    end)
+    self.srHideRefugesBtn = srHideRefugesBtn
+
+    local srHudBtn = wm:CreateControl("$(parent)_SrMiniHud", speedrunFilterBar, CT_BUTTON)
+    srHudBtn:SetAnchor(RIGHT, speedrunFilterBar, RIGHT, 0, 0)
+    srHudBtn:SetDimensions(82, 22)
+    srHudBtn:SetFont("ZoFontGameBold")
+    srHudBtn:SetText("Mini HUD")
+    self:StyleTactileButton(srHudBtn, {
+        normalBg = { 0.04, 0.14, 0.12, 0.92 },
+        hoverBg = { 0.06, 0.22, 0.18, 0.98 },
+        normalEdge = { 0.15, 0.80, 0.55, 0.85 },
+        hoverEdge = { 0.30, 1.0, 0.70, 1.0 },
+        normalTextColor = { 0.35, 1.0, 0.65, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Toggle Floating Speedrun HUD",
+        tooltipText = "Show a compact draggable sprint overlay that stays open while porting and riding between stalls.",
+    })
+    srHudBtn:SetHandler("OnClicked", function()
+        if self.ToggleSpeedrunHUD then
+            self:ToggleSpeedrunHUD()
+        end
+    end)
+    self.srMiniHudBtn = srHudBtn
+
+    local srResetBtn = wm:CreateControl("$(parent)_SrReset", speedrunFilterBar, CT_BUTTON)
+    srResetBtn:SetAnchor(RIGHT, srHudBtn, LEFT, -6, 0)
+    srResetBtn:SetDimensions(92, 22)
+    srResetBtn:SetFont("ZoFontGameSmall")
+    srResetBtn:SetText("Reset Checks")
+    self:StyleTactileButton(srResetBtn, {
+        normalBg = { 0.14, 0.09, 0.04, 0.88 },
+        hoverBg = { 0.24, 0.14, 0.06, 0.96 },
+        normalEdge = { 0.70, 0.45, 0.15, 0.75 },
+        hoverEdge = { 1.0, 0.75, 0.25, 1.0 },
+        normalTextColor = { 1.0, 0.82, 0.45, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Reset Speedrun Checklist",
+        tooltipText = "Clear all checked-off hubs for the current trade week.",
+    })
+    srResetBtn:SetHandler("OnClicked", function()
+        if self.ResetSpeedrunChecks then
+            self:ResetSpeedrunChecks()
+        end
+    end)
+
+    local srClearBtn = wm:CreateControl("$(parent)_SrClearSearch", speedrunFilterBar, CT_BUTTON)
+    srClearBtn:SetAnchor(RIGHT, srResetBtn, LEFT, -6, 0)
+    srClearBtn:SetDimensions(22, 22)
+    srClearBtn:SetFont("ZoFontGameBold")
+    srClearBtn:SetText("×")
+    self:StyleTactileButton(srClearBtn, {
+        normalBg = { 0.12, 0.06, 0.06, 0.85 },
+        hoverBg = { 0.24, 0.08, 0.08, 0.95 },
+        normalEdge = { 0.45, 0.22, 0.22, 0.70 },
+        hoverEdge = { 1.0, 0.35, 0.35, 1.0 },
+        tooltipTitle = "Clear Filter",
+        tooltipText = "Clear the speedrun city/zone/trader filter.",
+    })
+
+    local srSearchBg = wm:CreateControl("$(parent)_SrSearchBg", speedrunFilterBar, CT_BACKDROP)
+    srSearchBg:SetAnchor(RIGHT, srClearBtn, LEFT, -4, 0)
+    srSearchBg:SetDimensions(150, 22)
+    srSearchBg:SetCenterColor(0.03, 0.04, 0.06, 0.92)
+    srSearchBg:SetEdgeColor(0.25, 0.80, 0.50, 0.65)
+    srSearchBg:SetEdgeTexture("", 8, 1, 0)
+
+    local srSearchIcon = wm:CreateControl("$(parent)_SrSearchHint", srSearchBg, CT_LABEL)
+    srSearchIcon:SetAnchor(LEFT, srSearchBg, LEFT, 6, 0)
+    srSearchIcon:SetFont("ZoFontGameSmall")
+    srSearchIcon:SetColor(0.45, 0.70, 0.55, 0.85)
+    srSearchIcon:SetText("Find:")
+
+    local srSearchEdit = wm:CreateControl("$(parent)_SrSearchEdit", srSearchBg, CT_EDITBOX)
+    srSearchEdit:SetAnchor(LEFT, srSearchIcon, RIGHT, 4, 0)
+    srSearchEdit:SetAnchor(RIGHT, srSearchBg, RIGHT, -6, 0)
+    srSearchEdit:SetHeight(20)
+    srSearchEdit:SetFont("ZoFontGameSmall")
+    srSearchEdit:SetMaxInputChars(40)
+    srSearchEdit:SetMouseEnabled(true)
+    srSearchEdit:SetHandler("OnTextChanged", function(eb)
+        local txt = eb:GetText() or ""
+        if self.speedrunSearchQuery ~= txt then
+            self.speedrunSearchQuery = txt
+            self.bidsCurrentPage = 1
+            EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SrSearchDebounce")
+            EVENT_MANAGER:RegisterForUpdate("FissalRelay_SrSearchDebounce", 120, function()
+                EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SrSearchDebounce")
+                if self.bidsSubView == "speedrun" then
+                    self:UpdateBidsUI()
+                end
+            end)
+        end
+    end)
+    srSearchEdit:SetHandler("OnEscape", function(eb) eb:LoseFocus() end)
+    srSearchEdit:SetHandler("OnEnter", function(eb) eb:LoseFocus() end)
+    self.speedrunSearchEdit = srSearchEdit
+
+    srClearBtn:SetHandler("OnClicked", function()
+        EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SrSearchDebounce")
+        self.speedrunSearchQuery = ""
+        if self.speedrunSearchEdit then
+            self.speedrunSearchEdit:SetText("")
+            self.speedrunSearchEdit:LoseFocus()
+        end
+        self.bidsCurrentPage = 1
+        self:UpdateBidsUI()
+    end)
+
     -- 4. Financial & Recon Telemetry Ribbon + 4px Brass Sweep Progress Bar
     local ribbon = wm:CreateControl("$(parent)_Ribbon", card, CT_BACKDROP)
     ribbon:SetAnchor(TOPLEFT, card, TOPLEFT, 10, 64)
@@ -836,6 +1029,9 @@ function FR:BuildBidsReconUI(parent)
                 end
                 self:UpdateHeaderArrows()
                 self:CollectReconData()
+                self:RenderBidsRows(false)
+            elseif self.bidsSubView == "speedrun" then
+                self:CollectSpeedrunData()
                 self:RenderBidsRows(false)
             else
                 if self.bidsSortCol == sortKey then
@@ -915,6 +1111,108 @@ function FR:BuildBidsReconUI(parent)
             col6:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col6 = col6
 
+            local srPortBtn = wm:CreateControl("$(parent)_SrPortBtn", row, CT_BUTTON)
+            srPortBtn:SetAnchor(LEFT, col4, RIGHT, 8, 0)
+            srPortBtn:SetDimensions(116, 22)
+            srPortBtn:SetFont("ZoFontGameSmall")
+            srPortBtn:SetText("Port Now")
+            self:StyleTactileButton(srPortBtn, {
+                normalBg = { 0.04, 0.16, 0.12, 0.92 },
+                hoverBg = { 0.08, 0.24, 0.18, 1.0 },
+                normalEdge = { 0.15, 0.85, 0.55, 0.85 },
+                hoverEdge = { 0.30, 1.0, 0.70, 1.0 },
+                normalTextColor = { 0.40, 1.0, 0.70, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+            })
+            srPortBtn:SetHidden(true)
+            srPortBtn:SetHandler("OnClicked", function()
+                if row.speedrunData and self.ExecuteHubTeleport then
+                    self:ExecuteHubTeleport(row.speedrunData)
+                end
+            end)
+            row.srPortBtn = srPortBtn
+
+            local srCheckBtn = wm:CreateControl("$(parent)_SrCheckBtn", row, CT_BUTTON)
+            srCheckBtn:SetAnchor(LEFT, srPortBtn, RIGHT, 6, 0)
+            srCheckBtn:SetDimensions(72, 22)
+            srCheckBtn:SetFont("ZoFontGameSmall")
+            srCheckBtn:SetText("Check")
+            self:StyleTactileButton(srCheckBtn, {
+                normalBg = { 0.08, 0.08, 0.12, 0.90 },
+                hoverBg = { 0.16, 0.16, 0.22, 0.98 },
+                normalEdge = { 0.45, 0.45, 0.55, 0.70 },
+                hoverEdge = { 0.90, 0.70, 0.20, 1.0 },
+                normalTextColor = { 0.85, 0.85, 0.85, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+            })
+            srCheckBtn:SetHidden(true)
+            srCheckBtn:SetHandler("OnClicked", function()
+                if row.speedrunData and self.ToggleHubChecked then
+                    self:ToggleHubChecked(row.speedrunData.hubKey)
+                end
+            end)
+            row.srCheckBtn = srCheckBtn
+
+            local function ShowRowContextMenu(control)
+                if not ClearMenu or not AddMenuItem or not ShowMenu then return end
+                if control.speedrunData then
+                    local h = control.speedrunData
+                    ClearMenu()
+                    local methods = h.altMethods or {}
+                    for mIdx = 1, #methods do
+                        local m = methods[mIdx]
+                        local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+                        AddMenuItem("Port: " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                            if self.ExecuteHubTeleport then
+                                self:ExecuteHubTeleport(h, m)
+                            end
+                        end)
+                    end
+                    if #methods == 0 then
+                        AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+                    end
+                    AddMenuItem(h.checked and "Uncheck Hub (Re-open Stop)" or "Mark Hub Checked / Done", function()
+                        if self.ToggleHubChecked then
+                            self:ToggleHubChecked(h.hubKey)
+                        end
+                    end)
+                    ShowMenu(control)
+                elseif control.reconData and self.ResolveBestHubTeleport then
+                    local rData = control.reconData
+                    local hKey = string.lower(rData.zone or "") .. "|" .. string.lower(rData.city or "")
+                    local tmpHub = { hubKey = hKey, zone = rData.zone or "", city = rData.city or "" }
+                    local _, methods = self:ResolveBestHubTeleport(tmpHub)
+                    ClearMenu()
+                    for mIdx = 1, #(methods or {}) do
+                        local m = methods[mIdx]
+                        local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+                        AddMenuItem("Port to " .. (rData.city or "Hub") .. ": " .. (m.label or m.shortLabel or "Route") .. costTxt, function()
+                            if self.ExecuteHubTeleport then
+                                self:ExecuteHubTeleport(tmpHub, m)
+                            end
+                        end)
+                    end
+                    if not methods or #methods == 0 then
+                        AddMenuItem(string.format("|c888888No unlocked port to %s (%s)|r", rData.city or "?", rData.zone or "?"), function() end)
+                    end
+                    AddMenuItem("Open in Flip Speedrun", function()
+                        self.bidsSubView = "speedrun"
+                        self.speedrunSearchQuery = rData.city or rData.trader or ""
+                        if self.speedrunSearchEdit then
+                            self.speedrunSearchEdit:SetText(self.speedrunSearchQuery)
+                        end
+                        self:UpdateBidsUI()
+                    end)
+                    ShowMenu(control)
+                end
+            end
+
+            srPortBtn:SetHandler("OnMouseUp", function(_, button, upInside)
+                if button == 2 and upInside then
+                    ShowRowContextMenu(row)
+                end
+            end)
+
             row:SetHandler("OnMouseEnter", function(control)
                 if control.rowBg then
                     control.rowBg:SetCenterColor(0.10, 0.10, 0.16, 0.92)
@@ -950,6 +1248,33 @@ function FR:BuildBidsReconUI(parent)
                     else
                         InformationTooltip:AddLine("• Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
                     end
+                    InformationTooltip:AddLine("• Right-click row to teleport to this hub", "ZoFontGameSmall")
+                elseif control.speedrunData then
+                    local h = control.speedrunData
+                    InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
+                    InformationTooltip:AddLine(string.format("|c00FFCC#%d %s|r |cAAAAAA(%s)|r", h.rank or 1, h.city or "?", h.zone or "?"), "ZoFontGameBold")
+                    InformationTooltip:AddLine(string.format("• Candidate Stalls: |cFFFFFF%d / %d|r  (Vacant: |c59E08A%d|r, Vacated: |cFF9900%d|r, Owned: |c888888%d|r)",
+                        #(h.candidates or {}), h.totalStalls or 0, h.vacantStalls or 0, h.vacatedStalls or 0, h.ownedStalls or 0), "ZoFontGameSmall")
+                    for cIdx = 1, math.min(6, #(h.candidates or {})) do
+                        local c = h.candidates[cIdx]
+                        InformationTooltip:AddLine(string.format("  - |cFFD700%s|r (%s): |cCCCCCC%s|r",
+                            c.trader or "?", c.reasonTag or "", c.reasonDetail or ""), "ZoFontGameSmall")
+                    end
+                    if h.teleport then
+                        local costStr = (h.teleport.cost and h.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(h.teleport.cost) .. "g") or "Free (0g)"
+                        InformationTooltip:AddLine(string.format("• Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
+                        if h.teleport.hint and h.teleport.hint ~= "" then
+                            InformationTooltip:AddLine(string.format("  |c59E08A%s|r", h.teleport.hint), "ZoFontGameSmall")
+                        end
+                    end
+                    if h.altMethods and #h.altMethods > 1 then
+                        InformationTooltip:AddLine(string.format("• %d Teleport Options (Right-click row to choose)", #h.altMethods), "ZoFontGameSmall")
+                    else
+                        InformationTooltip:AddLine("• Right-click row for travel & check options", "ZoFontGameSmall")
+                    end
+                    if h.tipNote and h.tipNote ~= "" then
+                        InformationTooltip:AddLine(string.format("• |cE6C387%s|r", h.tipNote), "ZoFontGameSmall")
+                    end
                 end
             end)
 
@@ -957,6 +1282,10 @@ function FR:BuildBidsReconUI(parent)
                 if control.rowBg then
                     if control._isVacantHighlight then
                         control.rowBg:SetCenterColor(0.06, 0.16, 0.08, 0.78)
+                    elseif control._isVacatedHighlight then
+                        control.rowBg:SetCenterColor(0.16, 0.10, 0.03, 0.78)
+                    elseif control._isCheckedDim then
+                        control.rowBg:SetCenterColor(0.03, 0.03, 0.045, 0.55)
                     elseif (control.rowIndex or 1) % 2 == 0 then
                         control.rowBg:SetCenterColor(0.065, 0.062, 0.085, 0.78)
                     else
@@ -965,6 +1294,12 @@ function FR:BuildBidsReconUI(parent)
                     control.rowBg:SetEdgeColor(0.22, 0.18, 0.12, 0.42)
                 end
                 ClearTooltip(InformationTooltip)
+            end)
+
+            row:SetHandler("OnMouseUp", function(control, button, upInside)
+                if button == 2 and upInside then
+                    ShowRowContextMenu(control)
+                end
             end)
         end,
         function(row, item, idx)
@@ -1046,6 +1381,38 @@ function FR:UpdateBidsFilterButtons()
             end
         end
     end
+
+    -- Speedrun Filter Buttons
+    for id, btn in pairs(self.speedrunFilterBtns or {}) do
+        if btn.bg then
+            if id == (self.speedrunFilter or "LIKELY") then
+                btn.isCustomActive = true
+                btn.bg:SetCenterColor(0.18, 0.12, 0.04, 0.95)
+                btn.bg:SetEdgeColor(0.95, 0.70, 0.15, 1.0)
+                btn:SetNormalFontColor(1, 0.85, 0.2, 1)
+            else
+                btn.isCustomActive = false
+                btn.bg:SetCenterColor(0.08, 0.08, 0.12, 0.85)
+                btn.bg:SetEdgeColor(0.30, 0.30, 0.35, 0.65)
+                btn:SetNormalFontColor(0.7, 0.7, 0.7, 1)
+            end
+        end
+    end
+
+    if self.srHideRefugesBtn and self.srHideRefugesBtn.bg then
+        local hideRefuges = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunHideRefuges ~= false)
+        if hideRefuges then
+            self.srHideRefugesBtn.isCustomActive = true
+            self.srHideRefugesBtn.bg:SetCenterColor(0.18, 0.12, 0.04, 0.95)
+            self.srHideRefugesBtn.bg:SetEdgeColor(0.95, 0.70, 0.15, 1.0)
+            self.srHideRefugesBtn:SetNormalFontColor(1, 0.85, 0.2, 1)
+        else
+            self.srHideRefugesBtn.isCustomActive = false
+            self.srHideRefugesBtn.bg:SetCenterColor(0.08, 0.08, 0.12, 0.85)
+            self.srHideRefugesBtn.bg:SetEdgeColor(0.30, 0.30, 0.35, 0.65)
+            self.srHideRefugesBtn:SetNormalFontColor(0.7, 0.7, 0.7, 1)
+        end
+    end
 end
 
 function FR:UpdateHeaderArrows()
@@ -1058,6 +1425,13 @@ function FR:UpdateHeaderArrows()
         if self.bidsH4 then self.bidsH4:SetText("CONTROLLING GUILD" .. (col == "amount" and arrow or "")) end
         if self.bidsH5 then self.bidsH5:SetText("SOURCE" .. (col == "status" and arrow or "")) end
         if self.bidsH6 then self.bidsH6:SetText("SCOUTED" .. (col == "timestamp" and arrow or "")) end
+    elseif self.bidsSubView == "speedrun" then
+        if self.bidsH1 then self.bidsH1:SetText("#  HUB CITY") end
+        if self.bidsH2 then self.bidsH2:SetText("ZONE & CANDIDATES") end
+        if self.bidsH3 then self.bidsH3:SetText("OPENNESS SIGNAL") end
+        if self.bidsH4 then self.bidsH4:SetText("BEST TELEPORT") end
+        if self.bidsH5 then self.bidsH5:SetText("TELEPORT") end
+        if self.bidsH6 then self.bidsH6:SetText("CHECK") end
     else
         local arrow = self.bidsSortAsc and " ▲" or " ▼"
         local col = self.bidsSortCol
@@ -1076,8 +1450,13 @@ end
 
 function FR:UpdateBidsUI()
     local isBids = (self.bidsSubView == "bids")
+    local isSpeedrun = (self.bidsSubView == "speedrun")
+    local isRecon = (not isBids and not isSpeedrun)
+
     if isBids then
         self:CollectBidsData()
+    elseif isSpeedrun and self.CollectSpeedrunData then
+        self:CollectSpeedrunData()
     else
         self:CollectReconData()
     end
@@ -1099,7 +1478,7 @@ function FR:UpdateBidsUI()
         end
     end
     if self.reconTabBtn and self.reconTabBtn.bg then
-        if not isBids then
+        if isRecon then
             self.reconTabBtn.isCustomActive = true
             self.reconTabBtn.bg:SetCenterColor(0.04, 0.15, 0.16, 0.95)
             self.reconTabBtn.bg:SetEdgeColor(0, 0.90, 0.80, 1.0)
@@ -1111,17 +1490,28 @@ function FR:UpdateBidsUI()
             self.reconTabBtn:SetNormalFontColor(0.6, 0.6, 0.6, 1)
         end
     end
+    if self.speedrunTabBtn and self.speedrunTabBtn.bg then
+        if isSpeedrun then
+            self.speedrunTabBtn.isCustomActive = true
+            self.speedrunTabBtn.bg:SetCenterColor(0.05, 0.17, 0.10, 0.95)
+            self.speedrunTabBtn.bg:SetEdgeColor(0.30, 0.95, 0.55, 1.0)
+            self.speedrunTabBtn:SetNormalFontColor(0.45, 1.0, 0.65, 1)
+        else
+            self.speedrunTabBtn.isCustomActive = false
+            self.speedrunTabBtn.bg:SetCenterColor(0.06, 0.06, 0.09, 0.85)
+            self.speedrunTabBtn.bg:SetEdgeColor(0.25, 0.30, 0.26, 0.60)
+            self.speedrunTabBtn:SetNormalFontColor(0.6, 0.72, 0.65, 1)
+        end
+    end
 
-    -- Toggle filter bar and keep ribbon visible in both views
+    -- Toggle filter bar and keep ribbon visible across views
     if self.bidsFilterBar then self.bidsFilterBar:SetHidden(not isBids) end
-    if self.reconFilterBar then self.reconFilterBar:SetHidden(isBids) end
+    if self.reconFilterBar then self.reconFilterBar:SetHidden(not isRecon) end
+    if self.speedrunFilterBar then self.speedrunFilterBar:SetHidden(not isSpeedrun) end
     if self.bidsRibbon then self.bidsRibbon:SetHidden(false) end
     if self.reconProgressTrack then self.reconProgressTrack:SetHidden(isBids) end
 
-    -- Update column header labels
-    self:UpdateHeaderArrows()
-
-    -- Financial & Recon Telemetry calculation
+    -- Financial, Recon & Speedrun Telemetry calculation
     if self.bidsRibbonLbl then
         if isBids then
             local totalBids = #self.bidsList
@@ -1146,6 +1536,44 @@ function FR:UpdateBidsUI()
                 "• |cE6C387%s:|r |cFFFFFF%d|r bids  |  Committed: |cFFD700%sg|r  |  Won: |c59E08A%s|r  |  Refunded: |c888888%sg|r",
                 roundLabel, totalBids, ZO_LocalizeDecimalNumber(totalCommitted), wonTrader, ZO_LocalizeDecimalNumber(totalRefunded)
             ))
+        elseif isSpeedrun then
+            local missingGuilds = (self.GetMissingKioskGuilds and self:GetMissingKioskGuilds()) or {}
+            local missStr = "|c59E08AAll Officer Guilds Hold Kiosks|r"
+            if #missingGuilds > 0 then
+                local names = {}
+                for mIdx = 1, math.min(2, #missingGuilds) do
+                    table.insert(names, missingGuilds[mIdx].guildName or "Guild")
+                end
+                if #missingGuilds > 2 then
+                    table.insert(names, "+" .. tostring(#missingGuilds - 2))
+                end
+                missStr = string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, table.concat(names, ", "))
+            end
+
+            local stats = self.speedrunStats or {}
+            local verifiedWk = stats.verifiedWeekCount or 0
+            local vacantCnt = stats.vacantTotal or 0
+            local vacatedCnt = stats.vacatedTotal or 0
+            local totalDir = self.reconTotalDirectoryCount or 288
+
+            self.bidsRibbonLbl:SetText(string.format(
+                "• |cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
+                missStr, verifiedWk, totalDir, vacantCnt, vacatedCnt, stats.hubCount or 0
+            ))
+
+            if self.reconProgressFill and self.reconProgressTrack then
+                local pct = 0
+                local sweep = self.kioskSweep
+                if sweep and sweep.active and (sweep.totalSteps or 0) > 0 then
+                    pct = math.max(0, math.min(1, (sweep.completedSteps or 0) / sweep.totalSteps))
+                    self.reconProgressFill:SetColor(0.95, 0.72, 0.22, 0.98)
+                elseif totalDir > 0 then
+                    pct = math.max(0, math.min(1, verifiedWk / totalDir))
+                    self.reconProgressFill:SetColor(0.35, 0.88, 0.54, 0.92)
+                end
+                local trackW = math.max(0, (self.reconProgressTrack:GetWidth() or 900) - 2)
+                self.reconProgressFill:SetWidth(math.floor(trackW * pct))
+            end
         else
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
             local vacantCnt = self.reconVacantCount or 0
@@ -1177,10 +1605,27 @@ end
 
 function FR:BindBidsReconRow(row, item, idx)
     local isBids = (self.bidsSubView == "bids")
+    local isSpeedrun = (self.bidsSubView == "speedrun")
     row.rowIndex = idx
     row.bidData = isBids and item or nil
-    row.reconData = (not isBids) and item or nil
+    row.reconData = (not isBids and not isSpeedrun) and item or nil
+    row.speedrunData = isSpeedrun and item or nil
     row._isVacantHighlight = false
+    row._isVacatedHighlight = false
+    row._isCheckedDim = false
+
+    if row.col5 then row.col5:SetHidden(isSpeedrun) end
+    if row.col6 then row.col6:SetHidden(isSpeedrun) end
+    if row.srPortBtn then row.srPortBtn:SetHidden(not isSpeedrun) end
+    if row.srCheckBtn then row.srCheckBtn:SetHidden(not isSpeedrun) end
+
+    if row.rowBg then
+        if idx % 2 == 0 then
+            row.rowBg:SetCenterColor(0.065, 0.062, 0.085, 0.78)
+        else
+            row.rowBg:SetCenterColor(0.045, 0.045, 0.065, 0.70)
+        end
+    end
 
     if isBids then
         row.col1:SetText(string.format("|c00FFCC%s|r", item.guildName or "Guild"))
@@ -1191,6 +1636,123 @@ function FR:BindBidsReconRow(row, item, idx)
 
         local timeAgo = item.timestamp and ZO_FormatDurationAgo(GetTimeStamp() - item.timestamp) or "--"
         row.col6:SetText(timeAgo)
+    elseif isSpeedrun then
+        local isChecked = (item.checked == true)
+        local isVacant = (item.vacantStalls or 0) > 0
+        local isVacated = (not isVacant) and ((item.vacatedStalls or 0) > 0)
+
+        if row.rowBg then
+            if isChecked then
+                row._isCheckedDim = true
+                row.rowBg:SetCenterColor(0.03, 0.03, 0.045, 0.55)
+            elseif isVacant then
+                row._isVacantHighlight = true
+                row.rowBg:SetCenterColor(0.06, 0.16, 0.08, 0.78)
+            elseif isVacated then
+                row._isVacatedHighlight = true
+                row.rowBg:SetCenterColor(0.16, 0.10, 0.03, 0.78)
+            end
+        end
+
+        if isChecked then
+            row.col1:SetText(string.format("|c666666✓ #%d %s|r", item.rank or idx, item.city or "?"))
+        elseif isVacant then
+            row.col1:SetText(string.format("|c59E08A* #%d %s|r", item.rank or idx, item.city or "?"))
+        else
+            row.col1:SetText(string.format("|cFFD700#%d %s|r", item.rank or idx, item.city or "?"))
+        end
+
+        local candTxt = (item.candidatePreview and item.candidatePreview ~= "") and item.candidatePreview or "All Owned"
+        if isChecked then
+            row.col2:SetText(string.format("|c666666%s (%d/%d): %s|r", item.zone or "?", #(item.candidates or {}), item.totalStalls or 0, candTxt))
+            row.col3:SetText("|c666666Checked Off|r")
+        else
+            row.col2:SetText(string.format("%s |c888888(%d/%d):|r |cCCCCCC%s|r", item.zone or "?", #(item.candidates or {}), item.totalStalls or 0, candTxt))
+            row.col3:SetText(item.topReasonTag or "|cAAAAAAHistorical|r")
+        end
+
+        local tp = item.teleport or {}
+        local costTxt = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
+        row.col4:SetText((tp.label or "|c888888[Locked]|r") .. costTxt)
+
+        if row.srPortBtn then
+            local locked = (not tp or tp.kind == "locked")
+            row.srPortBtn:SetEnabled(not locked)
+            if locked then
+                row.srPortBtn:SetText("No Port")
+                if self.UpdateTactileTheme then
+                    self:UpdateTactileTheme(row.srPortBtn, {
+                        normalBg = { 0.06, 0.06, 0.08, 0.70 },
+                        hoverBg = { 0.08, 0.08, 0.10, 0.75 },
+                        normalEdge = { 0.25, 0.25, 0.30, 0.50 },
+                        hoverEdge = { 0.35, 0.35, 0.40, 0.60 },
+                        normalTextColor = { 0.5, 0.5, 0.5, 1 },
+                        hoverTextColor = { 0.6, 0.6, 0.6, 1 },
+                    })
+                end
+            elseif tp.kind == "house_out" then
+                row.srPortBtn:SetText("[Home] Outside")
+                if self.UpdateTactileTheme then
+                    self:UpdateTactileTheme(row.srPortBtn, {
+                        normalBg = { 0.04, 0.17, 0.11, 0.94 },
+                        hoverBg = { 0.07, 0.26, 0.17, 1.0 },
+                        normalEdge = { 0.20, 0.92, 0.55, 0.95 },
+                        hoverEdge = { 0.35, 1.0, 0.70, 1.0 },
+                        normalTextColor = { 0.45, 1.0, 0.70, 1 },
+                        hoverTextColor = { 1, 1, 1, 1 },
+                    })
+                end
+            elseif tp.kind == "player" then
+                row.srPortBtn:SetText("Port Player")
+                if self.UpdateTactileTheme then
+                    self:UpdateTactileTheme(row.srPortBtn, {
+                        normalBg = { 0.04, 0.14, 0.18, 0.94 },
+                        hoverBg = { 0.07, 0.22, 0.28, 1.0 },
+                        normalEdge = { 0.10, 0.85, 0.85, 0.90 },
+                        hoverEdge = { 0.30, 1.0, 1.0, 1.0 },
+                        normalTextColor = { 0.35, 1.0, 0.95, 1 },
+                        hoverTextColor = { 1, 1, 1, 1 },
+                    })
+                end
+            else
+                row.srPortBtn:SetText("Port Shrine")
+                if self.UpdateTactileTheme then
+                    self:UpdateTactileTheme(row.srPortBtn, {
+                        normalBg = { 0.15, 0.11, 0.03, 0.94 },
+                        hoverBg = { 0.22, 0.16, 0.05, 1.0 },
+                        normalEdge = { 0.88, 0.68, 0.16, 0.90 },
+                        hoverEdge = { 1.0, 0.85, 0.25, 1.0 },
+                        normalTextColor = { 1.0, 0.88, 0.35, 1 },
+                        hoverTextColor = { 1, 1, 1, 1 },
+                    })
+                end
+            end
+        end
+
+        if row.srCheckBtn then
+            row.srCheckBtn:SetText(isChecked and "Undo" or "Check")
+            if self.UpdateTactileTheme then
+                if isChecked then
+                    self:UpdateTactileTheme(row.srCheckBtn, {
+                        normalBg = { 0.14, 0.10, 0.04, 0.90 },
+                        hoverBg = { 0.20, 0.14, 0.06, 0.98 },
+                        normalEdge = { 0.75, 0.55, 0.18, 0.80 },
+                        hoverEdge = { 0.95, 0.75, 0.25, 1.0 },
+                        normalTextColor = { 0.95, 0.80, 0.40, 1 },
+                        hoverTextColor = { 1, 1, 1, 1 },
+                    })
+                else
+                    self:UpdateTactileTheme(row.srCheckBtn, {
+                        normalBg = { 0.08, 0.08, 0.12, 0.90 },
+                        hoverBg = { 0.14, 0.16, 0.22, 0.98 },
+                        normalEdge = { 0.45, 0.45, 0.55, 0.75 },
+                        hoverEdge = { 0.85, 0.70, 0.25, 1.0 },
+                        normalTextColor = { 0.85, 0.85, 0.85, 1 },
+                        hoverTextColor = { 1, 1, 1, 1 },
+                    })
+                end
+            end
+        end
     else
         local timeAgo = (item.timestamp and item.timestamp > 0) and ZO_FormatDurationAgo(GetTimeStamp() - item.timestamp) or "--"
         if item.isOpen and item.isCurrentWeek then
@@ -1231,7 +1793,8 @@ end
 
 function FR:RenderBidsRows(keepScrollPos)
     local isBids = (self.bidsSubView == "bids")
-    local list = isBids and (self.bidsList or {}) or (self.reconList or {})
+    local isSpeedrun = (self.bidsSubView == "speedrun")
+    local list = isBids and (self.bidsList or {}) or (isSpeedrun and (self.speedrunList or {}) or (self.reconList or {}))
     local total = #list
 
     if self.bidsScrollList and self.CommitBrassScrollList then
@@ -1245,6 +1808,10 @@ function FR:RenderBidsRows(keepScrollPos)
     if self.bidsStatLbl then
         if isBids then
             self.bidsStatLbl:SetText(string.format("Bids Ledger: %d records  •  Mouse-wheel or drag brass scrollbar", total))
+        elseif isSpeedrun then
+            local stats = self.speedrunStats or {}
+            self.bidsStatLbl:SetText(string.format("Flip Speedrun: %d hubs (%d candidate stalls, %d confirmed open)  •  Right-click row for alternate ports",
+                total, stats.candidateTotal or 0, stats.vacantTotal or 0))
         else
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
             local totalDir = self.reconTotalDirectoryCount or 291
