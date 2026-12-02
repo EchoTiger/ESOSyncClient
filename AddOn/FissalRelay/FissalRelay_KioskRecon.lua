@@ -31,6 +31,7 @@ FR.IRREGULAR_TRADERS = {
     ["victorie madach"] = "Victoire Madach",
     ["lorthodear"] = "Lorthodaer",
     ["fanyehna"] = "Fanyehha",
+    ["erluramar"] = "Erluramur",
 }
 
 -- Canonical 291 Tamriel Guild Traders Directory
@@ -1231,11 +1232,11 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
         self._speedrunCache = nil
         if self.MarkHudDirty then self:MarkHudDirty() end
         if self.OnSpeedrunReconUpdated then
-            self:OnSpeedrunReconUpdated(resolved, guildName, isChangedOrPromoted)
+            self:OnSpeedrunReconUpdated(resolved, guildName, isChangedOrPromoted, sourceTag)
         end
     end
 
-    if not silent and isNewOrChanged and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
+    if not silent and isChangedOrPromoted and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
         local badgeColor = (guildName == "Vacant") and "FFD700" or "00FF00"
         self.PrintChat(string.format("Kiosk Recon [%s]: %s in %s (%s) -> %s",
             sourceTag or "Recon",
@@ -1283,6 +1284,39 @@ local function ExtractGuildNameFromCaption(caption)
     return cleanCap
 end
 
+local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, my, mapId)
+    if not self.savedVars or not self.ResolveCanonicalKiosk then return end
+    zoneId = tonumber(zoneId) or 0
+    if zoneId <= 0 then return end
+    local res = self:ResolveCanonicalKiosk(rawTrader)
+    if not res or not res.matchedDirectory then return end
+    if not self.savedVars.kioskWorldCoords then
+        self.savedVars.kioskWorldCoords = {}
+    end
+    self.savedVars.kioskWorldCoords[res.trader] = {
+        z = zoneId,
+        wx = tonumber(wx) or 0,
+        wy = tonumber(wy) or 0,
+        wz = tonumber(wz) or 0,
+        mx = tonumber(mx) or 0,
+        my = tonumber(my) or 0,
+        mapId = tonumber(mapId) or 0,
+    }
+end
+
+local function WarnUnmappedTraderOnce(self, unitName)
+    local clean = CleanEsoString(unitName or "")
+    if clean == "" or not self.ResolveCanonicalKiosk then return end
+    local res = self:ResolveCanonicalKiosk(clean)
+    if res and res.matchedDirectory then return end
+    if not self._warnedUnmappedTraders then self._warnedUnmappedTraders = {} end
+    local key = string.lower(clean)
+    if not self._warnedUnmappedTraders[key] then
+        self._warnedUnmappedTraders[key] = true
+        self.PrintChat(string.format("|cFFAA00Recon Notice:|r Unmapped trader NPC |cFFFFFF%s|r — please report to Fissal to alias it!", clean))
+    end
+end
+
 function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
     if not unitTag or not DoesUnitExist or not DoesUnitExist(unitTag) then return false end
     if not IsUnitGuildKiosk or not IsUnitGuildKiosk(unitTag) then return false end
@@ -1292,20 +1326,25 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
 
     local ownerGuildId = GetUnitGuildKioskOwner and GetUnitGuildKioskOwner(unitTag) or nil
     local caption = GetUnitCaption and GetUnitCaption(unitTag) or ""
-    local noOwnerCaption = GetString and GetString(SI_GUILD_KIOSK_DISPLAY_CAPTION_WITHOUT_OWNER) or "Guild Trader"
+    local noOwnerCaption = GetString and SI_GUILD_KIOSK_DISPLAY_CAPTION_WITHOUT_OWNER and GetString(SI_GUILD_KIOSK_DISPLAY_CAPTION_WITHOUT_OWNER) or "Guild Trader"
+    local traderHeaderCaption = GetString and SI_GUILD_TRADER_OWNERSHIP_HEADER and GetString(SI_GUILD_TRADER_OWNERSHIP_HEADER) or "Guild Trader"
     local cleanCaption = CleanEsoString(caption)
     local cleanNoOwner = CleanEsoString(noOwnerCaption)
+    local lowerCaption = string.lower(cleanCaption)
+    local lowerNoOwner = string.lower(cleanNoOwner)
+    local lowerTraderHeader = string.lower(CleanEsoString(traderHeaderCaption))
+    local hasParenOwner = string.find(cleanCaption, "(", 1, true) ~= nil
 
     local guildName = nil
     local guildId = 0
 
-    if ownerGuildId == 0 then
-        -- Verified Vacant Kiosk!
-        if cleanCaption == "" or cleanCaption == cleanNoOwner then
+    if ownerGuildId == nil or ownerGuildId == 0 then
+        -- Verified Vacant Kiosk (guard against captions containing "(Guild Name)" while ownerGuildId is still loading)
+        if not hasParenOwner and (cleanCaption == "" or lowerCaption == lowerNoOwner or lowerCaption == lowerTraderHeader or lowerCaption == "guild trader") then
             guildName = "Vacant"
             guildId = 0
         end
-    elseif ownerGuildId and ownerGuildId > 0 then
+    elseif ownerGuildId > 0 then
         guildId = ownerGuildId
         local extracted = ExtractGuildNameFromCaption(caption)
         if extracted and extracted ~= "" and extracted ~= cleanNoOwner then
@@ -1322,6 +1361,13 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
     end
 
     local x, y = GetMapPlayerPosition("player")
+    local zoneId, wx, wy, wz = 0, 0, 0, 0
+    if GetUnitRawWorldPosition then
+        zoneId, wx, wy, wz = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        zoneId, wx, wy, wz = GetUnitWorldPosition("player")
+    end
+    local mapId = GetCurrentMapId and GetCurrentMapId() or 0
 
     if not guildName then
         -- Drive-By Reticle Buffer: If ESO is still resolving the uncached guild name asynchronously (~150ms),
@@ -1335,6 +1381,11 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
                 source = sourceTag or "Reticle Recon",
                 x = x,
                 y = y,
+                zoneId = zoneId,
+                wx = wx,
+                wy = wy,
+                wz = wz,
+                mapId = mapId,
                 silent = silent,
                 ts = GetTimeStamp(),
             }
@@ -1346,7 +1397,13 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
         self._pendingReticleKiosks[guildId] = nil
     end
 
-    return self:RecordCanonicalKiosk(unitName, guildId, guildName, sourceTag or "Reticle Recon", x, y, silent)
+    local recorded, changed = self:RecordCanonicalKiosk(unitName, guildId, guildName, sourceTag or "Reticle Recon", x, y, silent)
+    if recorded then
+        SaveInPersonWorldCoords(self, unitName, zoneId, wx, wy, wz, x, y, mapId)
+    else
+        WarnUnmappedTraderOnce(self, unitName)
+    end
+    return recorded, changed
 end
 
 function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
@@ -1366,7 +1423,13 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
                 gName = self.savedVars.knownTradingGuilds[numId] or ""
             end
             if gName ~= "" then
-                return self:RecordCanonicalKiosk(pending.trader, numId, gName, pending.source, pending.x, pending.y, pending.silent)
+                local ok, changed = self:RecordCanonicalKiosk(pending.trader, numId, gName, pending.source, pending.x, pending.y, pending.silent)
+                if ok then
+                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId)
+                else
+                    WarnUnmappedTraderOnce(self, pending.trader)
+                end
+                return ok, changed
             end
         end
         return false
@@ -1380,7 +1443,12 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
             local gName = GetGuildNameAttribute and CleanEsoString(GetGuildNameAttribute(pGuildId) or "") or ""
             if gName ~= "" then
                 self._pendingReticleKiosks[pGuildId] = nil
-                self:RecordCanonicalKiosk(pending.trader, pGuildId, gName, pending.source, pending.x, pending.y, pending.silent)
+                local ok = self:RecordCanonicalKiosk(pending.trader, pGuildId, gName, pending.source, pending.x, pending.y, pending.silent)
+                if ok then
+                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId)
+                else
+                    WarnUnmappedTraderOnce(self, pending.trader)
+                end
             end
         end
     end
@@ -1631,6 +1699,12 @@ function FR:UpdateSweepButtonUI()
             self.sweepTamrielBtn:SetText("Sweep Tamriel Kiosks")
         end
     end
+    if self.UpdateSpeedrunHudSweepButton then
+        self:UpdateSpeedrunHudSweepButton()
+    end
+    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 4 and self.UpdateReconSweepProgressBar then
+        self:UpdateReconSweepProgressBar()
+    end
     if self.UpdateHUD then
         self:UpdateHUD()
     end
@@ -1694,6 +1768,7 @@ function FR:StopKioskSweep(reason)
 
     st.active = false
     st.phase = "idle"
+    st.pausedForZoning = false
     st.awaitingSearchResponse = false
     st.activeSearchId = nil
     st.pendingGuildId = nil
@@ -1746,19 +1821,22 @@ function FR:StopKioskSweep(reason)
     end
 
     -- Polite Background Trickle Prober: If unlisted trading guilds remain unprobed for this week
-    -- and we haven't mapped nearly all active kiosks yet, schedule a quiet 45s breather and probe the next batch!
+    -- and we haven't mapped nearly all active kiosks yet, schedule a quiet breather (12s during active
+    -- Co-op Speedrun, 45s otherwise) and probe the next batch!
     local allowTrickle = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.autoTrickleKioskProbes ~= false)
-    if reason == "complete" and allowTrickle and remainingUnprobed > 0 and totalWeekKiosks < (totalDir - 3) then
+    local isCoopActive = (self._speedrunHudEnabled == true) and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)
+    if reason == "complete" and (allowTrickle or isCoopActive) and remainingUnprobed > 0 and totalWeekKiosks < (totalDir - 3) then
         local token = (self._trickleProbeToken or 0) + 1
         self._trickleProbeToken = token
         self._trickleProbePending = true
+        local delayMs = isCoopActive and 12000 or 45000
         EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
-        EVENT_MANAGER:RegisterForUpdate(SWEEP_TRICKLE_TIMER, 45000, function()
+        EVENT_MANAGER:RegisterForUpdate(SWEEP_TRICKLE_TIMER, delayMs, function()
             EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
             if self._trickleProbeToken ~= token then return end
             self._trickleProbePending = false
             if not (self.kioskSweepState and self.kioskSweepState.active) and not self.isBumping then
-                self:StartKioskSweep({ silent = true, probeOnly = true })
+                self:StartKioskSweep({ silent = true, probeOnly = true, speedrunCoop = isCoopActive })
             end
         end)
     end
@@ -2130,9 +2208,18 @@ function FR:StartKnownGuildProbe()
             end
         end
     end
+    local isCoop = (st.speedrunCoop == true)
+        or (self._speedrunHudEnabled == true and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false))
+    local coopTailScores, coopNearIds = nil, nil
+    if isCoop and self.GetCoopProbeTargets then
+        coopTailScores, coopNearIds = self:GetCoopProbeTargets()
+    end
+
     local cachedInMemoryList = {}
+    local coopTailList = {}
     local priorityUnprobedList = {}
     local standardUnprobedList = {}
+    local coopNearList = {}
 
     for gId, _ in pairs(knownMap) do
         local numId = tonumber(gId)
@@ -2144,7 +2231,11 @@ function FR:StartKnownGuildProbe()
             if alreadyCached then
                 table.insert(cachedInMemoryList, numId)
             elseif not probedMap[numId] then
-                if priorKioskHolders[numId] then
+                if coopTailScores and coopTailScores[numId] then
+                    table.insert(coopTailList, numId)
+                elseif coopNearIds and coopNearIds[numId] then
+                    table.insert(coopNearList, numId)
+                elseif priorKioskHolders[numId] then
                     table.insert(priorityUnprobedList, numId)
                 else
                     table.insert(standardUnprobedList, numId)
@@ -2154,6 +2245,14 @@ function FR:StartKnownGuildProbe()
     end
 
     table.sort(cachedInMemoryList)
+    if #coopTailList > 1 then
+        table.sort(coopTailList, function(a, b)
+            local sa = (coopTailScores and coopTailScores[a]) or 0
+            local sb = (coopTailScores and coopTailScores[b]) or 0
+            if sa ~= sb then return sa > sb end
+            return a > b
+        end)
+    end
     -- Sort priority guilds by most recently seen trader activity first, then newest guildId
     table.sort(priorityUnprobedList, function(a, b)
         local scoreA = priorKioskHolders[a] or 0
@@ -2177,20 +2276,20 @@ function FR:StartKnownGuildProbe()
         self:HarvestGuildAttributeKiosk(id, "Guild ID Probe")
     end
 
-    -- 2. Enqueue up to MAX_NETWORK_PROBES_PER_SWEEP uncached guilds (prioritizing active kiosk holders)
-    for _, id in ipairs(priorityUnprobedList) do
-        if #st.probeQueue < MAX_NETWORK_PROBES_PER_SWEEP then
+    -- 2. Enqueue up to MAX_NETWORK_PROBES_PER_SWEEP uncached guilds (Co-op Refuges/#6+ first, then priority/standard, #1..5 last)
+    local function EnqueueBucket(bucket)
+        for _, id in ipairs(bucket) do
+            if #st.probeQueue >= MAX_NETWORK_PROBES_PER_SWEEP then break end
             table.insert(st.probeQueue, id)
         end
     end
-    for _, id in ipairs(standardUnprobedList) do
-        if #st.probeQueue < MAX_NETWORK_PROBES_PER_SWEEP then
-            table.insert(st.probeQueue, id)
-        end
-    end
+    EnqueueBucket(coopTailList)
+    EnqueueBucket(priorityUnprobedList)
+    EnqueueBucket(standardUnprobedList)
+    EnqueueBucket(coopNearList)
 
     st.totalProbes = #st.probeQueue
-    local totalRemainingUnprobed = math.max(0, (#priorityUnprobedList + #standardUnprobedList) - st.totalProbes)
+    local totalRemainingUnprobed = math.max(0, (#coopTailList + #priorityUnprobedList + #standardUnprobedList + #coopNearList) - st.totalProbes)
     st.remainingUnprobed = totalRemainingUnprobed
     self:UpdateSweepButtonUI()
 
@@ -2217,6 +2316,7 @@ end
 function FR:ExecuteNextGuildProbe()
     local st = self.kioskSweepState
     if not st or not st.active or st.phase ~= "guild_probe" then return end
+    if st.pausedForZoning then return end
     local token = st.sweepToken
 
     if IsUnitInCombat and IsUnitInCombat("player") then
@@ -2392,6 +2492,8 @@ function FR:StartKioskSweep(opts)
         active = true,
         sweepToken = self._sweepTokenSeq,
         isSilent = opts.silent == true,
+        speedrunCoop = opts.speedrunCoop == true,
+        pausedForZoning = false,
         forceProbe = opts.forceProbe == true or opts.probeOnly == true,
         phase = opts.probeOnly and "guild_probe" or "guild_finder",
         passes = passes,
@@ -2419,6 +2521,13 @@ function FR:StartKioskSweep(opts)
     }
 
     if not opts.silent then
+        if self._sessionLoadedAt and self.GetTuesdayTradeWeek then
+            local curWeekStart = self:GetTuesdayTradeWeek(GetTimeStamp())
+            if curWeekStart and curWeekStart > 0 and self._sessionLoadedAt < curWeekStart and not self._warnedPreResetReload then
+                self._warnedPreResetReload = true
+                self.PrintChat("|cFFAA00Reset Tip:|r You logged in before the Tuesday trader flip — run |cFFD700/reloadui|r once so ESO clears its pre-flip guild attribute cache before sweeping!")
+            end
+        end
         self.PrintChat(string.format("Initiating Polite Tamriel Kiosk Sweep (%d Guild Finder passes @ 3.2s pacing + capped %d-guild priority probe batch)... Watch live progress on the Fissal Relay HUD!",
             #passes, MAX_NETWORK_PROBES_PER_SWEEP))
     end
@@ -2428,6 +2537,17 @@ function FR:StartKioskSweep(opts)
     if opts.probeOnly then
         self:StartKnownGuildProbe()
     else
+        self:ExecuteNextGuildFinderPass()
+    end
+end
+
+function FR:ResumeKioskSweepAfterZoning()
+    local st = self.kioskSweepState
+    if not st or not st.active or not st.pausedForZoning then return end
+    st.pausedForZoning = false
+    if st.phase == "guild_probe" then
+        self:ExecuteNextGuildProbe()
+    elseif st.phase == "guild_finder" and not st.awaitingSearchResponse then
         self:ExecuteNextGuildFinderPass()
     end
 end
@@ -2545,6 +2665,7 @@ end
 
 function FR:InitializeKioskReconEngine()
     if not self.savedVars then return end
+    self._sessionLoadedAt = GetTimeStamp and GetTimeStamp() or 0
     if not self.savedVars.knownTradingGuilds then
         self.savedVars.knownTradingGuilds = {}
     end
@@ -2639,7 +2760,19 @@ function FR:InitializeKioskReconEngine()
         end)
     end
 
-    -- 4. Register Active Bids Response Event
+    -- 4. Register Active Bids Response Event & Loading-Screen Zoning Pause Guard
+    if EVENT_PLAYER_DEACTIVATED then
+        EVENT_MANAGER:RegisterForEvent(self.name .. "_SweepZonePause", EVENT_PLAYER_DEACTIVATED, function()
+            local st = self.kioskSweepState
+            if not st or not st.active then return end
+            CancelSweepTimers()
+            st.pausedForZoning = true
+            if st.phase == "guild_probe" and st.pendingGuildId then
+                st.probeIndex = math.max(0, (st.probeIndex or 1) - 1)
+                st.pendingGuildId = nil
+            end
+        end)
+    end
     if EVENT_GUILD_KIOSK_ACTIVE_BIDS_RESPONSE then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ActiveBids", EVENT_GUILD_KIOSK_ACTIVE_BIDS_RESPONSE, function(eventCode, guildId, result)
             self:OnActiveBidsResponse(guildId, result)

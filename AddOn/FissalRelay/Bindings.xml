@@ -19,6 +19,15 @@
             <Action name="FISSAL_TOGGLE_SPEEDRUN">
                 <Down>if FissalRelay and FissalRelay.ToggleSpeedrunHUD then FissalRelay:ToggleSpeedrunHUD() end</Down>
             </Action>
+            <Action name="FISSAL_ZONE_TRADERS">
+                <Down>if FissalRelay and FissalRelay.ShowZoneTradersMenu then if SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then SetGameCameraUIMode(true) end FissalRelay:ShowZoneTradersMenu(FissalRelay.hud or GuiRoot) end</Down>
+            </Action>
+            <Action name="FISSAL_TOGGLE_BID_NAV">
+                <Down>if FissalRelay and FissalRelay.EnableBidNavigator then FissalRelay:EnableBidNavigator(false) end</Down>
+            </Action>
+            <Action name="FISSAL_BID_PORT_NEXT">
+                <Down>if FissalRelay and FissalRelay.PortNextBidTrailStop then FissalRelay:PortNextBidTrailStop() end</Down>
+            </Action>
         </Category>
     </Layer>
 </Bindings>

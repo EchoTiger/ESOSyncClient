@@ -37,26 +37,184 @@ local function StripRankNoteColors(note)
     local s = string.lower(tostring(note))
     s = string.gsub(s, "|c%x%x%x%x%x%x", "")
     s = string.gsub(s, "|r", "")
+    s = string.gsub(s, "|t.-|t", " ")
     return s
 end
 
+-- Returns: isProtected (bool), reason (string|nil), allowPromote (bool)
 local function CheckProtectedRankNote(note, protectDNR)
     local plain = StripRankNoteColors(note)
-    if plain == "" then return false, nil end
-    if protectDNR and string.find(plain, "%f[%w]dnr%f[%W]") ~= nil then
-        return true, "DNR Shield"
+    if plain == "" then return false, nil, true end
+
+    -- Conditional DNR or explicit No-Demote floor shields: block demotions, allow promotions
+    if protectDNR and (
+        string.find(plain, "%f[%a]dnr%f[%A].-unless") ~= nil
+        or string.find(plain, "%f[%a]dnr%f[%A].-higher") ~= nil
+    ) then
+        return true, "DNR (No-Demote / Promote OK)", true
     end
-    if string.find(plain, "%f[%w]loa%f[%W]") ~= nil then
-        return true, "LOA (Leave of Absence)"
+    if string.find(plain, "no[%s%-]*demot") ~= nil
+        or string.find(plain, "do not demot") ~= nil
+        or string.find(plain, "don't demot") ~= nil
+        or string.find(plain, "stays? above") ~= nil
+        or string.find(plain, "isn't ranked window shopper") ~= nil
+        or string.find(plain, "not ranked window shopper") ~= nil
+        or string.find(plain, "never window shopper") ~= nil
+    then
+        return true, "No-Demote Note Shield", true
+    end
+
+    -- Full Freeze shields: block both promotions and demotions
+    if protectDNR and (
+        string.find(plain, "%f[%a]dnr%f[%A]") ~= nil
+        or string.find(plain, "do not rank") ~= nil
+    ) then
+        return true, "DNR Shield", false
+    end
+    if string.find(plain, "%f[%w]loa%f[%W]") ~= nil
+        or string.find(plain, "%[loa%]") ~= nil
+    then
+        return true, "LOA (Leave of Absence)", false
     end
     if string.find(plain, "%f[%w]perm%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]permanent%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]lifetime%f[%W]") ~= nil
         or string.find(plain, "%f[%w]founder%f[%W]") ~= nil
         or string.find(plain, "%f[%w]vip%f[%W]") ~= nil
+        or string.find(plain, "%f[%w]core%f[%W]") ~= nil
     then
-        return true, "Permanent Member"
+        return true, "Permanent / VIP Note", false
     end
-    return false, nil
+
+    return false, nil, true
 end
+
+-- Classifies a guild note for automatic DNR -> ignoredUsers migration.
+-- Returns: mode ("ignore" | "nodemote" | nil), hasDnrTag (bool: eligible for note stripping)
+local function ClassifyDnrMigrationNote(note)
+    local plain = StripRankNoteColors(note)
+    if plain == "" then return nil, false end
+
+    local isProtected, _, allowPromote = CheckProtectedRankNote(note, true)
+    if not isProtected then return nil, false end
+
+    local hasDnrTag = (string.find(plain, "%f[%a]dnr%f[%A]") ~= nil)
+        or (string.find(plain, "%f[%a]do%s+not%s+rank%f[%A]") ~= nil)
+    local hasNoDemoteDirective = (string.find(plain, "no[%s%-]*demot") ~= nil)
+        or (string.find(plain, "do not demot") ~= nil)
+        or (string.find(plain, "don't demot") ~= nil)
+        or (string.find(plain, "stays? above") ~= nil)
+        or (string.find(plain, "isn't ranked window shopper") ~= nil)
+        or (string.find(plain, "not ranked window shopper") ~= nil)
+        or (string.find(plain, "never window shopper") ~= nil)
+
+    if not hasDnrTag and not hasNoDemoteDirective then
+        return nil, false
+    end
+
+    return allowPromote and "nodemote" or "ignore", hasDnrTag
+end
+
+-- Surgically removes DNR tags/clauses from a member's guild note while preserving
+-- all unrelated text (donation history, "Do not kick", signatures, VIP flags).
+-- Returns: cleanedNote (string), changed (bool)
+local function StripDnrFromMemberNote(rawNote)
+    local src = tostring(rawNote or "")
+    if src == "" then return src, false end
+
+    local normalized = src:gsub("\r\n", "\n"):gsub("\r", "\n")
+    local lines = {}
+    local startIdx = 1
+    while true do
+        local nlIdx = string.find(normalized, "\n", startIdx, true)
+        if nlIdx then
+            table.insert(lines, string.sub(normalized, startIdx, nlIdx - 1))
+            startIdx = nlIdx + 1
+        else
+            table.insert(lines, string.sub(normalized, startIdx))
+            break
+        end
+    end
+
+    local kept = {}
+    local changed = false
+    local prevStrippedBlankDnr = false
+
+    for _, origLine in ipairs(lines) do
+        local trimmed = origLine:gsub("^%s+", ""):gsub("%s+$", "")
+        if trimmed == "" then
+            if #kept > 0 and kept[#kept] ~= "" and not prevStrippedBlankDnr then
+                table.insert(kept, "")
+            end
+        elseif prevStrippedBlankDnr and (string.match(string.lower(trimmed), "^unless%s+") ~= nil or string.match(string.lower(trimmed), "^higher%s+") ~= nil) then
+            changed = true
+            prevStrippedBlankDnr = false
+        else
+            local s = origLine
+            -- 1. Strip conditional DNR phrases first (e.g. "DNR unless goes higher than Retailer")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][^;\n|]*[Uu][Nn][Ll][Ee][Ss][Ss][^;\n|]*", "")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][^;\n|]*[Hh][Ii][Gg][Hh][Ee][Rr][^;\n|]*", "")
+            -- 2. Strip bracketed/parenthesized DNR markers (e.g. "(DNR)", "[DNR 2025]")
+            s = s:gsub("%(%s*[Dd][Nn][Rr][^)%a]*%)", "")
+            s = s:gsub("%[%s*[Dd][Nn][Rr][^%]]*%]", "")
+            -- 3. Strip DNR + year/range (e.g. "DNR 2025-26", "DNR2026", "DNR '26")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][%s:%-/]*%d%d%d?%d?[%s%-/]*%d*", "")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][%s:%-/]*'%d%d", "")
+            -- 4. Strip remaining standalone DNR / "do not rank"
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A]", "")
+            s = s:gsub("%f[%a][Dd][Oo]%s+[Nn][Oo][Tt]%s+[Rr][Aa][Nn][Kk]%f[%A][%s:%-/]*%d*%s*[%-%d]*", "")
+
+            if s ~= origLine then
+                changed = true
+                s = s:gsub("%s+", " ")
+                s = s:gsub("^%s*[%-/:;|,]+%s*", "")
+                s = s:gsub("%s*[%-/:;|,]+%s*$", "")
+                s = s:gsub("^%s+", ""):gsub("%s+$", "")
+                if s == "" then
+                    prevStrippedBlankDnr = true
+                else
+                    prevStrippedBlankDnr = false
+                    table.insert(kept, s)
+                end
+            else
+                prevStrippedBlankDnr = false
+                table.insert(kept, origLine)
+            end
+        end
+    end
+
+    while #kept > 0 and kept[1] == "" do
+        table.remove(kept, 1)
+    end
+    while #kept > 0 and kept[#kept] == "" do
+        table.remove(kept)
+    end
+
+    local result = table.concat(kept, "\n")
+    if result == src then
+        return src, false
+    end
+    return result, changed or (result ~= normalized)
+end
+
+if FR.debugMode then
+    FR._TestDnrHelpers = {
+        CheckProtectedRankNote = CheckProtectedRankNote,
+        ClassifyDnrMigrationNote = ClassifyDnrMigrationNote,
+        StripDnrFromMemberNote = StripDnrFromMemberNote,
+    }
+end
+
+local function NormalizeAutoRankHandle(displayName)
+    local bare = string.gsub(string.lower(tostring(displayName or "")), "^@", "")
+    bare = string.gsub(bare, "^%s+", "")
+    bare = string.gsub(bare, "%s+$", "")
+    if bare == "" then return "" end
+    return "@" .. bare
+end
+
+local PROBATION_STEPS = { 0, 3, 5, 7, 10, 14 }
+local DEMOTE_CAP_STEPS = { 1, 2, 3, 5, 8 }
 
 -- Standard preset stepper values
 local SALES_STEPS = { 0, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000 }
@@ -92,6 +250,7 @@ function FR:EnsureAutoRankState()
     if ar.lookbackDays == nil then ar.lookbackDays = 10 end
     if ar.updatedAt == nil then ar.updatedAt = 0 end
     if ar.guildConfigs == nil then ar.guildConfigs = {} end
+    if ar.ignoredUsers == nil then ar.ignoredUsers = {} end
     self.autoRankLookbackDays = ar.lookbackDays
 end
 
@@ -176,13 +335,43 @@ function FR:ReconcileOfficialStaffConfig()
                             }
                         end
                     end
+                    local clonedIgnored = {}
+                    if type(remoteCfg.ignoredUsers) == "table" then
+                        for uKey, uMode in pairs(remoteCfg.ignoredUsers) do
+                            local norm = NormalizeAutoRankHandle(uKey)
+                            if norm ~= "" and (uMode == true or uMode == "ignore" or uMode == "nodemote") then
+                                clonedIgnored[norm] = (uMode == "nodemote") and "nodemote" or "ignore"
+                            end
+                        end
+                    end
                     ar.guildConfigs[gKey] = {
                         guildId = targetGuildId,
                         guildName = remoteCfg.guildName or canonicalNames[gk] or "",
                         updatedAt = rTs,
                         updatedBy = remoteCfg.updatedBy or "@Staff",
+                        probationDays = tonumber(remoteCfg.probationDays) or (localCfg and tonumber(localCfg.probationDays)) or nil,
+                        demoteCap = tonumber(remoteCfg.demoteCap) or (localCfg and tonumber(localCfg.demoteCap)) or nil,
+                        ignoredUsers = clonedIgnored,
+                        dnrMigrated = (localCfg and localCfg.dnrMigrated) or {},
                         ranks = clonedRanks,
                     }
+                elseif localCfg and rTs > 0 then
+                    if localCfg.probationDays == nil and remoteCfg.probationDays ~= nil then
+                        localCfg.probationDays = tonumber(remoteCfg.probationDays)
+                    end
+                    if localCfg.demoteCap == nil and remoteCfg.demoteCap ~= nil then
+                        localCfg.demoteCap = tonumber(remoteCfg.demoteCap)
+                    end
+                    if localCfg.ignoredUsers == nil and type(remoteCfg.ignoredUsers) == "table" then
+                        local clonedIgnored = {}
+                        for uKey, uMode in pairs(remoteCfg.ignoredUsers) do
+                            local norm = NormalizeAutoRankHandle(uKey)
+                            if norm ~= "" and (uMode == true or uMode == "ignore" or uMode == "nodemote") then
+                                clonedIgnored[norm] = (uMode == "nodemote") and "nodemote" or "ignore"
+                            end
+                        end
+                        localCfg.ignoredUsers = clonedIgnored
+                    end
                 end
             end
         end
@@ -294,9 +483,9 @@ end
 function FR:GetDefaultRankConfig(guildId)
     local numRanks = GetNumGuildRanks(guildId)
     local gName = string.lower(GetGuildName(guildId) or "")
-    local isDealers = string.find(gName, "dealer") ~= nil
-    local isPost = string.find(gName, "post") ~= nil
-    local isCaravan = string.find(gName, "caravan") ~= nil
+    local isDealers = (string.find(gName, "dealer") ~= nil) or (guildId == 865409)
+    local isPost = (string.find(gName, "post") ~= nil) or (guildId == 788815)
+    local isCaravan = (string.find(gName, "caravan") ~= nil) or (guildId == 822467)
 
     local ranks = {}
     for r = 1, numRanks do
@@ -307,15 +496,19 @@ function FR:GetDefaultRankConfig(guildId)
             ranks[r] = {
                 name = rName,
                 isOfficer = true,
+                isIgnored = false,
                 minSales = 0,
+                minSalesCount = 0,
                 minDues = 0,
                 mode = "OR",
             }
         else
             -- Member tier defaults
             local minSales = 0
+            local minSalesCount = 0
             local minDues = 0
             local mode = "OR"
+            local isIgnored = false
 
             if isDealers then
                 if r == 3 then
@@ -326,10 +519,6 @@ function FR:GetDefaultRankConfig(guildId)
                     minSales = 25000
                     minDues = 25000
                     mode = "SUM" -- 25k combined sales + deposit
-                else
-                    minSales = 0
-                    minDues = 0
-                    mode = "OR"
                 end
             elseif isPost then
                 if r == 3 then
@@ -337,26 +526,19 @@ function FR:GetDefaultRankConfig(guildId)
                     minDues = 25000
                     mode = "OR"
                 elseif r == 4 or r == (numRanks - 1) then
-                    minSales = 1 -- 1 sale
-                    minDues = 1000 -- or 1k deposit
-                    mode = "OR"
-                else
                     minSales = 0
-                    minDues = 0
+                    minSalesCount = 1 -- 1 sale
+                    minDues = 1000 -- or 1k deposit
                     mode = "OR"
                 end
             elseif isCaravan then
-                if r == 3 then
-                    minSales = 100000
-                    minDues = 0
-                    mode = "OR"
-                elseif r == 4 or r == (numRanks - 1) then
-                    minSales = 1 -- 1 sale
-                    minDues = 0
-                    mode = "OR"
-                else
-                    minSales = 0
-                    minDues = 0
+                if numRanks >= 7 and r == 5 then
+                    isIgnored = true -- Redfur Trader VIP rank
+                    mode = "SUM"
+                elseif r == (numRanks - 1) then
+                    minSales = 1
+                    minSalesCount = 1 -- 1 sale
+                    minDues = 1
                     mode = "OR"
                 end
             else
@@ -370,29 +552,36 @@ function FR:GetDefaultRankConfig(guildId)
                     minDues = 5000
                     mode = "OR"
                 elseif r == (numRanks - 1) then
-                    minSales = 1
+                    minSales = 0
+                    minSalesCount = 1
                     minDues = 1000
                     mode = "OR"
-                else
-                    minSales = 0
-                    minDues = 0
-                    mode = "OR"
                 end
+            end
+
+            if minSales == 1 and minSalesCount == 0 then
+                minSalesCount = 1
             end
 
             ranks[r] = {
                 name = rName,
                 isOfficer = false,
-                isIgnored = false,
+                isIgnored = isIgnored,
                 minSales = minSales,
-                minSalesCount = (minSales == 1) and 1 or 0,
+                minSalesCount = minSalesCount,
                 minDues = minDues,
                 mode = mode,
             }
         end
     end
 
-    return { ranks = ranks }
+    return {
+        probationDays = isDealers and 5 or (isCaravan and 10 or 7),
+        demoteCap = isDealers and 2 or 1,
+        ignoredUsers = {},
+        dnrMigrated = {},
+        ranks = ranks,
+    }
 end
 
 function FR:GetGuildRankConfig(guildId)
@@ -442,7 +631,315 @@ function FR:GetGuildRankConfig(guildId)
         end
     end
 
+    local gNameLower = string.lower(cfg.guildName or (GetGuildName and GetGuildName(guildId)) or "")
+    local isDealers = (string.find(gNameLower, "dealer") ~= nil) or (guildId == 865409)
+    local isCaravan = (string.find(gNameLower, "caravan") ~= nil) or (guildId == 822467)
+    if cfg.ignoredUsers == nil then cfg.ignoredUsers = {} end
+    if cfg.dnrMigrated == nil then cfg.dnrMigrated = {} end
+    if cfg.probationDays == nil then
+        cfg.probationDays = isDealers and 5 or (isCaravan and 10 or (self.savedVars.autoRanks.probationDays or 7))
+    end
+    if cfg.demoteCap == nil then
+        cfg.demoteCap = isDealers and 2 or (self.savedVars.autoRanks.demoteCap or 1)
+    end
+
     return cfg
+end
+
+function FR:GetUserAutoRankOverride(guildId, displayName)
+    local norm = NormalizeAutoRankHandle(displayName)
+    if norm == "" then return nil end
+    local bare = string.sub(norm, 2)
+
+    local gConfig = self:GetGuildRankConfig(guildId)
+    local gIgnored = gConfig and gConfig.ignoredUsers
+    if gIgnored then
+        local v = gIgnored[norm] or gIgnored[bare]
+        if v == "nodemote" then return "nodemote" end
+        if v == true or v == "ignore" then return "ignore" end
+    end
+
+    local globalIgnored = self.savedVars and self.savedVars.autoRanks and self.savedVars.autoRanks.ignoredUsers
+    if globalIgnored then
+        local gv = globalIgnored[norm] or globalIgnored[bare]
+        if gv == "nodemote" then return "nodemote" end
+        if gv == true or gv == "ignore" then return "ignore" end
+    end
+
+    return nil
+end
+
+function FR:SetUserAutoRankOverride(guildId, displayName, mode)
+    local norm = NormalizeAutoRankHandle(displayName)
+    if norm == "" then return nil end
+    local bare = string.sub(norm, 2)
+    guildId = self:ResolveGuildId(guildId)
+    if not guildId or guildId == 0 then return nil end
+
+    local gConfig = self:GetGuildRankConfig(guildId)
+    gConfig.ignoredUsers = gConfig.ignoredUsers or {}
+    gConfig.dnrMigrated = gConfig.dnrMigrated or {}
+    gConfig.ignoredUsers[bare] = nil
+
+    if mode == "ignore" or mode == "nodemote" then
+        gConfig.ignoredUsers[norm] = mode
+        gConfig.dnrMigrated[norm] = true
+    else
+        gConfig.ignoredUsers[norm] = nil
+        gConfig.dnrMigrated[norm] = true
+        mode = nil
+    end
+
+    self:StampGuildRankConfigUpdated(guildId)
+    return mode
+end
+
+function FR:CycleUserAutoRankOverride(guildId, displayName)
+    local norm = NormalizeAutoRankHandle(displayName)
+    if norm == "" then return end
+    guildId = self:ResolveGuildId(guildId)
+    if not guildId or guildId == 0 then return end
+
+    local cur = self:GetUserAutoRankOverride(guildId, norm)
+    local nextMode = (cur == nil and "ignore") or (cur == "ignore" and "nodemote") or nil
+    self:SetUserAutoRankOverride(guildId, norm, nextMode)
+
+    local gName = GetGuildName(guildId) or ("Guild " .. tostring(guildId))
+    if nextMode == "ignore" then
+        self.PrintChat(string.format("🛡 |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
+    elseif nextMode == "nodemote" then
+        self.PrintChat(string.format("🛡 |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
+    else
+        self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
+    end
+
+    local evalTarget = (self.selectedGuildIndex == 0) and 0 or guildId
+    self:EvaluateAutoRanks(evalTarget)
+    self:RefreshAutoRanksGrid(true)
+    if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() then
+        self:RefreshRankConfigDrawer()
+    end
+end
+
+function FR:CountCleanableDnrNotes(guildId)
+    guildId = self:ResolveGuildId(guildId)
+    if not guildId or guildId == 0 then return 0, 0 end
+    local canRead = (not DoesPlayerHaveGuildPermission) or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_READ)
+    if canRead == false then return 0, 0 end
+
+    local gConfig = self:GetGuildRankConfig(guildId)
+    local numMembers = (GetNumGuildMembers and GetNumGuildMembers(guildId)) or 0
+    local cleanable = 0
+    local unmigrated = 0
+    for i = 1, numMembers do
+        local displayName, note = GetGuildMemberInfo(guildId, i)
+        if displayName and displayName ~= "" and note and note ~= "" then
+            local mode, hasDnrTag = ClassifyDnrMigrationNote(note)
+            if hasDnrTag then
+                local _, changed = StripDnrFromMemberNote(note)
+                if changed then
+                    cleanable = cleanable + 1
+                end
+            end
+            if mode then
+                local norm = NormalizeAutoRankHandle(displayName)
+                if norm ~= "" and not gConfig.ignoredUsers[norm] and not gConfig.dnrMigrated[norm] then
+                    unmigrated = unmigrated + 1
+                end
+            end
+        end
+    end
+    return cleanable, unmigrated
+end
+
+function FR:MigrateDnrNotesToIgnoredUsers(guildId, opts)
+    opts = opts or {}
+    guildId = self:ResolveGuildId(guildId)
+    if not guildId or guildId == 0 then return 0, 0 end
+
+    local canRead = (not DoesPlayerHaveGuildPermission) or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_READ)
+    if canRead == false then return 0, 0 end
+
+    local gConfig = self:GetGuildRankConfig(guildId)
+    gConfig.ignoredUsers = gConfig.ignoredUsers or {}
+    gConfig.dnrMigrated = gConfig.dnrMigrated or {}
+
+    local numMembers = (GetNumGuildMembers and GetNumGuildMembers(guildId)) or 0
+    local migratedCount = 0
+    local cleanableCount = 0
+
+    for i = 1, numMembers do
+        local displayName, note = GetGuildMemberInfo(guildId, i)
+        if displayName and displayName ~= "" and note and note ~= "" then
+            local mode, hasDnrTag = ClassifyDnrMigrationNote(note)
+            local norm = NormalizeAutoRankHandle(displayName)
+            if hasDnrTag then
+                local _, changed = StripDnrFromMemberNote(note)
+                if changed then
+                    cleanableCount = cleanableCount + 1
+                end
+            end
+            if mode and norm ~= "" then
+                local bare = string.sub(norm, 2)
+                if gConfig.ignoredUsers[bare] ~= nil then
+                    if not gConfig.ignoredUsers[norm] then
+                        gConfig.ignoredUsers[norm] = (gConfig.ignoredUsers[bare] == "nodemote") and "nodemote" or "ignore"
+                    end
+                    gConfig.ignoredUsers[bare] = nil
+                end
+                if not gConfig.ignoredUsers[norm] then
+                    if opts.forceRescan or not gConfig.dnrMigrated[norm] then
+                        gConfig.ignoredUsers[norm] = mode
+                        gConfig.dnrMigrated[norm] = true
+                        migratedCount = migratedCount + 1
+                    end
+                else
+                    gConfig.dnrMigrated[norm] = true
+                end
+            end
+        end
+    end
+
+    if migratedCount > 0 then
+        self:StampGuildRankConfigUpdated(guildId)
+        if not opts.silent then
+            local gName = (GetGuildName and GetGuildName(guildId)) or ("Guild " .. tostring(guildId))
+            local hint = (cleanableCount > 0) and string.format(" (%d note(s) have DNR tags ready to clean via [Clean DNR] or /ar cleandnr)", cleanableCount) or ""
+            self.PrintChat(string.format("🛡 |c00FFCC[Auto-Ranks]|r Auto-converted |cFFD700%d|r DNR/No-Demote note(s) in %s to synced Ignored Users%s.",
+                migratedCount, gName, hint))
+        end
+        if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() then
+            self:RefreshRankConfigDrawer()
+        end
+    end
+
+    return migratedCount, cleanableCount
+end
+
+function FR:StartCleanDnrNotesBatch(guildIds)
+    if self._dnrCleanRunning then
+        self.PrintChat("|cFFCC00[Auto-Ranks]|r DNR note cleanup batch is already running...")
+        return 0
+    end
+
+    local targets = {}
+    if type(guildIds) == "table" then
+        for _, gId in ipairs(guildIds) do
+            local r = self:ResolveGuildId(gId)
+            if r and r > 0 then table.insert(targets, r) end
+        end
+    elseif guildIds then
+        local r = self:ResolveGuildId(guildIds)
+        if r and r > 0 then table.insert(targets, r) end
+    else
+        local r = self:ResolveGuildId(self.rankDrawerGuildId or self.selectedGuildIndex or 1)
+        if r and r > 0 then table.insert(targets, r) end
+    end
+
+    if #targets == 0 then
+        self.PrintChat("|cFF5555[Auto-Ranks]|r Could not resolve a guild for DNR note cleanup.")
+        return 0
+    end
+
+    local tasks = {}
+    local permissionDenied = 0
+    for _, guildId in ipairs(targets) do
+        local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
+        local canRead = (not DoesPlayerHaveGuildPermission) or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_READ)
+        local canEdit = isGM or (not DoesPlayerHaveGuildPermission) or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_EDIT)
+        if not canRead or not canEdit then
+            permissionDenied = permissionDenied + 1
+            local gName = (GetGuildName and GetGuildName(guildId)) or tostring(guildId)
+            self.PrintChat(string.format("|cFF5555[Security Guard]|r Missing Note Read/Edit permission in %s — skipping DNR note cleanup.", gName))
+        else
+            -- Guarantee every DNR member is safely migrated into synced ignoredUsers BEFORE touching notes
+            self:MigrateDnrNotesToIgnoredUsers(guildId, { forceRescan = true, silent = true })
+            local gConfig = self:GetGuildRankConfig(guildId)
+            local numMembers = (GetNumGuildMembers and GetNumGuildMembers(guildId)) or 0
+            for i = 1, numMembers do
+                local displayName, note = GetGuildMemberInfo(guildId, i)
+                if displayName and displayName ~= "" and note and note ~= "" then
+                    local _, hasDnrTag = ClassifyDnrMigrationNote(note)
+                    local norm = NormalizeAutoRankHandle(displayName)
+                    if hasDnrTag and norm ~= "" and gConfig.ignoredUsers and gConfig.ignoredUsers[norm] then
+                        local cleaned, changed = StripDnrFromMemberNote(note)
+                        if changed then
+                            table.insert(tasks, {
+                                guildId = guildId,
+                                displayName = displayName,
+                                norm = norm,
+                                expectedCleaned = cleaned,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #tasks == 0 then
+        if permissionDenied == 0 then
+            self.PrintChat("|c59E08A[Auto-Ranks]|r No remaining DNR tags found in guild notes!")
+        end
+        return 0
+    end
+
+    self._dnrCleanRunning = true
+    local total = #tasks
+    local idx = 1
+    local edited = 0
+    local skipped = 0
+    local timerName = "FissalRelay_CleanDnrNotesBatch"
+
+    self.PrintChat(string.format("🧹 |c00FFCC[Auto-Ranks]|r Stripping legacy DNR tags from |cFFD700%d|r guild note(s) (~1.5s pacing; all members stay protected in synced Ignored Users)...", total))
+
+    local function StepNext()
+        if idx > total then
+            EVENT_MANAGER:UnregisterForUpdate(timerName)
+            self._dnrCleanRunning = false
+            if edited > 0 and self.RequestPrioritySave then
+                self:RequestPrioritySave(true)
+            end
+            self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r DNR note cleanup complete: cleaned |cFFD700%d|r note(s) (%d skipped). Ignored Users remain synced.", edited, skipped))
+            if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
+                local evalTarget = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
+                self:EvaluateAutoRanks(evalTarget)
+                self:RefreshAutoRanksGrid(true)
+            end
+            if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() then
+                self:RefreshRankConfigDrawer()
+            end
+            return
+        end
+
+        local t = tasks[idx]
+        idx = idx + 1
+
+        local mIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(t.guildId, t.displayName)
+        if not mIdx or mIdx <= 0 then
+            skipped = skipped + 1
+        else
+            local _, liveNote = GetGuildMemberInfo(t.guildId, mIdx)
+            local gConfig = self:GetGuildRankConfig(t.guildId)
+            local stillProtected = gConfig and gConfig.ignoredUsers and gConfig.ignoredUsers[t.norm]
+            if not stillProtected then
+                skipped = skipped + 1
+            else
+                local cleaned, changed = StripDnrFromMemberNote(liveNote or "")
+                if changed and SetGuildMemberNote then
+                    SetGuildMemberNote(t.guildId, mIdx, cleaned)
+                    edited = edited + 1
+                else
+                    skipped = skipped + 1
+                end
+            end
+        end
+    end
+
+    EVENT_MANAGER:UnregisterForUpdate(timerName)
+    EVENT_MANAGER:RegisterForUpdate(timerName, 1500, StepNext)
+    StepNext()
+    return total
 end
 
 --[[ =========================================================================
@@ -504,6 +1001,8 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
     if canReadNotes == false and arSettings.protectDNR then
         self.PrintChat(string.format("|cFF5555[Security Guard]|r You lack Note Read permission in %s! Automatically restricting this guild evaluation to promotions-only to protect DNR members.", guildName))
         restrictDemotions = true
+    elseif canReadNotes ~= false and (arSettings.protectDNR ~= false) and self.MigrateDnrNotesToIgnoredUsers then
+        self:MigrateDnrNotesToIgnoredUsers(guildId, { forceRescan = false, silent = false })
     end
 
     -- Query sales & bank deposits (using O(G) per-guild bucket)
@@ -551,14 +1050,20 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
 
     local results = {}
     local nowTs = GetTimeStamp()
+    local guildProbationDays = tonumber(gConfig.probationDays)
+    if guildProbationDays == nil then
+        guildProbationDays = tonumber(arSettings.probationDays) or 7
+    end
+    local guildDemoteCap = tonumber(gConfig.demoteCap)
+    if guildDemoteCap == nil then
+        guildDemoteCap = tonumber(arSettings.demoteCap) or 1
+    end
 
     for i = 1, numMembers do
         local displayName, note, rankIndex, playerStatus, secsSinceLogoff = GetGuildMemberInfo(guildId, i)
         local rawName = string.gsub(displayName, "^@", ""):lower()
         local currentRankName = GetFinalGuildRankName(guildId, rankIndex)
         local cleanNote = note or ""
-        local noteLower = string.lower(cleanNote)
-        local plainNote = string.gsub(string.gsub(noteLower, "|c%x%x%x%x%x%x", ""), "|r", "")
 
         local sData = salesByMember[rawName] or { count = 0, gold = 0 }
         local salesGold = sData.gold or 0
@@ -571,18 +1076,15 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
         local isAtOrAboveMyRank = not isGM and (rankIndex <= myRankIndex)
         local currentRCfg = gConfig.ranks[rankIndex]
         local isIgnoredRank = currentRCfg and currentRCfg.isIgnored
-        local isDNR = string.find(plainNote, "%f[%w]dnr%f[%W]") ~= nil
-        local isLOA = string.find(plainNote, "%f[%w]loa%f[%W]") ~= nil
-        local isPerm = string.find(plainNote, "%f[%w]perm%f[%W]") ~= nil
-            or string.find(plainNote, "%f[%w]founder%f[%W]") ~= nil
-            or string.find(plainNote, "%f[%w]vip%f[%W]") ~= nil
+        local userOverride = self:GetUserAutoRankOverride(guildId, displayName)
+        local isNoteProtected, noteShieldReason, noteAllowPromote = CheckProtectedRankNote(cleanNote, arSettings.protectDNR ~= false)
 
         local aw = self.savedVars and self.savedVars.autoWelcome
         local firstSeenMap = aw and aw.firstSeen and aw.firstSeen[guildId]
         local firstSeenTs = firstSeenMap and (firstSeenMap[rawName] or firstSeenMap["@" .. rawName]) or nil
         local isProbation = false
-        if arSettings.probationDays and arSettings.probationDays > 0 then
-            local probWindowSecs = arSettings.probationDays * 86400
+        if guildProbationDays > 0 then
+            local probWindowSecs = guildProbationDays * 86400
             if firstSeenTs then
                 isProbation = (nowTs - firstSeenTs) < probWindowSecs
             elseif aw and aw.pending and aw.pending[guildId]
@@ -614,20 +1116,16 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
             statusReason = "🛡 At/Above My Rank"
             action = "KEEP"
             isExempt = true
-        elseif isDNR and arSettings.protectDNR then
-            statusReason = "🛡 DNR Shield"
+        elseif userOverride == "ignore" then
+            statusReason = "🛡 Ignored User (Frozen)"
             action = "KEEP"
             isExempt = true
-        elseif isLOA then
-            statusReason = "🛡 LOA (Leave of Absence)"
-            action = "KEEP"
-            isExempt = true
-        elseif isPerm then
-            statusReason = "🛡 Permanent Member"
+        elseif isNoteProtected and not noteAllowPromote then
+            statusReason = "🛡 " .. tostring(noteShieldReason)
             action = "KEEP"
             isExempt = true
         else
-            -- Top-to-Bottom Ladder Walk (recruits in probation can still PROMOTE if they meet higher rank thresholds)
+            -- Top-to-Bottom Ladder Walk (recruits in probation and No-Demote users can still PROMOTE if they meet higher rank thresholds)
             local qualifiedRankIdx = baseRankIndex
             local qualifiedReason = "Base Member Rank"
 
@@ -707,6 +1205,33 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 end
             end
 
+            -- No-Demote User Override or Conditional/No-Demote Note Shield: block demotions, allow promotions
+            if userOverride == "nodemote" then
+                if action == "DEMOTE" then
+                    action = "KEEP"
+                    targetRankIndex = rankIndex
+                    statusReason = "🛡 No-Demote User"
+                    isExempt = true
+                elseif action == "KEEP" then
+                    statusReason = "🛡 No-Demote User"
+                    isExempt = true
+                elseif action == "PROMOTE" then
+                    statusReason = statusReason .. " [No-Demote]"
+                end
+            elseif isNoteProtected and noteAllowPromote then
+                if action == "DEMOTE" then
+                    action = "KEEP"
+                    targetRankIndex = rankIndex
+                    statusReason = "🛡 " .. tostring(noteShieldReason)
+                    isExempt = true
+                elseif action == "KEEP" then
+                    statusReason = "🛡 " .. tostring(noteShieldReason)
+                    isExempt = true
+                elseif action == "PROMOTE" then
+                    statusReason = statusReason .. " [No-Demote]"
+                end
+            end
+
             -- Apply Restrict Demotions safety option (per-guild local flag)
             if restrictDemotions and action == "DEMOTE" then
                 action = "KEEP"
@@ -715,7 +1240,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
             end
 
             -- Apply Demote Step Cap over active non-officer/non-ignored ranks ONLY (never land on a VIP/ignored rank!)
-            if action == "DEMOTE" and arSettings.demoteCap and arSettings.demoteCap > 0 then
+            if action == "DEMOTE" and guildDemoteCap > 0 then
                 local stepsTaken = 0
                 local cappedRank = rankIndex
                 for r = rankIndex + 1, targetRankIndex do
@@ -724,7 +1249,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                     if isEligibleDest then
                         stepsTaken = stepsTaken + 1
                         cappedRank = r
-                        if stepsTaken >= arSettings.demoteCap then
+                        if stepsTaken >= guildDemoteCap then
                             break
                         end
                     end
@@ -753,6 +1278,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
             targetRankName = targetRankName,
             action = action,
             isExempt = isExempt,
+            userOverride = userOverride,
             salesGold = salesGold,
             salesCount = salesCount,
             donations = depGold,
@@ -1133,6 +1659,8 @@ function FR:StartAutoRankBatch(guildId)
             local myIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(itemGuildId, GetDisplayName())
             local myRankIndex = (myIdx and myIdx > 0) and select(3, GetGuildMemberInfo(itemGuildId, myIdx)) or nil
             local cleanLive = string.lower(string.gsub(tostring(liveName or item.displayName or ""), "^@", ""))
+            local liveOverride = FR:GetUserAutoRankOverride(itemGuildId, liveName or item.displayName)
+            local stepAction = (currentRank > item.targetRankIndex) and "PROMOTE" or "DEMOTE"
 
             local liveSkipReason = nil
             if cleanLive == myAccount then
@@ -1147,15 +1675,16 @@ function FR:StartAutoRankBatch(guildId)
                 liveSkipReason = "Live ignored/VIP rank"
             elseif gConfig and gConfig.ranks and gConfig.ranks[item.targetRankIndex] and gConfig.ranks[item.targetRankIndex].isIgnored then
                 liveSkipReason = "Target rank is ignored/VIP"
+            elseif liveOverride == "ignore" then
+                liveSkipReason = "Ignored user (frozen)"
+            elseif liveOverride == "nodemote" and stepAction == "DEMOTE" then
+                liveSkipReason = "No-Demote user shield"
             else
-                local isNoteShielded, noteReason = CheckProtectedRankNote(liveNote, arSettings.protectDNR ~= false)
-                if isNoteShielded then
+                local isNoteShielded, noteReason, noteAllowPromote = CheckProtectedRankNote(liveNote, arSettings.protectDNR ~= false)
+                if isNoteShielded and (not noteAllowPromote or stepAction == "DEMOTE") then
                     liveSkipReason = "Live note shield (" .. tostring(noteReason) .. ")"
-                else
-                    local stepAction = (currentRank > item.targetRankIndex) and "PROMOTE" or "DEMOTE"
-                    if not HasGuildActionAuthority(itemGuildId, stepAction) then
-                        liveSkipReason = "Missing " .. stepAction .. " permission"
-                    end
+                elseif not HasGuildActionAuthority(itemGuildId, stepAction) then
+                    liveSkipReason = "Missing " .. stepAction .. " permission"
                 end
             end
 
@@ -1577,9 +2106,20 @@ function FR:BuildAutoRanksUI(parent)
                     InformationTooltip:AddLine(string.format("• Sales: |cFFD700%s gold|r (%d sales in lookback)", ZO_LocalizeDecimalNumber(m.salesGold), m.salesCount), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("• Bank Dues / Deposits: |c59E08A%s gold|r", ZO_LocalizeDecimalNumber(m.donations)), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("• Assessment: |cE6C387%s|r", m.status or "--"), "ZoFontGameSmall")
+                    if m.userOverride == "ignore" then
+                        InformationTooltip:AddLine("• User Override: |cFFCC00Ignored (Full Freeze)|r", "ZoFontGameSmall")
+                    elseif m.userOverride == "nodemote" then
+                        InformationTooltip:AddLine("• User Override: |cFFD700No-Demote (Promote OK)|r", "ZoFontGameSmall")
+                    end
                     if m.note and m.note ~= "" then
                         InformationTooltip:AddLine(string.format("• Guild Note: |c888888%s|r", m.note), "ZoFontGameSmall")
                     end
+                    InformationTooltip:AddLine("|c888888Right-Click row to cycle: Normal -> Ignore (Freeze) -> No-Demote|r", "ZoFontGameSmall")
+                end
+            end)
+            row:SetHandler("OnMouseUp", function(control, button, upInside)
+                if upInside and button == MOUSE_BUTTON_INDEX_RIGHT and control.memberData then
+                    self:CycleUserAutoRankOverride(control.memberData.guildId, control.memberData.displayName)
                 end
             end)
             row:SetHandler("OnMouseExit", function(control)
@@ -1920,6 +2460,76 @@ function FR:BuildRankConfigDrawer(parent)
         self.PrintChat("Rank ladder reset to Redfur default presets for " .. (GetGuildName(gId) or "Guild"))
     end)
 
+    local probationBtn = wm:CreateControl("$(parent)_ProbationBtn", drawer, CT_BUTTON)
+    probationBtn:SetAnchor(LEFT, resetBtn, RIGHT, 10, 0)
+    probationBtn:SetDimensions(128, 26)
+    probationBtn:SetFont("ZoFontGameSmall")
+    probationBtn:SetText("Probation: 7d")
+    self:StyleTactileButton(probationBtn, {
+        normalBg = { 0.06, 0.12, 0.14, 0.90 },
+        hoverBg = { 0.10, 0.18, 0.22, 0.98 },
+        normalEdge = { 0.20, 0.65, 0.75, 0.80 },
+        hoverEdge = { 0.35, 0.90, 1.00, 1.00 },
+        normalTextColor = { 0.45, 0.90, 1.00, 1 },
+        tooltipTitle = "New Member Probation Grace",
+        tooltipText = "Cycle probation days (0, 3, 5, 7, 10, 14) for this guild. Recruits inside this window cannot be demoted.",
+    })
+    probationBtn:SetHandler("OnClicked", function()
+        local gId = self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+        local cfg = self:GetGuildRankConfig(gId)
+        if not cfg then return end
+        local cur = tonumber(cfg.probationDays) or 7
+        local nextVal = PROBATION_STEPS[1]
+        for idx, v in ipairs(PROBATION_STEPS) do
+            if v == cur then
+                nextVal = PROBATION_STEPS[(idx % #PROBATION_STEPS) + 1]
+                break
+            elseif v > cur then
+                nextVal = v
+                break
+            end
+        end
+        cfg.probationDays = nextVal
+        self:StampGuildRankConfigUpdated(gId)
+        self:RefreshRankConfigDrawer()
+    end)
+    self.rankDrawerProbationBtn = probationBtn
+
+    local demoteCapBtn = wm:CreateControl("$(parent)_DemoteCapBtn", drawer, CT_BUTTON)
+    demoteCapBtn:SetAnchor(LEFT, probationBtn, RIGHT, 8, 0)
+    demoteCapBtn:SetDimensions(128, 26)
+    demoteCapBtn:SetFont("ZoFontGameSmall")
+    demoteCapBtn:SetText("Demote Cap: 1")
+    self:StyleTactileButton(demoteCapBtn, {
+        normalBg = { 0.12, 0.08, 0.14, 0.90 },
+        hoverBg = { 0.18, 0.12, 0.22, 0.98 },
+        normalEdge = { 0.60, 0.40, 0.80, 0.80 },
+        hoverEdge = { 0.85, 0.60, 1.00, 1.00 },
+        normalTextColor = { 0.85, 0.70, 1.00, 1 },
+        tooltipTitle = "Max Demote Steps Per Run",
+        tooltipText = "Cycle maximum ranks a member can be demoted in one batch (1, 2, 3, 5, 8) for this guild.",
+    })
+    demoteCapBtn:SetHandler("OnClicked", function()
+        local gId = self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+        local cfg = self:GetGuildRankConfig(gId)
+        if not cfg then return end
+        local cur = tonumber(cfg.demoteCap) or 1
+        local nextVal = DEMOTE_CAP_STEPS[1]
+        for idx, v in ipairs(DEMOTE_CAP_STEPS) do
+            if v == cur then
+                nextVal = DEMOTE_CAP_STEPS[(idx % #DEMOTE_CAP_STEPS) + 1]
+                break
+            elseif v > cur then
+                nextVal = v
+                break
+            end
+        end
+        cfg.demoteCap = nextVal
+        self:StampGuildRankConfigUpdated(gId)
+        self:RefreshRankConfigDrawer()
+    end)
+    self.rankDrawerDemoteCapBtn = demoteCapBtn
+
     local saveBtn = wm:CreateControl("$(parent)_SaveBtn", drawer, CT_BUTTON)
     saveBtn:SetAnchor(BOTTOMRIGHT, drawer, BOTTOMRIGHT, -16, -12)
     saveBtn:SetDimensions(160, 26)
@@ -1941,6 +2551,38 @@ function FR:BuildRankConfigDrawer(parent)
         self:UpdateAutoRanksUI()
         self.PrintChat("Rank ladder thresholds saved & queued for Staff Relay sync! Roster re-evaluated.")
     end)
+
+    local cleanDnrBtn = wm:CreateControl("$(parent)_CleanDnrBtn", drawer, CT_BUTTON)
+    cleanDnrBtn:SetAnchor(RIGHT, saveBtn, LEFT, -8, 0)
+    cleanDnrBtn:SetDimensions(128, 26)
+    cleanDnrBtn:SetFont("ZoFontGameSmall")
+    cleanDnrBtn:SetText("Clean DNR (0)")
+    self:StyleTactileButton(cleanDnrBtn, {
+        normalBg = { 0.08, 0.08, 0.12, 0.88 },
+        hoverBg = { 0.18, 0.14, 0.06, 0.98 },
+        normalEdge = { 0.45, 0.45, 0.55, 0.70 },
+        hoverEdge = { 1.0, 0.78, 0.20, 1.0 },
+        normalTextColor = { 0.85, 0.85, 0.85, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Clean DNR Tags from Guild Notes",
+        tooltipText = "Migrates any remaining DNR / No-Demote notes into synced Ignored Users, then strips ONLY the DNR tag from guild notes (preserving donation history and Do Not Kick text).",
+    })
+    cleanDnrBtn:SetHandler("OnClicked", function()
+        local gId = self.rankDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+        self:StartCleanDnrNotesBatch(gId)
+    end)
+    self.rankDrawerCleanDnrBtn = cleanDnrBtn
+
+    local ignoredUsersLbl = wm:CreateControl("$(parent)_IgnoredUsersLbl", drawer, CT_LABEL)
+    ignoredUsersLbl:SetAnchor(LEFT, demoteCapBtn, RIGHT, 8, 0)
+    ignoredUsersLbl:SetAnchor(RIGHT, cleanDnrBtn, LEFT, -8, 0)
+    ignoredUsersLbl:SetHeight(26)
+    ignoredUsersLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    ignoredUsersLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    ignoredUsersLbl:SetFont("ZoFontGameSmall")
+    ignoredUsersLbl:SetColor(0.85, 0.80, 0.55, 1)
+    ignoredUsersLbl:SetText("Ignored Users: 0")
+    self.rankDrawerIgnoredLbl = ignoredUsersLbl
 
     if self.ApplyPopupDrawOrder then
         self:ApplyPopupDrawOrder(drawer, DT_HIGH)
@@ -2061,6 +2703,46 @@ function FR:RefreshRankConfigDrawer()
             syncInfo = string.format("|c59E08A⚡ Synced by %s|r", tostring(gConfig.updatedBy))
         end
         self.rankDrawerSubLbl:SetText(string.format("Configure minimum sales gold, sale counts, and bank dues per rank  •  %s", syncInfo))
+    end
+    if self.rankDrawerProbationBtn then
+        self.rankDrawerProbationBtn:SetText(string.format("Probation: %dd", tonumber(gConfig.probationDays) or 7))
+    end
+    if self.rankDrawerDemoteCapBtn then
+        self.rankDrawerDemoteCapBtn:SetText(string.format("Demote Cap: %d", tonumber(gConfig.demoteCap) or 1))
+    end
+    if self.rankDrawerIgnoredLbl then
+        local ignCount = 0
+        if type(gConfig.ignoredUsers) == "table" then
+            for _ in pairs(gConfig.ignoredUsers) do
+                ignCount = ignCount + 1
+            end
+        end
+        self.rankDrawerIgnoredLbl:SetText(string.format("Ignored Users: %d", ignCount))
+    end
+    if self.rankDrawerCleanDnrBtn then
+        local dnrCount = (numRanks > 0 and self.CountCleanableDnrNotes) and self:CountCleanableDnrNotes(gId) or 0
+        self.rankDrawerCleanDnrBtn:SetText(dnrCount > 0 and string.format("Clean DNR (%d)", dnrCount) or "DNR Clean ✓")
+        if self.UpdateTactileTheme then
+            if dnrCount > 0 then
+                self:UpdateTactileTheme(self.rankDrawerCleanDnrBtn, {
+                    normalBg = { 0.16, 0.11, 0.03, 0.92 },
+                    hoverBg = { 0.24, 0.17, 0.05, 0.98 },
+                    normalEdge = { 0.90, 0.68, 0.18, 0.90 },
+                    hoverEdge = { 1.0, 0.85, 0.30, 1.0 },
+                    normalTextColor = { 1.0, 0.86, 0.35, 1 },
+                    hoverTextColor = { 1, 1, 1, 1 },
+                })
+            else
+                self:UpdateTactileTheme(self.rankDrawerCleanDnrBtn, {
+                    normalBg = { 0.05, 0.11, 0.08, 0.85 },
+                    hoverBg = { 0.08, 0.16, 0.12, 0.95 },
+                    normalEdge = { 0.25, 0.60, 0.40, 0.70 },
+                    hoverEdge = { 0.35, 0.90, 0.55, 0.95 },
+                    normalTextColor = { 0.45, 0.90, 0.62, 1 },
+                    hoverTextColor = { 1, 1, 1, 1 },
+                })
+            end
+        end
     end
 
     if self.rankDrawerGuildBtns then
@@ -2480,7 +3162,11 @@ function FR:BindAutoRankRow(row, item, idx)
 
     local rawStatus = item.status or ""
     local compactStatus = "|c888888Base Rank|r"
-    if item.isExempt then
+    if item.userOverride == "ignore" then
+        compactStatus = "|cFFCC00Ignored (Frozen)|r"
+    elseif item.userOverride == "nodemote" and item.isExempt then
+        compactStatus = "|cFFD700No-Demote User|r"
+    elseif item.isExempt then
         compactStatus = "|cE6C387Shielded|r"
     elseif string.find(rawStatus, "Probation") then
         compactStatus = "|c00FFCCProbation|r"
@@ -2491,6 +3177,9 @@ function FR:BindAutoRankRow(row, item, idx)
             compactStatus = "|cFFD700Met (Sales)|r"
         else
             compactStatus = "|c59E08AMet (Dues)|r"
+        end
+        if item.userOverride == "nodemote" then
+            compactStatus = compactStatus .. " |cFFD700[ND]|r"
         end
     elseif string.find(rawStatus, "Missing") or string.find(rawStatus, "Demote") or item.action == "DEMOTE" then
         compactStatus = "|cFF6666Missing Dues|r"
@@ -2515,7 +3204,7 @@ function FR:RenderAutoRanksRows(keepScrollPos)
     end
 
     if self.autoRanksFooterLbl then
-        self.autoRanksFooterLbl:SetText(string.format("Roster: %d members  •  Mouse-wheel or drag brass scrollbar", total))
+        self.autoRanksFooterLbl:SetText(string.format("Roster: %d members  •  Right-Click row to Ignore/No-Demote  •  Drag brass scrollbar", total))
     end
 end
 
@@ -2551,9 +3240,143 @@ function FR:OpenAutoRanksConsole()
     end
 end
 
-SLASH_COMMANDS["/autoranks"] = function() FR:OpenAutoRanksConsole() end
+function FR:HandleAutoRanksSlash(argStr)
+    self:EnsureAutoRankState()
+    local trimmed = string.gsub(tostring(argStr or ""), "^%s+", "")
+    trimmed = string.gsub(trimmed, "%s+$", "")
+    if trimmed == "" or string.lower(trimmed) == "ui" or string.lower(trimmed) == "open" then
+        self:OpenAutoRanksConsole()
+        return
+    end
+
+    local parts = {}
+    for token in string.gmatch(trimmed, "%S+") do
+        table.insert(parts, token)
+    end
+    local sub = string.lower(parts[1] or "")
+
+    local function ResolveTargetGuildIds(guildArg)
+        local gIds = {}
+        local ga = guildArg and string.lower(guildArg) or nil
+        if ga == "all" then
+            for _, g in ipairs((self.GetRedfurGuilds and self:GetRedfurGuilds()) or {}) do
+                table.insert(gIds, g.guildId)
+            end
+        elseif ga == "post" then
+            table.insert(gIds, 788815)
+        elseif ga == "dealers" then
+            table.insert(gIds, 865409)
+        elseif ga == "caravan" then
+            table.insert(gIds, 822467)
+        elseif ga and tonumber(ga) then
+            local idx = tonumber(ga)
+            local resolved = (idx >= 1 and idx <= 5) and GetGuildId(idx) or idx
+            if resolved and resolved > 0 then
+                table.insert(gIds, resolved)
+            end
+        elseif self.selectedGuildIndex == 0 then
+            for _, g in ipairs((self.GetRedfurGuilds and self:GetRedfurGuilds()) or {}) do
+                table.insert(gIds, g.guildId)
+            end
+        else
+            local resolved = self:ResolveGuildId(self.selectedGuildIndex or 1)
+            if resolved and resolved > 0 then
+                table.insert(gIds, resolved)
+            end
+        end
+        return gIds
+    end
+
+    if sub == "ignore" or sub == "nodemote" or sub == "unignore" or sub == "clear" or sub == "remove" then
+        local handle = parts[2]
+        local norm = NormalizeAutoRankHandle(handle)
+        if norm == "" then
+            self.PrintChat("Usage: |cFF9900/fissal ranks " .. sub .. " @handle [post|dealers|caravan|all]|r")
+            return
+        end
+        local mode = (sub == "ignore" and "ignore") or (sub == "nodemote" and "nodemote") or nil
+        local gIds = ResolveTargetGuildIds(parts[3])
+        if #gIds == 0 then
+            self.PrintChat("|cFF5555[Auto-Ranks]|r Could not resolve a target guild.")
+            return
+        end
+        for _, gId in ipairs(gIds) do
+            self:SetUserAutoRankOverride(gId, norm, mode)
+            local gName = GetGuildName(gId) or ("Guild " .. tostring(gId))
+            if mode == "ignore" then
+                self.PrintChat(string.format("🛡 |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
+            elseif mode == "nodemote" then
+                self.PrintChat(string.format("🛡 |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
+            else
+                self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
+            end
+        end
+        if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
+            local evalTarget = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
+            self:EvaluateAutoRanks(evalTarget)
+            self:RefreshAutoRanksGrid(true)
+        end
+    elseif sub == "migratednr" or sub == "importdnr" then
+        local gIds = ResolveTargetGuildIds(parts[2])
+        if #gIds == 0 then
+            self.PrintChat("|cFF5555[Auto-Ranks]|r Could not resolve a target guild.")
+            return
+        end
+        local totalMigrated = 0
+        local totalCleanable = 0
+        for _, gId in ipairs(gIds) do
+            local m, c = self:MigrateDnrNotesToIgnoredUsers(gId, { forceRescan = true })
+            totalMigrated = totalMigrated + (m or 0)
+            totalCleanable = totalCleanable + (c or 0)
+        end
+        if totalMigrated == 0 then
+            self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r All DNR/No-Demote notes are already synced in Ignored Users (%d note(s) still carry legacy DNR text; run |cFFD700/ar cleandnr|r to strip).", totalCleanable))
+        end
+        if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
+            local evalTarget = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
+            self:EvaluateAutoRanks(evalTarget)
+            self:RefreshAutoRanksGrid(true)
+        end
+    elseif sub == "cleandnr" or sub == "stripdnr" then
+        local gIds = ResolveTargetGuildIds(parts[2])
+        self:StartCleanDnrNotesBatch(gIds)
+    elseif sub == "list" or sub == "ignored" then
+        self.PrintChat("=== Fissal Auto-Ranks: Ignored Users & Guild Overrides ===")
+        local countPrinted = 0
+        for g = 1, GetNumGuilds() do
+            local gId = GetGuildId(g)
+            local gName = GetGuildName(gId) or ("Guild " .. tostring(gId))
+            local cfg = self:GetGuildRankConfig(gId)
+            local entries = {}
+            if cfg and type(cfg.ignoredUsers) == "table" then
+                for u, m in pairs(cfg.ignoredUsers) do
+                    table.insert(entries, string.format("%s (%s)", u, m == "nodemote" and "No-Demote" or "Ignored"))
+                end
+                table.sort(entries)
+            end
+            self.PrintChat(string.format("• |c00FFCC%s|r (Probation: %dd, Demote Cap: %d): %s",
+                gName, tonumber(cfg and cfg.probationDays) or 7, tonumber(cfg and cfg.demoteCap) or 1,
+                (#entries > 0) and table.concat(entries, ", ") or "|c888888None|r"))
+            countPrinted = countPrinted + 1
+        end
+        if countPrinted == 0 then
+            self.PrintChat("No active guilds found.")
+        end
+    else
+        self.PrintChat("|cFF9900[Auto-Ranks Commands]|r")
+        self.PrintChat("  /fissal ranks                     - Open Auto-Ranks console tab")
+        self.PrintChat("  /fissal ranks ignore @user [guild] - Full freeze (skip promote & demote)")
+        self.PrintChat("  /fissal ranks nodemote @user [guild] - Shield from demote (allow promote)")
+        self.PrintChat("  /fissal ranks unignore @user [guild] - Remove user override")
+        self.PrintChat("  /fissal ranks migratednr [guild]  - Force-import DNR notes -> Ignored Users")
+        self.PrintChat("  /fissal ranks cleandnr [guild]    - Migrate & strip DNR tags from guild notes")
+        self.PrintChat("  /fissal ranks list                - List ignored users & per-guild caps")
+    end
+end
+
+SLASH_COMMANDS["/autoranks"] = function(arg) FR:HandleAutoRanksSlash(arg) end
 if not SLASH_COMMANDS["/ar"] then
-    SLASH_COMMANDS["/ar"] = function() FR:OpenAutoRanksConsole() end
+    SLASH_COMMANDS["/ar"] = function(arg) FR:HandleAutoRanksSlash(arg) end
 end
 
 --[[ =========================================================================

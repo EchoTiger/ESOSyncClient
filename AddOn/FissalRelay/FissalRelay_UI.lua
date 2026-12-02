@@ -200,16 +200,37 @@ function FR:CreateHUD()
     end)
     consoleBtn:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Fissal Relay Prime Command Console\nClick to open Overview, MotD Studio, Auditor, Kiosk Recon, and Auto Ranks.")
+        SetTooltipText(InformationTooltip, "Fissal Relay Prime Command Console\nClick to open Overview, MotD Studio, Auditor, Kiosk Recon, Bid Planner, and Auto Ranks.")
     end)
     consoleBtn:SetHandler("OnMouseExit", function()
+        ClearTooltip(InformationTooltip)
+    end)
+
+    -- 7a. Current-Zone Traders Quick-Nav Button [Traders] (stays visible in BOTH expanded and collapsed micro-pill modes!)
+    local tradersBtn = wm:CreateControl("$(parent)_ZoneTradersBtn", hud, CT_BUTTON)
+    tradersBtn:SetAnchor(RIGHT, consoleBtn, LEFT, -4, 0)
+    tradersBtn:SetDimensions(66, 18)
+    tradersBtn:SetFont("ZoFontGameSmall")
+    tradersBtn:SetNormalFontColor(1.0, 0.84, 0.25, 1)
+    tradersBtn:SetMouseOverFontColor(0.35, 1.0, 0.92, 1)
+    tradersBtn:SetText("[Traders]")
+    tradersBtn:SetHandler("OnClicked", function(ctrl)
+        if self.ShowZoneTradersMenu then
+            self:ShowZoneTradersMenu(ctrl)
+        end
+    end)
+    tradersBtn:SetHandler("OnMouseEnter", function(ctrl)
+        InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
+        SetTooltipText(InformationTooltip, "Current-Zone Traders Quick-Nav\nClick to launch 3D trail guidance to Town, Overland, or Outlaw traders in your current zone.")
+    end)
+    tradersBtn:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
     end)
 
     -- 7b. Micro-Pill Summary Label (visible when collapsed)
     local pillLbl = wm:CreateControl("$(parent)_PillSummary", hud, CT_LABEL)
     pillLbl:SetAnchor(LEFT, icon, RIGHT, 6, 0)
-    pillLbl:SetAnchor(RIGHT, collapseBtn, LEFT, -6, 0)
+    pillLbl:SetAnchor(RIGHT, tradersBtn, LEFT, -4, 0)
     pillLbl:SetFont("ZoFontGameBold")
     pillLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     pillLbl:SetText("|cFF9900◈ Fissal|r • |c00FF00● Ready|r")
@@ -265,6 +286,7 @@ function FR:CreateHUD()
     self.hudElements = {
         title       = title,
         consoleBtn  = consoleBtn,
+        tradersBtn  = tradersBtn,
         collapseBtn = collapseBtn,
         pillLbl     = pillLbl,
         salesVal    = _salesVal,
@@ -649,7 +671,15 @@ function FR:ApplyHudCollapsedState()
     if self.hudElements.collapseBtn then
         self.hudElements.collapseBtn:SetText(collapsed and "+" or "–")
     end
-    self.hud:SetDimensions(collapsed and 316 or 380, collapsed and 32 or 248)
+    if self.hudElements.tradersBtn then
+        self.hudElements.tradersBtn:ClearAnchors()
+        if collapsed and self.hudElements.collapseBtn then
+            self.hudElements.tradersBtn:SetAnchor(RIGHT, self.hudElements.collapseBtn, LEFT, -4, 0)
+        elseif self.hudElements.consoleBtn then
+            self.hudElements.tradersBtn:SetAnchor(RIGHT, self.hudElements.consoleBtn, LEFT, -4, 0)
+        end
+    end
+    self.hud:SetDimensions(collapsed and 356 or 380, collapsed and 32 or 248)
 end
 
 function FR:ToggleHUDCollapsed(collapsed)

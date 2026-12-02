@@ -1331,7 +1331,13 @@ namespace RedfurSync
             {
                 if (_disposed) return false;
                 var esoBase = WatchRootProvider();
-                return await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+                var raffleOk = await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+                try
+                {
+                    await AddonInstallerService.SyncBidPlanManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+                }
+                catch { /* owner-only confidential bid plan sync is best-effort */ }
+                return raffleOk;
             }
             catch (OperationCanceledException)
             {

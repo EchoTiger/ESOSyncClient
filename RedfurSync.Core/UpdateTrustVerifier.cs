@@ -100,6 +100,59 @@ namespace RedfurSync
             return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
         }
 
+        public static (bool Ok, string Error) VerifyRawSignature(
+            byte[] payloadBytes,
+            string? signatureBase64,
+            IEnumerable<byte[]>? extraTrustedKeys = null,
+            IEnumerable<string>? revokedKeyIds = null)
+        {
+            if (payloadBytes == null || payloadBytes.Length == 0)
+                return (false, "Payload bytes are empty.");
+            if (string.IsNullOrWhiteSpace(signatureBase64))
+                return (false, "Ed25519 signature is missing.");
+
+            byte[] rawSignatureBytes;
+            try
+            {
+                rawSignatureBytes = Convert.FromBase64String(signatureBase64.Trim());
+            }
+            catch (FormatException)
+            {
+                return (false, "Ed25519 signature is not valid base64.");
+            }
+
+            if (rawSignatureBytes.Length != 64)
+                return (false, "Signature must be 64 bytes Ed25519.");
+
+            var revoked = new HashSet<string>(revokedKeyIds ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            var trustedKeys = new List<byte[]> { PrimaryPublicKey, RecoveryPublicKey, NextPublicKey };
+            if (extraTrustedKeys != null)
+                trustedKeys.AddRange(extraTrustedKeys);
+
+            var validKeys = trustedKeys.Where(k => !revoked.Contains(ComputeKeyId(k))).ToList();
+            if (validKeys.Count == 0)
+                return (false, "All available public keys are revoked.");
+
+            var alg = SignatureAlgorithm.Ed25519;
+            foreach (var keyBytes in validKeys)
+            {
+                try
+                {
+                    var pubKey = PublicKey.Import(alg, keyBytes, KeyBlobFormat.RawPublicKey);
+                    if (alg.Verify(pubKey, payloadBytes, rawSignatureBytes))
+                    {
+                        return (true, string.Empty);
+                    }
+                }
+                catch
+                {
+                    // Continue checking other candidate keys
+                }
+            }
+
+            return (false, "Ed25519 signature verification failed across all trusted keys.");
+        }
+
         public static (bool Ok, UpdateManifest? Manifest, string Error) VerifyAndParse(
             byte[] rawManifestBytes,
             byte[] rawSignatureBytes,

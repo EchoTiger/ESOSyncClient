@@ -468,6 +468,143 @@ public sealed class AuditHardeningTests
 
         bool okBadStruct = await AddonInstallerService.SyncRaffleManifestAsync(badStructUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
         Assert.False(okBadStruct);
+
+        // 3. Missing/empty SHA-256 hash MUST fail closed (never skip hash check)
+        var missingHashJson = JsonSerializer.Serialize(new
+        {
+            ok = true,
+            weekLabel = "Week 42",
+            lua = "FR.OfficialRaffleLedger = { sealed = true }"
+        });
+        using var missingHashUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(missingHashJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        bool okMissingHash = await AddonInstallerService.SyncRaffleManifestAsync(missingHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.False(okMissingHash);
+
+        // 4. Valid SHA-256 hash but invalid Ed25519 signature MUST fail closed
+        const string signedLua = "FR.OfficialRaffleLedger = { sealed = true }";
+        var signedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signedLua))).ToLowerInvariant();
+        var badSigJson = JsonSerializer.Serialize(new
+        {
+            ok = true,
+            weekLabel = "Week 42",
+            hash = signedHash,
+            signature = Convert.ToBase64String(new byte[64]),
+            lua = signedLua
+        });
+        using var badSigUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(badSigJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        bool okBadSig = await AddonInstallerService.SyncRaffleManifestAsync(badSigUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.False(okBadSig);
+    }
+
+    [Fact]
+    public async Task AddonInstallerService_SyncBidPlanManifest_FailsClosedOnMissingHashOrBadSignature()
+    {
+        using var tmp = new TemporaryDirectory();
+        var liveDir = tmp.CreateDirectory("ESO/live");
+        var cfg = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_token" };
+
+        // 1. Missing hash -> fail closed
+        var noHashJson = JsonSerializer.Serialize(new
+        {
+            ok = true,
+            label = "Plan A",
+            lua = "FR.ActiveBidPlan = { stops = {} }"
+        });
+        using var noHashUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(noHashJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        Assert.False(await AddonInstallerService.SyncBidPlanManifestAsync(noHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+
+        // 2. Valid hash + invalid signature -> fail closed
+        const string planLua = "FR.ActiveBidPlan = { stops = {} }";
+        var planHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(planLua))).ToLowerInvariant();
+        var badSigJson = JsonSerializer.Serialize(new
+        {
+            ok = true,
+            label = "Plan A",
+            hash = planHash,
+            signature = Convert.ToBase64String(new byte[64]),
+            lua = planLua
+        });
+        using var badSigUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(badSigJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        Assert.False(await AddonInstallerService.SyncBidPlanManifestAsync(badSigUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AddonInstallerService_DownloadTtcPriceTable_BlocksUntrustedRedirectAndZipSlip()
+    {
+        using var tmp = new TemporaryDirectory();
+        var liveDir = tmp.CreateDirectory("ESO/live");
+
+        // 1. Untrusted redirect off tamrieltradecentre.com must be rejected
+        var redirectHandler = new FakeHttpMessageHandler((_, _) =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.Found);
+            resp.Headers.Location = new Uri("https://evil.example.com/PriceTable.zip");
+            return Task.FromResult(resp);
+        });
+        using var redirectClient = new HttpClient(redirectHandler);
+        bool redirectOk = await AddonInstallerService.DownloadAndInstallTtcPriceTableAsync(liveDir, redirectClient, TestContext.Current.CancellationToken);
+        Assert.False(redirectOk);
+
+        // 2. Zip-slip entry must be rejected
+        byte[] evilZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = zip.CreateEntry("../escaped.lua");
+                using var w = new StreamWriter(entry.Open());
+                w.Write("-- malicious");
+            }
+            evilZip = ms.ToArray();
+        }
+        var slipHandler = new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(evilZip)
+        }));
+        using var slipClient = new HttpClient(slipHandler);
+        bool slipOk = await AddonInstallerService.DownloadAndInstallTtcPriceTableAsync(liveDir, slipClient, TestContext.Current.CancellationToken);
+        Assert.False(slipOk);
+        Assert.False(File.Exists(Path.Combine(liveDir, "AddOns", "escaped.lua")));
+    }
+
+    [Fact]
+    public void UpdateTrustVerifier_VerifyRawSignature_ValidatesEd25519Payload()
+    {
+        using var key = Key.Create(SignatureAlgorithm.Ed25519);
+        var pub = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var payload = Encoding.UTF8.GetBytes("FR.ActiveBidPlan = { stops = {} }");
+        var sigB64 = Convert.ToBase64String(Sign(key, payload));
+
+        var (okGood, _) = UpdateTrustVerifier.VerifyRawSignature(payload, sigB64, new[] { pub });
+        Assert.True(okGood);
+
+        var tampered = Encoding.UTF8.GetBytes("FR.ActiveBidPlan = { stops = { hacked = true } }");
+        var (okBad, _) = UpdateTrustVerifier.VerifyRawSignature(tampered, sigB64, new[] { pub });
+        Assert.False(okBad);
     }
 
     [Fact]

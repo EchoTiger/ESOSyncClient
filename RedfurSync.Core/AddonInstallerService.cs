@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "1.9.10";
-        public const int LatestAddonVersionCode = 10910;
+        public const string LatestAddonVersion = "1.9.11";
+        public const int LatestAddonVersionCode = 10911;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -54,12 +54,15 @@ namespace RedfurSync
             "FissalRelay.lua",
             "FissalRelay_UI.lua",
             "FissalRelay_RaffleData.lua",
+            "FissalRelay_BidPlan.lua",
             "FissalRelay_RaffleMail.lua",
             "FissalRelay_Console.lua",
             "FissalRelay_MotD.lua",
             "FissalRelay_Audit.lua",
             "FissalRelay_KioskRecon.lua",
             "FissalRelay_Speedrun.lua",
+            "FissalRelay_Nav3D.lua",
+            "FissalRelay_BidTrail.lua",
             "FissalRelay_Bids.lua",
             "FissalRelay_Ranks.lua",
             "Bindings.xml"
@@ -71,6 +74,21 @@ namespace RedfurSync
 
         public static string ActiveLatestAddonVersion { get; set; } = LatestAddonVersion;
         public static string? RemoteAddonDownloadUrl { get; set; } = null;
+        public static string? RemoteAddonSha256 { get; set; } = null;
+        public static string? RemoteAddonSignature { get; set; } = null;
+
+        private static string? TryReadJsonString(System.Text.Json.JsonElement root, params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (root.TryGetProperty(name, out var prop) && prop.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var val = prop.GetString();
+                    if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+                }
+            }
+            return null;
+        }
 
         public static async Task<bool> CheckRemoteAddonVersionAsync(string? serverUrl = null, HttpClient? httpClient = null)
         {
@@ -103,6 +121,9 @@ namespace RedfurSync
                             : LatestAddonVersion;
                     }
                 }
+                RemoteAddonDownloadUrl = null;
+                RemoteAddonSha256 = null;
+                RemoteAddonSignature = null;
                 if (doc.RootElement.TryGetProperty("addonUrl", out var urlProp))
                 {
                     var candidateUrl = urlProp.GetString();
@@ -110,6 +131,8 @@ namespace RedfurSync
                         UploadService.IsTrustedUpdateUri(candidateUrl, $"{baseUri}/api/relay/v1/download"))
                     {
                         RemoteAddonDownloadUrl = candidateUrl;
+                        RemoteAddonSha256 = TryReadJsonString(doc.RootElement, "addonSha256", "addonHash", "sha256", "hash");
+                        RemoteAddonSignature = TryReadJsonString(doc.RootElement, "addonSignature", "ed25519Signature", "signature", "sig");
                     }
                 }
                 return true;
@@ -530,6 +553,78 @@ namespace RedfurSync
 
         private const long MaxAddonArchiveUncompressedBytes = 25L * 1024 * 1024; // 25 MB zip-bomb ceiling
 
+        private static bool IsAllowedTtcUri(Uri? uri)
+        {
+            if (uri == null || !uri.IsAbsoluteUri) return false;
+            if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            var host = uri.Host;
+            return host.Equals("tamrieltradecentre.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".tamrieltradecentre.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string? TryGetResponseSignatureHeader(HttpResponseMessage response)
+        {
+            foreach (var name in new[] { "X-Relay-Signature", "X-Ed25519-Signature", "X-Fissal-Signature" })
+            {
+                if (response.Headers.TryGetValues(name, out var values))
+                {
+                    var first = values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+                    if (!string.IsNullOrWhiteSpace(first)) return first.Trim();
+                }
+            }
+            return null;
+        }
+
+        private static byte[] ReadStreamBounded(Stream source, long maxBytes)
+        {
+            using var ms = new MemoryStream();
+            var buf = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = source.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException($"Archive download exceeds maximum allowed size ({maxBytes} bytes).");
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        }
+
+        private static async Task<byte[]> ReadStreamBoundedAsync(Stream source, long maxBytes, CancellationToken ct)
+        {
+            using var ms = new MemoryStream();
+            var buf = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await source.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException($"Archive download exceeds maximum allowed size ({maxBytes} bytes).");
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        }
+
+        private static void ExtractEntryBounded(ZipArchiveEntry entry, string destPath, ref long totalUncompressed, long maxTotalBytes)
+        {
+            if (entry.Length < 0 || totalUncompressed + entry.Length > maxTotalBytes)
+                throw new InvalidDataException("Archive exceeds maximum allowed uncompressed size.");
+
+            using var entryStream = entry.Open();
+            using var outStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buf = new byte[81920];
+            int read;
+            while ((read = entryStream.Read(buf, 0, buf.Length)) > 0)
+            {
+                totalUncompressed += read;
+                if (totalUncompressed > maxTotalBytes)
+                    throw new InvalidDataException("Archive exceeds maximum allowed uncompressed size.");
+                outStream.Write(buf, 0, read);
+            }
+        }
+
         public static Task<(bool ok, string message)> InstallOrUpdateAddonAsync(string esoLiveDir, CancellationToken cancellationToken = default)
         {
             return Task.Run(() =>
@@ -561,91 +656,115 @@ namespace RedfurSync
                 }
                 catch { }
 
-                // Priority 1: Download latest verified archive ONLY if remote URL is a trusted HTTPS endpoint AND server is strictly newer than embedded version
+                // Priority 1: Download latest verified archive ONLY if remote URL is a trusted HTTPS endpoint,
+                // server is strictly newer than embedded version, AND a required SHA-256 digest is present (fail-closed).
                 var trustedOrigin = AppConfig.Instance?.UpdateUrl ?? "https://redfur.ech-o.net/api/relay/v1/update-manifest";
                 if (!string.IsNullOrWhiteSpace(RemoteAddonDownloadUrl)
                     && UploadService.IsTrustedUpdateUri(RemoteAddonDownloadUrl, trustedOrigin)
                     && RelayVersion.IsServerNewer(ActiveLatestAddonVersion, LatestAddonVersion))
                 {
-                    string stagingDir = Path.Combine(Path.GetTempPath(), $"fissal_addon_stage_{Guid.NewGuid():N}");
-                    try
+                    if (string.IsNullOrWhiteSpace(RemoteAddonSha256))
                     {
-                        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-                        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-                        using var response = client.GetAsync(RemoteAddonDownloadUrl).GetAwaiter().GetResult();
-                        if (response.IsSuccessStatusCode)
+                        Debug.WriteLine("[AddonInstaller] Refusing remote addon archive: missing required SHA-256 hash; falling back to embedded addon.");
+                    }
+                    else
+                    {
+                        string stagingDir = Path.Combine(Path.GetTempPath(), $"fissal_addon_stage_{Guid.NewGuid():N}");
+                        try
                         {
-                            Directory.CreateDirectory(stagingDir);
-                            string canonicalStageRoot = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                            using var stream = response.Content.ReadAsStream();
-                            using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-
-                            long totalUncompressed = 0;
-                            var stagedRelPaths = new List<string>();
-
-                            foreach (var entry in archive.Entries)
+                            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+                            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+                            using var response = client.GetAsync(RemoteAddonDownloadUrl, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                            if (response.IsSuccessStatusCode)
                             {
-                                if (string.IsNullOrWhiteSpace(entry.Name)) continue; // directory
+                                using var netStream = response.Content.ReadAsStream();
+                                var zipBytes = ReadStreamBounded(netStream, MaxAddonArchiveUncompressedBytes);
 
-                                var ext = Path.GetExtension(entry.Name);
-                                if (BlockedArchiveExtensions.Contains(ext))
-                                    continue;
+                                // Mandatory SHA-256 digest verification (fail closed)
+                                var actualHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes)).ToLowerInvariant();
+                                if (!string.Equals(actualHash, RemoteAddonSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                                    throw new InvalidDataException("Remote addon archive SHA-256 digest mismatch.");
 
-                                totalUncompressed += entry.Length;
-                                if (totalUncompressed > MaxAddonArchiveUncompressedBytes)
-                                    throw new InvalidDataException("Addon archive exceeds maximum allowed uncompressed size.");
-
-                                string entryPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                                if (entryPath.StartsWith(AddonDirectoryName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                                // Verify Ed25519 signature via UpdateTrustVerifier when present
+                                var signature = !string.IsNullOrWhiteSpace(RemoteAddonSignature)
+                                    ? RemoteAddonSignature
+                                    : TryGetResponseSignatureHeader(response);
+                                if (!string.IsNullOrWhiteSpace(signature))
                                 {
-                                    entryPath = entryPath.Substring((AddonDirectoryName + Path.DirectorySeparatorChar).Length);
-                                }
-                                if (string.IsNullOrWhiteSpace(entryPath)) continue;
-
-                                if (entryPath.StartsWith(ClientDirectoryName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                                    continue; // protect running client binary
-
-                                if (entryPath.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    string existingRafflePath = Path.Combine(addonDir, entryPath);
-                                    if (File.Exists(existingRafflePath) && new FileInfo(existingRafflePath).Length > 0)
-                                        continue; // preserve live synced raffle ledger
+                                    var (sigOk, sigErr) = UpdateTrustVerifier.VerifyRawSignature(zipBytes, signature);
+                                    if (!sigOk)
+                                        throw new InvalidDataException($"Remote addon archive signature invalid: {sigErr}");
                                 }
 
-                                string stageDest = Path.Combine(stagingDir, entryPath);
-                                if (!Path.GetFullPath(stageDest).StartsWith(canonicalStageRoot, StringComparison.OrdinalIgnoreCase))
-                                    throw new InvalidDataException($"Archive entry '{entry.FullName}' escapes addon directory.");
+                                Directory.CreateDirectory(stagingDir);
+                                string canonicalStageRoot = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                                using var memStream = new MemoryStream(zipBytes, writable: false);
+                                using var archive = new ZipArchive(memStream, ZipArchiveMode.Read);
 
-                                Directory.CreateDirectory(Path.GetDirectoryName(stageDest)!);
-                                entry.ExtractToFile(stageDest, overwrite: true);
-                                stagedRelPaths.Add(entryPath);
-                            }
+                                long totalUncompressed = 0;
+                                var stagedRelPaths = new List<string>();
 
-                            if (stagedRelPaths.Count > 0)
-                            {
-                                string canonicalAddonRoot = Path.GetFullPath(addonDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                                foreach (var rel in stagedRelPaths)
+                                foreach (var entry in archive.Entries)
                                 {
-                                    string destFile = Path.Combine(addonDir, rel);
-                                    if (!Path.GetFullPath(destFile).StartsWith(canonicalAddonRoot, StringComparison.OrdinalIgnoreCase))
-                                        throw new InvalidDataException($"Staged entry '{rel}' escapes addon directory.");
-                                    Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
-                                    File.Copy(Path.Combine(stagingDir, rel), destFile, overwrite: true);
+                                    if (string.IsNullOrWhiteSpace(entry.Name)) continue; // directory
+
+                                    var ext = Path.GetExtension(entry.Name);
+                                    if (BlockedArchiveExtensions.Contains(ext))
+                                        continue;
+
+                                    string entryPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                                    if (entryPath.StartsWith(AddonDirectoryName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        entryPath = entryPath.Substring((AddonDirectoryName + Path.DirectorySeparatorChar).Length);
+                                    }
+                                    if (string.IsNullOrWhiteSpace(entryPath)) continue;
+
+                                    if (entryPath.StartsWith(ClientDirectoryName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                                        continue; // protect running client binary
+
+                                    if (entryPath.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase) ||
+                                        entryPath.Equals("FissalRelay_BidPlan.lua", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        string existingDataPath = Path.Combine(addonDir, entryPath);
+                                        if (File.Exists(existingDataPath) && new FileInfo(existingDataPath).Length > 0)
+                                            continue; // preserve live synced raffle ledger / owner bid plan
+                                    }
+
+                                    string stageDest = Path.Combine(stagingDir, entryPath);
+                                    if (!Path.GetFullPath(stageDest).StartsWith(canonicalStageRoot, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidDataException($"Archive entry '{entry.FullName}' escapes addon directory.");
+
+                                    Directory.CreateDirectory(Path.GetDirectoryName(stageDest)!);
+                                    ExtractEntryBounded(entry, stageDest, ref totalUncompressed, MaxAddonArchiveUncompressedBytes);
+                                    stagedRelPaths.Add(entryPath);
                                 }
 
-                                string effectiveVer = ActiveLatestAddonVersion ?? LatestAddonVersion;
-                                message = $"Fissal Relay addon v{effectiveVer} installed successfully!";
-                                return true;
+                                if (stagedRelPaths.Count > 0)
+                                {
+                                    string canonicalAddonRoot = Path.GetFullPath(addonDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                                    foreach (var rel in stagedRelPaths)
+                                    {
+                                        string destFile = Path.Combine(addonDir, rel);
+                                        if (!Path.GetFullPath(destFile).StartsWith(canonicalAddonRoot, StringComparison.OrdinalIgnoreCase))
+                                            throw new InvalidDataException($"Staged entry '{rel}' escapes addon directory.");
+                                        Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
+                                        File.Copy(Path.Combine(stagingDir, rel), destFile, overwrite: true);
+                                    }
+
+                                    string effectiveVer = ActiveLatestAddonVersion ?? LatestAddonVersion;
+                                    message = $"Fissal Relay addon v{effectiveVer} installed successfully!";
+                                    return true;
+                                }
                             }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"[AddonInstaller] Remote download fallback: {ex.Message}");
-                    }
-                    finally
-                    {
-                        try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"[AddonInstaller] Remote download fallback: {ex.Message}");
+                        }
+                        finally
+                        {
+                            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+                        }
                     }
                 }
 
@@ -665,12 +784,13 @@ namespace RedfurSync
                     {
                         continue;
                     }
-                    if (addonFile.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase))
+                    if (addonFile.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase) ||
+                        addonFile.Equals("FissalRelay_BidPlan.lua", StringComparison.OrdinalIgnoreCase))
                     {
-                        var existingRaffle = Path.Combine(addonDir, addonFile);
-                        if (File.Exists(existingRaffle) && new FileInfo(existingRaffle).Length > 0)
+                        var existingData = Path.Combine(addonDir, addonFile);
+                        if (File.Exists(existingData) && new FileInfo(existingData).Length > 0)
                         {
-                            continue; // preserve live synced raffle ledger
+                            continue; // preserve live synced raffle ledger / owner bid plan
                         }
                     }
                     var extraContent = GetAddonFileContent(addonFile);
@@ -862,37 +982,126 @@ namespace RedfurSync
 
         public static async Task<bool> DownloadAndInstallTtcPriceTableAsync(string esoLiveDir, HttpClient? httpClient = null, CancellationToken cancellationToken = default)
         {
+            string stagingDir = Path.Combine(Path.GetTempPath(), $"fissal_ttc_stage_{Guid.NewGuid():N}");
             try
             {
+                if (string.IsNullOrWhiteSpace(esoLiveDir)) return false;
+
                 var ttcDir = Path.Combine(esoLiveDir, "AddOns", "TamrielTradeCentre");
                 Directory.CreateDirectory(ttcDir);
+                string canonicalTtcRoot = Path.GetFullPath(ttcDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-                using var ownedClient = httpClient == null ? new HttpClient() : null;
+                using var ownedHandler = httpClient == null ? new HttpClientHandler { AllowAutoRedirect = false } : null;
+                using var ownedClient = ownedHandler != null ? new HttpClient(ownedHandler) { Timeout = TimeSpan.FromSeconds(30) } : null;
                 var client = httpClient ?? ownedClient!;
-                using var request = new HttpRequestMessage(HttpMethod.Get, TtcPriceTableUrl);
-                request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) FissalRelay/1.0");
 
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (!response.IsSuccessStatusCode) return false;
+                var currentUri = new Uri(TtcPriceTableUrl);
+                HttpResponseMessage? response = null;
+                const int maxRedirects = 3;
 
-                using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-
-                foreach (var entry in archive.Entries)
+                for (int hop = 0; hop <= maxRedirects; hop++)
                 {
-                    if (entry.Name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
+                    if (!IsAllowedTtcUri(currentUri))
+                        return false;
+
+                    using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                    request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) FissalRelay/1.0");
+
+                    response?.Dispose();
+                    response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+
+                    int code = (int)response.StatusCode;
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
                     {
-                        var destFile = Path.Combine(ttcDir, entry.Name);
-                        entry.ExtractToFile(destFile, overwrite: true);
+                        var loc = response.Headers.Location;
+                        if (loc == null || hop == maxRedirects)
+                        {
+                            response.Dispose();
+                            return false;
+                        }
+                        var nextUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                        if (!IsAllowedTtcUri(nextUri))
+                        {
+                            Debug.WriteLine($"[AddonInstaller] Blocked TTC redirect to untrusted URI: {nextUri}");
+                            response.Dispose();
+                            return false;
+                        }
+                        currentUri = nextUri;
+                        continue;
                     }
+
+                    break;
                 }
 
-                return true;
+                if (response == null) return false;
+                using (response)
+                {
+                    var finalUri = response.RequestMessage?.RequestUri;
+                    if (finalUri != null && !IsAllowedTtcUri(finalUri))
+                    {
+                        Debug.WriteLine($"[AddonInstaller] Blocked TTC final URI outside allowed host: {finalUri}");
+                        return false;
+                    }
+                    if (!response.IsSuccessStatusCode) return false;
+
+                    using var netStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    var zipBytes = await ReadStreamBoundedAsync(netStream, MaxAddonArchiveUncompressedBytes, cancellationToken).ConfigureAwait(false);
+
+                    Directory.CreateDirectory(stagingDir);
+                    string canonicalStageRoot = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+                    using var memStream = new MemoryStream(zipBytes, writable: false);
+                    using var archive = new ZipArchive(memStream, ZipArchiveMode.Read);
+
+                    long totalUncompressed = 0;
+                    var stagedFiles = new List<string>();
+
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+
+                        if (entry.FullName.Contains("..", StringComparison.Ordinal))
+                            throw new InvalidDataException($"TTC archive entry '{entry.FullName}' contains path traversal.");
+
+                        if (!entry.Name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        string safeFileName = Path.GetFileName(entry.Name);
+                        if (!string.Equals(safeFileName, entry.Name, StringComparison.Ordinal) ||
+                            safeFileName.IndexOfAny(new[] { '/', '\\', ':' }) >= 0)
+                        {
+                            throw new InvalidDataException($"TTC archive entry '{entry.FullName}' has invalid filename.");
+                        }
+
+                        string stageDest = Path.Combine(stagingDir, safeFileName);
+                        if (!Path.GetFullPath(stageDest).StartsWith(canonicalStageRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"TTC archive entry '{entry.FullName}' escapes staging directory.");
+
+                        ExtractEntryBounded(entry, stageDest, ref totalUncompressed, MaxAddonArchiveUncompressedBytes);
+                        stagedFiles.Add(safeFileName);
+                    }
+
+                    if (stagedFiles.Count == 0) return false;
+
+                    foreach (var fileName in stagedFiles)
+                    {
+                        var destFile = Path.Combine(ttcDir, fileName);
+                        if (!Path.GetFullPath(destFile).StartsWith(canonicalTtcRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"TTC staged file '{fileName}' escapes target directory.");
+                        File.Copy(Path.Combine(stagingDir, fileName), destFile, overwrite: true);
+                    }
+
+                    return true;
+                }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[AddonInstaller] TTC price table download failed: {ex.Message}");
                 return false;
+            }
+            finally
+            {
+                try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
             }
         }
 
@@ -948,7 +1157,8 @@ namespace RedfurSync
                 Directory.CreateDirectory(addonsRoot);
                 string canonicalAddonsRoot = Path.GetFullPath(addonsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-                using var ownedClient = httpClient == null ? new HttpClient { Timeout = TimeSpan.FromSeconds(25) } : null;
+                using var ownedHandler = httpClient == null ? new HttpClientHandler { AllowAutoRedirect = false } : null;
+                using var ownedClient = ownedHandler != null ? new HttpClient(ownedHandler) { Timeout = TimeSpan.FromSeconds(25) } : null;
                 var client = httpClient ?? ownedClient!;
                 using var request = new HttpRequestMessage(HttpMethod.Get, downloadUrl);
                 request.Headers.UserAgent.ParseAdd($"Mozilla/5.0 (Windows NT 10.0; Win64; x64) FissalRelay/{LatestAddonVersion}");
@@ -956,7 +1166,18 @@ namespace RedfurSync
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 if (!response.IsSuccessStatusCode) return false;
 
-                using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                using var netStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                var zipBytes = await ReadStreamBoundedAsync(netStream, MaxAddonArchiveUncompressedBytes, cancellationToken).ConfigureAwait(false);
+
+                var depSig = TryGetResponseSignatureHeader(response);
+                if (!string.IsNullOrWhiteSpace(depSig))
+                {
+                    var (sigOk, sigErr) = UpdateTrustVerifier.VerifyRawSignature(zipBytes, depSig);
+                    if (!sigOk)
+                        throw new InvalidDataException($"Dependency archive signature invalid for {depName}: {sigErr}");
+                }
+
+                using var stream = new MemoryStream(zipBytes, writable: false);
                 using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
 
                 var fileEntries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
@@ -1007,6 +1228,7 @@ namespace RedfurSync
                 }
 
                 int extractedFiles = 0;
+                long actualDepBytes = 0;
                 foreach (var entry in archive.Entries)
                 {
                     string relPath = entry.FullName.Replace('\\', '/');
@@ -1042,7 +1264,7 @@ namespace RedfurSync
                         {
                             Directory.CreateDirectory(parentDir);
                         }
-                        entry.ExtractToFile(destPath, overwrite: true);
+                        ExtractEntryBounded(entry, destPath, ref actualDepBytes, MaxAddonArchiveUncompressedBytes);
                         extractedFiles++;
                     }
                 }
@@ -1075,7 +1297,7 @@ namespace RedfurSync
 
                 var manifestFilePath = Path.Combine(addonDir, "FissalRelay_RaffleData.lua");
 
-                var (ok, luaContent, weekLabel, _, expectedHash, err) = await uploader.FetchLatestRaffleManifestAsync(cancellationToken);
+                var (ok, luaContent, weekLabel, _, expectedHash, signature, err) = await uploader.FetchLatestRaffleManifestAsync(cancellationToken);
                 if (!ok || string.IsNullOrWhiteSpace(luaContent))
                 {
                     log?.Invoke($"[Raffle Sync] Could not fetch raffle manifest: {err ?? "Empty payload"}");
@@ -1088,12 +1310,27 @@ namespace RedfurSync
                     return false;
                 }
 
-                if (!string.IsNullOrWhiteSpace(expectedHash))
+                // Fail closed: require SHA-256 digest on every manifest payload
+                if (string.IsNullOrWhiteSpace(expectedHash))
                 {
-                    var actualHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(luaContent))).ToLowerInvariant();
-                    if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
+                    log?.Invoke("[Raffle Sync] Rejected raffle manifest: missing required SHA-256 hash.");
+                    return false;
+                }
+
+                var payloadBytes = Encoding.UTF8.GetBytes(luaContent);
+                var actualHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payloadBytes)).ToLowerInvariant();
+                if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    log?.Invoke("[Raffle Sync] Rejected raffle manifest: SHA-256 digest mismatch.");
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(signature))
+                {
+                    var (sigOk, sigErr) = UpdateTrustVerifier.VerifyRawSignature(payloadBytes, signature);
+                    if (!sigOk)
                     {
-                        log?.Invoke("[Raffle Sync] Rejected raffle manifest: SHA-256 digest mismatch.");
+                        log?.Invoke($"[Raffle Sync] Rejected raffle manifest: {sigErr}");
                         return false;
                     }
                 }
@@ -1122,10 +1359,97 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.9.10|r
+        public static async Task<bool> SyncBidPlanManifestAsync(UploadService uploader, string? esoLiveDir = null, Action<string>? log = null, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var liveDir = !string.IsNullOrWhiteSpace(esoLiveDir) ? esoLiveDir : FindEsoLiveDirectory();
+                if (string.IsNullOrWhiteSpace(liveDir))
+                {
+                    return false;
+                }
+
+                var addonDir = Path.Combine(liveDir, "AddOns", AddonDirectoryName);
+                if (!Directory.Exists(addonDir))
+                {
+                    Directory.CreateDirectory(addonDir);
+                }
+
+                var (ok, forbidden, luaContent, label, _, expectedHash, signature, err) = await uploader.FetchLatestBidPlanManifestAsync(cancellationToken);
+                if (forbidden)
+                {
+                    // Non-owner guild member or anonymous relay device — silently skip without error
+                    return false;
+                }
+                if (!ok || string.IsNullOrWhiteSpace(luaContent))
+                {
+                    if (!string.IsNullOrWhiteSpace(err))
+                    {
+                        Debug.WriteLine($"[BidPlan Sync] Skipped: {err}");
+                    }
+                    return false;
+                }
+
+                if (!luaContent.Contains("FR.ActiveBidPlan", StringComparison.Ordinal))
+                {
+                    log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: unexpected payload structure.");
+                    return false;
+                }
+
+                // Fail closed: require SHA-256 digest on every manifest payload
+                if (string.IsNullOrWhiteSpace(expectedHash))
+                {
+                    log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: missing required SHA-256 hash.");
+                    return false;
+                }
+
+                var payloadBytes = Encoding.UTF8.GetBytes(luaContent);
+                var actualHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payloadBytes)).ToLowerInvariant();
+                if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: SHA-256 digest mismatch.");
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(signature))
+                {
+                    var (sigOk, sigErr) = UpdateTrustVerifier.VerifyRawSignature(payloadBytes, signature);
+                    if (!sigOk)
+                    {
+                        log?.Invoke($"[BidPlan Sync] Rejected bid plan manifest: {sigErr}");
+                        return false;
+                    }
+                }
+
+                var bidPlanFilePath = Path.Combine(addonDir, "FissalRelay_BidPlan.lua");
+                luaContent = luaContent.TrimStart('\uFEFF');
+                if (File.Exists(bidPlanFilePath))
+                {
+                    var existingContent = (await File.ReadAllTextAsync(bidPlanFilePath, cancellationToken)).TrimStart('\uFEFF');
+                    if (string.Equals(existingContent.Trim(), luaContent.Trim(), StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+
+                var tmpPath = bidPlanFilePath + $".{Guid.NewGuid():N}.tmp";
+                await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+                File.Move(tmpPath, bidPlanFilePath, overwrite: true);
+
+                log?.Invoke($"[BidPlan Sync] ✓ Updated confidential owner Bid Plan ({label ?? "active"}) at {bidPlanFilePath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[BidPlan Sync] Error updating bid plan: {ex.Message}");
+                return false;
+            }
+        }
+
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.9.11|r
 ## Author: Echo & Fissal
-## Version: 1.9.10
-## AddOnVersion: 10910
+## Version: 1.9.11
+## AddOnVersion: 10911
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold
@@ -1134,12 +1458,15 @@ FissalRelay_Templates.xml
 FissalRelay.lua
 FissalRelay_UI.lua
 FissalRelay_RaffleData.lua
+FissalRelay_BidPlan.lua
 FissalRelay_RaffleMail.lua
 FissalRelay_Console.lua
 FissalRelay_MotD.lua
 FissalRelay_Audit.lua
 FissalRelay_KioskRecon.lua
 FissalRelay_Speedrun.lua
+FissalRelay_Nav3D.lua
+FissalRelay_BidTrail.lua
 FissalRelay_Bids.lua
 FissalRelay_Ranks.lua
 Bindings.xml

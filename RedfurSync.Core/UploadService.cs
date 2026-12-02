@@ -1062,7 +1062,20 @@ namespace RedfurSync
             }
         }
 
-        public async Task<(bool ok, string? luaContent, string? weekLabel, long? weekStart, string? hash, string? error)> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
+        private static string? TryGetOptionalString(JsonElement root, params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String)
+                {
+                    var val = prop.GetString();
+                    if (!string.IsNullOrWhiteSpace(val)) return val;
+                }
+            }
+            return null;
+        }
+
+        public async Task<(bool ok, string? luaContent, string? weekLabel, long? weekStart, string? hash, string? signature, string? error)> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
         {
             try
             {
@@ -1072,7 +1085,7 @@ namespace RedfurSync
                 using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
-                    return (false, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
+                    return (false, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
                 }
 
                 var rawBytes = await ReadBoundedBytesAsync(response.Content, MaxRaffleManifestBytes, cts.Token).ConfigureAwait(false);
@@ -1081,7 +1094,8 @@ namespace RedfurSync
                 {
                     string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) ? luaProp.GetString() : null;
                     string? label = doc.RootElement.TryGetProperty("weekLabel", out var labelProp) ? labelProp.GetString() : null;
-                    string? hash = doc.RootElement.TryGetProperty("hash", out var hashProp) ? hashProp.GetString() : null;
+                    string? hash = TryGetOptionalString(doc.RootElement, "hash", "sha256");
+                    string? signature = TryGetOptionalString(doc.RootElement, "signature", "ed25519Signature", "sig");
                     long? weekStart = null;
                     if (doc.RootElement.TryGetProperty("weekStart", out var wsProp) && wsProp.TryGetInt64(out var wsVal))
                     {
@@ -1090,14 +1104,59 @@ namespace RedfurSync
 
                     if (!string.IsNullOrWhiteSpace(lua))
                     {
-                        return (true, lua, label, weekStart, hash, null);
+                        return (true, lua, label, weekStart, hash, signature, null);
                     }
                 }
-                return (false, null, null, null, null, "Invalid manifest payload received from server.");
+                return (false, null, null, null, null, null, "Invalid manifest payload received from server.");
             }
             catch (Exception ex)
             {
-                return (false, null, null, null, null, ex.Message);
+                return (false, null, null, null, null, null, ex.Message);
+            }
+        }
+
+        public async Task<(bool ok, bool forbidden, string? luaContent, string? label, long? updatedAt, string? hash, string? signature, string? error)> FetchLatestBidPlanManifestAsync(CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(15));
+                using var request = CreateSyncRequest(HttpMethod.Get, BuildRelayUri("/bid-plan/manifest"));
+                using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
+                    response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                {
+                    return (false, true, null, null, null, null, null, null);
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return (false, false, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
+                }
+
+                var rawBytes = await ReadBoundedBytesAsync(response.Content, MaxRaffleManifestBytes, cts.Token).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(rawBytes);
+                if (doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
+                {
+                    string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) ? luaProp.GetString() : null;
+                    string? label = doc.RootElement.TryGetProperty("label", out var labelProp) ? labelProp.GetString() : null;
+                    string? hash = TryGetOptionalString(doc.RootElement, "hash", "sha256");
+                    string? signature = TryGetOptionalString(doc.RootElement, "signature", "ed25519Signature", "sig");
+                    long? updatedAt = null;
+                    if (doc.RootElement.TryGetProperty("updatedAt", out var updProp) && updProp.TryGetInt64(out var updVal))
+                    {
+                        updatedAt = updVal;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(lua))
+                    {
+                        return (true, false, lua, label, updatedAt, hash, signature, null);
+                    }
+                }
+                return (false, false, null, null, null, null, null, "Invalid bid plan manifest payload received from server.");
+            }
+            catch (Exception ex)
+            {
+                return (false, false, null, null, null, null, null, ex.Message);
             }
         }
 

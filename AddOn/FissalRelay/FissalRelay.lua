@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "1.9.10"
+FR.version = "1.9.11"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -20,7 +20,10 @@ if ZO_CreateStringId then
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_HUD",     "Toggle Floating Telemetry HUD")
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_START_BUMP",     "Start TTC Guild Store Bump")
     ZO_CreateStringId("SI_BINDING_NAME_FISSAL_SPEEDRUN_PORT",  "Port Next Flip Speedrun Stop")
-    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_SPEEDRUN","Toggle Flip Speedrun Checklist HUD")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_SPEEDRUN","Toggle Fissal Wayfinder / Speedrun HUD")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_ZONE_TRADERS",   "Open Current-Zone Traders Quick-Nav")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_TOGGLE_BID_NAV", "Open Bid Trail Navigator HUD")
+    ZO_CreateStringId("SI_BINDING_NAME_FISSAL_BID_PORT_NEXT",  "Port Next Planned Bid Stop")
 end
 
 -- Defaults for SavedVariables
@@ -90,9 +93,13 @@ local DEFAULT_SAVED_VARS = {
         },
         raffleMailPos = { x = 0, y = 0 },
         speedrunHideRefuges = true,
+        speedrunAutoPortOnShrine = false,
+        speedrunCoopProbe = true,
+        speedrun3dNav = true,
         speedrunHudPos = { x = 0, y = 0 },
     },
     speedrun = { weekStart = 0, checkedHubs = {} },
+    kioskWorldCoords = {},
     lastBumpTime = 0,
 }
 
@@ -1814,7 +1821,7 @@ end
      TRADE WEEK & BUMP TELEMETRY ENGINES
 ========================================================================= ]]--
 
--- Canonical Tuesday 3:00 PM ET (19:00 UTC in EDT / 20:00 UTC in EST) Kiosk Trade Week Boundary
+-- Canonical Tuesday 19:00 UTC Kiosk Trade Week Boundary (2:00 PM EST / 3:00 PM EDT; ESO PC-NA does not observe DST)
 local SECONDS_IN_WEEK = 604800
 local DAYS_IN_MONTH_UTC = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
 
@@ -1855,8 +1862,7 @@ local function IsUsEasternDstAtAfternoonUtc(utcMidnightTs)
 end
 
 local function GetTuesdayResetForMidnightUtc(tuesdayMidnightUtc)
-    local resetHourUtc = IsUsEasternDstAtAfternoonUtc(tuesdayMidnightUtc) and 19 or 20
-    return tuesdayMidnightUtc + (resetHourUtc * 3600)
+    return tuesdayMidnightUtc + (19 * 3600)
 end
 
 function FR:IsUsEasternDstAtAfternoonUtc(utcTs)
@@ -3679,6 +3685,8 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal motd               - Open MotD Broadcast Studio with live tokens.")
         PrintChat("/fissal audit              - Open Inactivity & Dues Auditor table.")
         PrintChat("/fissal bids               - Open Kiosk Recon & Bids Vault.")
+        PrintChat("/fissal bidplan (or /fr bidtrail) - Open In-Game Bid Planner & Auto-Bid Navigator.")
+        PrintChat("/fissal traders (or /fr zonenav)  - Quick-Nav 3D trail to current zone's Town / Overland / Outlaw traders.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
         PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
@@ -3715,11 +3723,48 @@ function FR:HandleSlashCommand(arg)
         else
             PrintChat("Flip Speedrun module not ready.")
         end
-    elseif cmd == "speedrunhud" or cmd == "srhud" then
+    elseif cmd == "speedrunhud" or cmd == "srhud" or cmd == "wayfinder" then
         if self.ToggleSpeedrunHUD then
             self:ToggleSpeedrunHUD()
         else
-            PrintChat("Flip Speedrun module not ready.")
+            PrintChat("Fissal Wayfinder HUD not ready.")
+        end
+    elseif cmd == "traders" or cmd == "zonenav" or cmd == "zonetraders" then
+        if self.ShowZoneTradersMenu then
+            if SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
+                SetGameCameraUIMode(true)
+            end
+            self:ShowZoneTradersMenu(self.hud or GuiRoot)
+        else
+            PrintChat("Zone Traders Quick-Nav module not ready.")
+        end
+    elseif cmd == "bidplan" or cmd == "bidplanner" or cmd == "bidtrail" or cmd == "planner" then
+        if self.ToggleConsole and self.SelectConsoleTab then
+            self.bidsSubView = "bidplan"
+            self:ToggleConsole(true)
+            self:SelectConsoleTab(4)
+        elseif self.EnableBidNavigator then
+            self:EnableBidNavigator(false)
+        else
+            PrintChat("Bid Planner module not ready.")
+        end
+    elseif cmd == "bidnav" then
+        if self.EnableBidNavigator then
+            self:EnableBidNavigator(string.lower(args[2] or "") == "port")
+        else
+            PrintChat("Bid Trail Navigator module not ready.")
+        end
+    elseif cmd == "bidimport" then
+        if self.ShowBidPlanImportModal then
+            self:ShowBidPlanImportModal()
+        else
+            PrintChat("Bid Plan Quick-Import not ready.")
+        end
+    elseif cmd == "loadbids" or cmd == "loadplan" then
+        if self.LoadFissalBidPlan then
+            self:LoadFissalBidPlan(true, false)
+        else
+            PrintChat("Bid Plan loader not ready.")
         end
     elseif cmd == "ui" or cmd == "hud" then
         if self.ToggleHUD then
@@ -3861,7 +3906,10 @@ function FR:HandleSlashCommand(arg)
             self:AuditInactives(gIdx, days)
         end
     elseif cmd == "ranks" or cmd == "autoranks" or cmd == "autorank" or cmd == "ar" then
-        if self.ToggleConsole then
+        local rest = string.match(arg or "", "^%S+%s+(.+)$") or ""
+        if rest ~= "" and self.HandleAutoRanksSlash then
+            self:HandleAutoRanksSlash(rest)
+        elseif self.ToggleConsole then
             self:ToggleConsole(true)
             self:SelectConsoleTab(6)
         else
@@ -4221,10 +4269,17 @@ local function OnPlayerActivated(eventCode, initial)
         if not initial then
             if FR.ScanOwnedKiosks then FR:ScanOwnedKiosks() end
         end
-        if FR.consoleWindow and not FR.consoleWindow:IsHidden() and FR.activeConsoleTab == 4 and FR.CollectReconData then
-            FR:CollectReconData()
-            if FR.bidsSubView == "recon" and FR.RenderBidsRows then
-                FR:RenderBidsRows()
+        if FR.OnSpeedrunPlayerActivated then
+            FR:OnSpeedrunPlayerActivated(initial)
+        end
+        if FR.consoleWindow and not FR.consoleWindow:IsHidden() and FR.activeConsoleTab == 4 then
+            if FR.bidsSubView == "speedrun" and FR.UpdateBidsUI then
+                FR:UpdateBidsUI()
+            elseif FR.CollectReconData then
+                FR:CollectReconData()
+                if FR.bidsSubView == "recon" and FR.RenderBidsRows then
+                    FR:RenderBidsRows()
+                end
             end
         end
         if FR._svDirty and FR.RequestPrioritySave then
@@ -4265,9 +4320,13 @@ local function OnAddOnLoaded(eventCode, addOnName)
     end
     if FR.savedVars.settings.autoSweepKiosksOnReset == nil then FR.savedVars.settings.autoSweepKiosksOnReset = true end
     if FR.savedVars.settings.speedrunHideRefuges == nil then FR.savedVars.settings.speedrunHideRefuges = true end
+    if FR.savedVars.settings.speedrunAutoPortOnShrine == nil then FR.savedVars.settings.speedrunAutoPortOnShrine = false end
+    if FR.savedVars.settings.speedrunCoopProbe == nil then FR.savedVars.settings.speedrunCoopProbe = true end
+    if FR.savedVars.settings.speedrun3dNav == nil then FR.savedVars.settings.speedrun3dNav = true end
     if not FR.savedVars.settings.speedrunHudPos then FR.savedVars.settings.speedrunHudPos = { x = 0, y = 0 } end
     if not FR.savedVars.auditExclusions then FR.savedVars.auditExclusions = {} end
     if not FR.savedVars.speedrun then FR.savedVars.speedrun = { weekStart = 0, checkedHubs = {} } end
+    if not FR.savedVars.kioskWorldCoords then FR.savedVars.kioskWorldCoords = {} end
     if not FR.savedVars.autoWelcome then
         FR.savedVars.autoWelcome = {
             welcomed = {},
@@ -4302,6 +4361,11 @@ local function OnAddOnLoaded(eventCode, addOnName)
     -- Initialize Flip Speedrun Open-Spot Scorer & Fast-Travel Checklist HUD
     if FR.InitializeSpeedrunEngine then
         FR:InitializeSpeedrunEngine()
+    end
+
+    -- Initialize In-Game Bid Planner & Auto-Bid Co-Pilot Engine
+    if FR.InitializeBidTrailEngine then
+        FR:InitializeBidTrailEngine()
     end
 
     -- Initialize & Validate Monotonic Audit Domains (volatile RAM scan table + scrub any legacy persisted a.scan)

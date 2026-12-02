@@ -340,13 +340,13 @@ FR.ZONE_ESO_ALIASES = {
     ["CRAGLORN"]           = { "Craglorn" },
     ["DESHAAN"]            = { "Deshaan" },
     ["EASTMARCH"]          = { "Eastmarch" },
-    ["FARGRAVE"]           = { "Fargrave", "Fargrave City District", "The Deadlands" },
+    ["FARGRAVE"]           = { "Fargrave", "Fargrave City District", "The Deadlands", "Deadlands" },
     ["GALEN"]              = { "Galen", "Galen and Y'ffelon" },
     ["GLENUMBRA"]          = { "Glenumbra" },
     ["GOLD COAST"]         = { "Gold Coast" },
     ["GRAHTWOOD"]          = { "Grahtwood" },
     ["GREENSHADE"]         = { "Greenshade" },
-    ["HEWS BANE"]          = { "Hew's Bane" },
+    ["HEWS BANE"]          = { "Hew's Bane", "Abah's Landing" },
     ["HIGH ISLE"]          = { "High Isle", "High Isle and Amenos" },
     ["KHENARTHI'S ROOST"]  = { "Khenarthi's Roost" },
     ["MALABAL TOR"]        = { "Malabal Tor" },
@@ -355,14 +355,14 @@ FR.ZONE_ESO_ALIASES = {
     ["REAPERS MARCH"]      = { "Reaper's March" },
     ["RIVENSPIRE"]         = { "Rivenspire" },
     ["SHADOWFEN"]          = { "Shadowfen" },
-    ["SOLSTICE"]           = { "Solstice" },
+    ["SOLSTICE"]           = { "Solstice", "Western Solstice", "Eastern Solstice" },
     ["SOUTHERN ELSWEYR"]   = { "Southern Elsweyr" },
     ["STONEFALLS"]         = { "Stonefalls" },
     ["STORMHAVEN"]         = { "Stormhaven" },
     ["STROS M'KAI"]        = { "Stros M'Kai" },
     ["SUMMERSET"]          = { "Summerset" },
     ["TELVANNI PENINSULA"] = { "Telvanni Peninsula", "Necrom" },
-    ["THE REACH"]          = { "The Reach" },
+    ["THE REACH"]          = { "The Reach", "Markarth" },
     ["THE RIFT"]           = { "The Rift" },
     ["VVARDENFELL"]        = { "Vvardenfell" },
     ["WEST WEALD"]         = { "West Weald" },
@@ -493,7 +493,7 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "Refuge hatch SE of Mournhold market circle",
     },
     ["deshaan|muth gnaar hills"] = {
-        wayshrines = { "Muth Gnaar Hills Wayshrine" },
+        wayshrines = { "Muth Gnaar Hills Wayshrine", "Muth Gnaar Wayshrine", "Muth Gnarr Hills Wayshrine" },
         shrineHint = "Feran Relenim stands steps from Muth Gnaar Hills shrine",
     },
     ["deshaan|tal'deic grounds"] = {
@@ -505,8 +505,8 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "Muslabliz stands inside Fort Amol courtyard N",
     },
     ["eastmarch|voljar meadery"] = {
-        wayshrines = { "Logging Camp Wayshrine", "Voljar's Meadery Wayshrine", "Wittestadr Wayshrine" },
-        shrineHint = "From Logging Camp Wayshrine -> ride N up road to Voljar Meadery (Alareth)",
+        wayshrines = { "Voljar Meadery Wayshrine", "Voljar's Meadery Wayshrine", "Logging Camp Wayshrine", "Wittestadr Wayshrine" },
+        shrineHint = "Alareth stands right beside Voljar Meadery Wayshrine",
     },
     ["eastmarch|windhelm"] = {
         wayshrines = { "Windhelm Wayshrine" },
@@ -519,11 +519,11 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "SE market stairs down to Windhelm Outlaws Refuge",
     },
     ["fargrave|fargrave - refuge"] = {
-        wayshrines = { "Fargrave Wayshrine", "Fargrave City District Wayshrine" },
+        wayshrines = { "Fargrave City District Wayshrine", "Fargrave Wayshrine", "Fargrave Outskirts Wayshrine" },
         shrineHint = "Fargrave Refuge doorway lies beneath SW Bazaar steps",
     },
     ["fargrave|fargrave city district"] = {
-        wayshrines = { "Fargrave Wayshrine", "Fargrave City District Wayshrine" },
+        wayshrines = { "Fargrave City District Wayshrine", "Fargrave Wayshrine", "Fargrave Outskirts Wayshrine" },
         houses = { { names = { "Shattered Mirror Isle" }, outsideFaster = false, sprintHint = "Fargrave shrine drops straight at the 6 Bazaar stalls" } },
         shrineHint = "6 stalls line Bazaar walkway E of Fargrave Wayshrine",
     },
@@ -626,7 +626,7 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "2 stalls (Dulia, Shamuniz) N inside Mistral plaza",
     },
     ["malabal tor|bandaari"] = {
-        wayshrines = { "Baandari Post Wayshrine", "Bandaari Trading Post Wayshrine" },
+        wayshrines = { "Baandari Trading Post Wayshrine", "Baandari Wayshrine", "Baandari Post Wayshrine", "Bandaari Trading Post Wayshrine" },
         houses = { { names = { "Cyrodilic Jungle House" }, outsideFaster = true, sprintHint = "Cyrodilic Jungle House Outside -> literally steps from 5 stalls!" } },
         shrineHint = "5 stalls right inside Baandari Trading Post",
     },
@@ -837,22 +837,22 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "3 stalls in Sadrith Mora courtyard W of shrine",
     },
     ["vvardenfell|vivec city"] = {
-        wayshrines = { "Vivec Temple Wayshrine", "Vivec City Wayshrine" },
+        wayshrines = { "Vivec City Wayshrine", "Vivec Temple Wayshrine" },
         houses = { { names = { "Saint Delyn Penthouse" }, outsideFaster = true, sprintHint = "Saint Delyn Penthouse Outside -> drop N right onto 6 stalls!" } },
         shrineHint = "6 stalls beside Vivec City crafting/bank plaza",
     },
     ["vvardenfell|vivec city - refuge"] = {
-        wayshrines = { "Vivec Temple Wayshrine", "Vivec City Wayshrine" },
+        wayshrines = { "Vivec City Wayshrine", "Vivec Temple Wayshrine" },
         houses = { { names = { "Saint Delyn Penthouse" }, outsideFaster = true, sprintHint = "Saint Delyn Penthouse Outside -> drop to canal Refuge grate" } },
         shrineHint = "Vivec Outlaws Refuge grate beneath crafting plaza canal",
     },
     ["west weald|skingrad"] = {
-        wayshrines = { "Skingrad Wayshrine", "Skingrad City Wayshrine" },
+        wayshrines = { "Skingrad City Wayshrine", "Skingrad Wayshrine" },
         houses = { { names = { "Rosewine Retreat" }, outsideFaster = true, sprintHint = "Rosewine Retreat Outside -> straight into Skingrad 6 stalls!" } },
         shrineHint = "6 stalls along Skingrad central market square",
     },
     ["west weald|skingrad - refuge"] = {
-        wayshrines = { "Skingrad Wayshrine", "Skingrad City Wayshrine" },
+        wayshrines = { "Skingrad City Wayshrine", "Skingrad Wayshrine" },
         houses = { { names = { "Rosewine Retreat" }, outsideFaster = true, sprintHint = "Rosewine Retreat Outside -> S alley into Skingrad Refuge" } },
         shrineHint = "Skingrad Outlaws Refuge entrance in S alley",
     },
@@ -876,11 +876,11 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "From Morkul Plain Wayshrine -> cross bridge NE uphill to 4 stalls",
     },
     ["wrothgar|orsinium"] = {
-        wayshrines = { "Orsinium Wayshrine", "Merchant's Gate Wayshrine" },
+        wayshrines = { "Merchant's Gate Wayshrine", "Orsinium Wayshrine", "Shatul Wayshrine" },
         shrineHint = "6 stalls line Orsinium central market square",
     },
     ["wrothgar|orsinium - refuge"] = {
-        wayshrines = { "Orsinium Wayshrine", "Merchant's Gate Wayshrine" },
+        wayshrines = { "Merchant's Gate Wayshrine", "Orsinium Wayshrine", "Shatul Wayshrine" },
         shrineHint = "Orsinium Outlaws Refuge grate by SW lower bridge",
     },
 }
@@ -918,7 +918,13 @@ local function BuildOwnedHousesCache(cache)
         if cleanName == "" then return true end
 
         local normName = NormKey(cleanName)
-        local zoneId = GetHouseFoundInZoneId and GetHouseFoundInZoneId(houseId) or (GetHouseZoneId and GetHouseZoneId(houseId)) or 0
+        local zoneId = (GetHouseFoundInZoneId and GetHouseFoundInZoneId(houseId)) or 0
+        if zoneId == 0 and GetHouseZoneId then
+            local interiorZoneId = GetHouseZoneId(houseId) or 0
+            if interiorZoneId > 0 and GetParentZoneId then
+                zoneId = GetParentZoneId(interiorZoneId) or 0
+            end
+        end
         local zoneName = (zoneId and zoneId > 0 and GetZoneNameById) and CleanEsoStr(GetZoneNameById(zoneId) or "") or ""
         local zoneNorm = NormKey(zoneName)
 
@@ -965,13 +971,13 @@ local function BuildWayshrineCache(cache)
 
     local total = GetNumFastTravelNodes() or 0
     for nodeIndex = 1, total do
-        local known, name, _, _, _, _, poiType = GetFastTravelNodeInfo(nodeIndex)
+        local known, name, _, _, _, _, poiType, _, linkedCollectibleIsLocked = GetFastTravelNodeInfo(nodeIndex)
         if name and name ~= "" and (not POI_TYPE_WAYSHRINE or poiType == POI_TYPE_WAYSHRINE) then
             local cleanName = CleanEsoStr(name)
             local normName = NormKey(cleanName)
             local rec = {
                 nodeIndex = nodeIndex,
-                known = (known == true),
+                known = (known == true) and (linkedCollectibleIsLocked ~= true),
                 name = cleanName,
                 normName = normName,
             }
@@ -1272,6 +1278,14 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
         self.PrintChat("|cFF5555Cannot fast-travel while in combat!|r")
         return false
     end
+    if IsUnitDead and IsUnitDead("player") then
+        self.PrintChat("|cFF5555Cannot fast-travel while dead!|r")
+        return false
+    end
+    if CanLeaveCurrentLocationViaTeleport and not CanLeaveCurrentLocationViaTeleport() then
+        self.PrintChat("|cFFAA00Cannot fast-travel from your current location (e.g. Cyrodiil/Battleground/instance).|r")
+        return false
+    end
 
     local primary, methods = self:ResolveBestHubTeleport(hub)
     local method = chosenMethod or primary
@@ -1282,11 +1296,26 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
 
     if CancelCast then pcall(CancelCast) end
 
-    if method.kind == "house_out" then
-        if CanJumpToHouseFromCurrentLocation and not CanJumpToHouseFromCurrentLocation() then
+    if method.kind == "house_out" and CanJumpToHouseFromCurrentLocation and not CanJumpToHouseFromCurrentLocation() then
+        local fallback = nil
+        if not chosenMethod and type(methods) == "table" then
+            for i = 1, #methods do
+                local m = methods[i]
+                if m and m.kind ~= "house_out" and m.kind ~= "locked" and not m.insufficientGold then
+                    fallback = m
+                    break
+                end
+            end
+        end
+        if fallback then
+            method = fallback
+        else
             self.PrintChat("|cFFAA00Cannot jump to player housing from your current location.|r")
             return false
         end
+    end
+
+    if method.kind == "house_out" then
         if RequestJumpToHouse then
             self.PrintChat(string.format("Speedrun Teleport -> |c59E08A%s [Outside]|r for |c00FFCC%s|r (%s)",
                 method.name or "House", hub.city or "?", method.hint or ""))
@@ -1295,8 +1324,17 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
             return false
         end
     elseif method.kind == "wayshrine" then
+        local atShrine = (GetInteractionType and INTERACTION_FAST_TRAVEL and GetInteractionType() == INTERACTION_FAST_TRAVEL) or false
+        local liveCost = (not atShrine and GetRecallCost) and (tonumber(GetRecallCost()) or 0) or 0
+        local money = GetCurrentMoney and (tonumber(GetCurrentMoney()) or 0) or nil
+        if method.insufficientGold or (liveCost > 0 and money ~= nil and money < liveCost) then
+            local needed = liveCost > 0 and liveCost or (tonumber(method.cost) or 0)
+            self.PrintChat(string.format("|cFFAA00Not enough gold to recall to %s (%sg needed). Walk to a wayshrine for free travel or right-click for a 0g port.|r",
+                method.name or "Wayshrine", ZO_LocalizeDecimalNumber(needed)))
+            return false
+        end
         if FastTravelToNode then
-            local costTxt = (method.cost and method.cost > 0) and (ZO_LocalizeDecimalNumber(method.cost) .. "g") or "Free"
+            local costTxt = (liveCost > 0) and (ZO_LocalizeDecimalNumber(liveCost) .. "g") or "Free"
             self.PrintChat(string.format("Speedrun Teleport -> |cFFD700%s|r (%s) for |c00FFCC%s|r",
                 method.name or "Wayshrine", costTxt, hub.city or "?"))
             FastTravelToNode(method.nodeIndex)
@@ -1324,12 +1362,18 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
 
     if self.PlayFissalSound then self.PlayFissalSound() end
     self.speedrunTargetHubKey = hub.hubKey
+    self._speedrunPortPendingHubKey = hub.hubKey
+    self._speedrunArrivedHubKey = nil
 
     if SCENE_MANAGER and SCENE_MANAGER.Hide then
         pcall(function() SCENE_MANAGER:Hide("worldMap") end)
     end
     if self.consoleWindow and not self.consoleWindow:IsHidden() then
-        self.consoleWindow:SetHidden(true)
+        if self.ToggleConsole then
+            self:ToggleConsole(false)
+        else
+            self.consoleWindow:SetHidden(true)
+        end
     end
     if self.ShowSpeedrunHUD then
         self:ShowSpeedrunHUD()
@@ -1677,7 +1721,7 @@ function FR:CollectSpeedrunData()
 end
 
 function FR:GetNextSpeedrunHub()
-    if not self.speedrunList or #self.speedrunList == 0 then
+    if self.speedrunList == nil then
         self:CollectSpeedrunData()
     end
     for i = 1, #(self.speedrunList or {}) do
@@ -1687,6 +1731,171 @@ function FR:GetNextSpeedrunHub()
         end
     end
     return nil
+end
+
+function FR:GetNextSpeedrunHubAfter(excludeHubKey)
+    if self.speedrunList == nil then
+        self:CollectSpeedrunData()
+    end
+    for i = 1, #(self.speedrunList or {}) do
+        local hub = self.speedrunList[i]
+        if not hub.checked and #hub.candidates > 0 and hub.hubKey ~= excludeHubKey then
+            return hub
+        end
+    end
+    return nil
+end
+
+local function BuildLightweightDisplayHub(self, hubKey)
+    if not hubKey or not self.EnsureReconMasterCache then return nil end
+    local masterCache = self:EnsureReconMasterCache()
+    local rows = masterCache and masterCache.rows or {}
+    local zone, city = nil, nil
+    local totalStalls, ownedStalls, vacantStalls = 0, 0, 0
+    local candidates = {}
+
+    for i = 1, #rows do
+        local row = rows[i]
+        local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[row.trader]) or {}
+        local rZone = dirInfo.zone or row.zone or "TAMRIEL"
+        local rCity = dirInfo.city or row.city or "Tamriel"
+        local rKey = string.lower(rZone) .. "|" .. string.lower(rCity)
+        if rKey == hubKey then
+            zone = zone or rZone
+            city = city or rCity
+            totalStalls = totalStalls + 1
+            if row.isCurrentWeek and row.isOpen then
+                vacantStalls = vacantStalls + 1
+                table.insert(candidates, {
+                    trader = row.trader,
+                    reasonTag = "|c59E08A* CONFIRMED OPEN|r",
+                    reasonDetail = "Verified Vacant / Open this week!",
+                    score = 1000,
+                })
+            elseif row.isCurrentWeek and not row.isOpen then
+                ownedStalls = ownedStalls + 1
+            else
+                table.insert(candidates, {
+                    trader = row.trader,
+                    reasonTag = "|cAAAAAAUnverified|r",
+                    reasonDetail = "Not yet verified this week",
+                    score = 50,
+                })
+            end
+        end
+    end
+
+    if totalStalls == 0 or #candidates == 0 then return nil end
+    table.sort(candidates, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return (a.trader or "") < (b.trader or "")
+    end)
+
+    local namesList = {}
+    for c = 1, math.min(4, #candidates) do
+        table.insert(namesList, candidates[c].trader)
+    end
+    if #candidates > 4 then
+        table.insert(namesList, "+" .. tostring(#candidates - 4))
+    end
+
+    local hub = {
+        hubKey = hubKey,
+        zone = zone or "TAMRIEL",
+        city = city or "Tamriel",
+        totalStalls = totalStalls,
+        ownedStalls = ownedStalls,
+        vacantStalls = vacantStalls,
+        vacatedStalls = 0,
+        candidates = candidates,
+        candidatePreview = table.concat(namesList, ", "),
+        topReasonTag = candidates[1].reasonTag,
+        topReasonDetail = candidates[1].reasonDetail,
+        rank = 0,
+        checked = false,
+    }
+    local primaryMethod, altMethods, tipNote = self:ResolveBestHubTeleport(hub)
+    hub.teleport = primaryMethod
+    hub.altMethods = altMethods
+    hub.tipNote = tipNote
+    return hub
+end
+
+function FR:GetDisplaySpeedrunHub()
+    if self.speedrunList == nil then
+        self:CollectSpeedrunData()
+    end
+
+    local targetKey = self.speedrunTargetHubKey
+    if targetKey then
+        for i = 1, #(self.speedrunList or {}) do
+            local hub = self.speedrunList[i]
+            if hub.hubKey == targetKey then
+                if not hub.checked and #hub.candidates > 0 then
+                    return hub, true
+                end
+                self.speedrunTargetHubKey = nil
+                self._speedrunPortPendingHubKey = nil
+                self._speedrunArrivedHubKey = nil
+                return self:GetNextSpeedrunHub(), false
+            end
+        end
+
+        if self._speedrunArrivedHubKey == targetKey or self._speedrunPortPendingHubKey == targetKey then
+            local srState = self:EnsureSpeedrunState()
+            local isChecked = srState and srState.checkedHubs and srState.checkedHubs[targetKey]
+            if not isChecked then
+                local lightHub = BuildLightweightDisplayHub(self, targetKey)
+                if lightHub then
+                    return lightHub, true
+                end
+            end
+        end
+
+        self.speedrunTargetHubKey = nil
+        self._speedrunPortPendingHubKey = nil
+        self._speedrunArrivedHubKey = nil
+    end
+
+    return self:GetNextSpeedrunHub(), false
+end
+
+function FR:OnSpeedrunPlayerActivated(initial)
+    if self._travelCache then
+        self._travelCache.builtAt = 0
+        self._travelCache.playersBuiltAt = 0
+    end
+    self._speedrunMapPinCache = nil
+    if self._speedrunPortPendingHubKey and not initial then
+        self._speedrunArrivedHubKey = self._speedrunPortPendingHubKey
+        self._speedrunPortPendingHubKey = nil
+        self._speedrunArrivedAt = GetTimeStamp and GetTimeStamp() or 0
+    end
+    if self.ResumeKioskSweepAfterZoning then
+        zo_callLater(function()
+            if self.ResumeKioskSweepAfterZoning then
+                self:ResumeKioskSweepAfterZoning()
+            end
+            if self.EnsureCoopSpeedrunProbe then
+                self:EnsureCoopSpeedrunProbe()
+            end
+        end, 2500)
+    elseif self.EnsureCoopSpeedrunProbe then
+        zo_callLater(function()
+            if self.EnsureCoopSpeedrunProbe then
+                self:EnsureCoopSpeedrunProbe()
+            end
+        end, 2500)
+    end
+    if self._speedrunHudEnabled then
+        if self.StartSpeedrunGPSLoop then self:StartSpeedrunGPSLoop() end
+    end
+    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD()
+    end
+    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 4 and self.bidsSubView == "speedrun" and self.UpdateBidsUI then
+        self:UpdateBidsUI()
+    end
 end
 
 function FR:ToggleHubChecked(hubKey, forceState)
@@ -1700,6 +1909,10 @@ function FR:ToggleHubChecked(hubKey, forceState)
     end
     if not srState.checkedHubs[hubKey] then
         srState.checkedHubs[hubKey] = nil
+    elseif self.speedrunTargetHubKey == hubKey then
+        self.speedrunTargetHubKey = nil
+        self._speedrunPortPendingHubKey = nil
+        self._speedrunArrivedHubKey = nil
     end
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("speedrun_check") end
     self:CollectSpeedrunData()
@@ -1713,6 +1926,9 @@ function FR:ResetSpeedrunChecks()
     local srState = self:EnsureSpeedrunState()
     if not srState then return end
     srState.checkedHubs = {}
+    self.speedrunTargetHubKey = nil
+    self._speedrunPortPendingHubKey = nil
+    self._speedrunArrivedHubKey = nil
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("speedrun_reset") end
     self:CollectSpeedrunData()
     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
@@ -1724,12 +1940,27 @@ end
 
 function FR:PortNextSpeedrunStop()
     self:CollectSpeedrunData()
-    local nextHub = self:GetNextSpeedrunHub()
-    if not nextHub then
+    local dispHub, isTarget = self:GetDisplaySpeedrunHub()
+    if dispHub and isTarget and self._speedrunArrivedHubKey == dispHub.hubKey then
+        local hadVacant = (dispHub.vacantStalls or 0) > 0
+        local prevCity = dispHub.city or "Stop"
+        self:ToggleHubChecked(dispHub.hubKey, true)
+        if hadVacant then
+            self.PrintChat(string.format("|c59E08ASpeedrun:|r Checked off %s (confirmed vacant stall remains flagged in Recon Vault & Vacant filter).", prevCity))
+        end
+        local nextHub = self:GetNextSpeedrunHub()
+        if not nextHub then
+            self.PrintChat("Flip Speedrun: Checklist complete! No remaining candidate stops match your current filter.")
+            return true
+        end
+        return self:ExecuteHubTeleport(nextHub)
+    end
+
+    if not dispHub then
         self.PrintChat("Flip Speedrun: No remaining candidate stops match your current filter.")
         return false
     end
-    return self:ExecuteHubTeleport(nextHub)
+    return self:ExecuteHubTeleport(dispHub)
 end
 
 --[[ =========================================================================
@@ -1752,7 +1983,28 @@ local function SafeRemoveSpeedrunFragment(scene, fragment)
     end
 end
 
-function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
+local function IsHubFullyVerifiedOwned(self, checkHubKey)
+    if not checkHubKey or not self.EnsureReconMasterCache then return false, 0 end
+    local masterCache = self:EnsureReconMasterCache() or { rows = {} }
+    local masterRows = masterCache.rows or {}
+    local hubStallCount = 0
+    for i = 1, #masterRows do
+        local row = masterRows[i]
+        local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[row.trader]) or {}
+        local rZone = dirInfo.zone or row.zone or "TAMRIEL"
+        local rCity = dirInfo.city or row.city or "Tamriel"
+        local rHubKey = string.lower(rZone) .. "|" .. string.lower(rCity)
+        if rHubKey == checkHubKey then
+            hubStallCount = hubStallCount + 1
+            if not (row.isCurrentWeek and not row.isOpen) then
+                return false, hubStallCount
+            end
+        end
+    end
+    return (hubStallCount > 0), hubStallCount
+end
+
+function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTag)
     self._speedrunCache = nil
     if not resolved then return end
 
@@ -1770,11 +2022,14 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
     if not isVacant and self.speedrunTargetHubKey and self.speedrunTargetHubKey == hubKey then
         self._pendingSpeedrunAutoAdvanceHubKey = hubKey
         self._pendingSpeedrunAutoAdvanceCity = resolved.city or "?"
+    elseif sourceTag == "Guild ID Probe" and not isVacant and self._speedrunHudEnabled then
+        if not self._pendingCoopCheckHubs then self._pendingCoopCheckHubs = {} end
+        self._pendingCoopCheckHubs[hubKey] = { city = resolved.city or "?", guildName = guildName or "?" }
     end
 
     local consoleVisible = self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun"
     local hudVisible = self.speedrunHud and not self.speedrunHud:IsHidden()
-    if not consoleVisible and not hudVisible and not self._pendingSpeedrunAutoAdvanceHubKey then
+    if not consoleVisible and not hudVisible and not self._pendingSpeedrunAutoAdvanceHubKey and not self._pendingCoopCheckHubs then
         return
     end
 
@@ -1789,29 +2044,36 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
         self._pendingSpeedrunAutoAdvanceHubKey = nil
         self._pendingSpeedrunAutoAdvanceCity = nil
 
+        local coopChecks = self._pendingCoopCheckHubs
+        self._pendingCoopCheckHubs = nil
+
+        if coopChecks and self._speedrunHudEnabled then
+            if not self._coopClearedHubs then self._coopClearedHubs = {} end
+            local activePriorHubs = {}
+            for _, h in ipairs(self.speedrunList or {}) do
+                if not h.checked and #(h.candidates or {}) > 0 then
+                    activePriorHubs[h.hubKey] = true
+                end
+            end
+            for cHubKey, meta in pairs(coopChecks) do
+                if not self._coopClearedHubs[cHubKey] and activePriorHubs[cHubKey] then
+                    local allOwned = IsHubFullyVerifiedOwned(self, cHubKey)
+                    if allOwned then
+                        self._coopClearedHubs[cHubKey] = true
+                        self._coopStopsCleared = (self._coopStopsCleared or 0) + 1
+                        self.PrintChat(string.format("|c00FFCCCo-op Recon:|r Probed |cFFFFFF%s|r -> cleared |c59E08A%s|r (stop eliminated!)",
+                            meta.guildName or "?", meta.city or "?"))
+                    end
+                end
+            end
+        end
+
         if checkHubKey and self.speedrunTargetHubKey == checkHubKey then
             local srState = self:EnsureSpeedrunState()
             local alreadyChecked = srState and srState.checkedHubs and srState.checkedHubs[checkHubKey]
             if not alreadyChecked then
-                local masterCache = self.EnsureReconMasterCache and self:EnsureReconMasterCache() or { rows = {} }
-                local masterRows = masterCache.rows or {}
-                local hubStallCount = 0
-                local allOwned = true
-                for i = 1, #masterRows do
-                    local row = masterRows[i]
-                    local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[row.trader]) or {}
-                    local rZone = dirInfo.zone or row.zone or "TAMRIEL"
-                    local rCity = dirInfo.city or row.city or "Tamriel"
-                    local rHubKey = string.lower(rZone) .. "|" .. string.lower(rCity)
-                    if rHubKey == checkHubKey then
-                        hubStallCount = hubStallCount + 1
-                        if not (row.isCurrentWeek and not row.isOpen) then
-                            allOwned = false
-                            break
-                        end
-                    end
-                end
-                if hubStallCount > 0 and allOwned then
+                local allOwned = IsHubFullyVerifiedOwned(self, checkHubKey)
+                if allOwned then
                     self:ToggleHubChecked(checkHubKey, true)
                     self.PrintChat(string.format("|c00FFCCSpeedrun:|r All stalls in |cFFD700%s|r verified owned -> advancing to next stop!", checkCity or "?"))
                     return
@@ -1834,8 +2096,758 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged)
 end
 
 --[[ =========================================================================
+     CO-OP LOOK-AHEAD PROBER & WAYSHRINE AUTO-PORT
+========================================================================= ]]--
+
+function FR:GetCoopProbeTargets()
+    if self.speedrunList == nil or #self.speedrunList == 0 then
+        self:CollectSpeedrunData()
+    end
+    local list = self.speedrunList or {}
+    local rankByHub = {}
+    for i = 1, #list do
+        local h = list[i]
+        if h and h.hubKey and not h.checked then
+            rankByHub[h.hubKey] = h.rank or i
+        end
+    end
+    local tailThreshold = (#list <= 8) and 4 or 6
+
+    local masterCache = self.EnsureReconMasterCache and self:EnsureReconMasterCache() or { rows = {} }
+    local masterRows = masterCache.rows or {}
+    local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
+    local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
+
+    local tailScores = {}
+    local nearIds = {}
+
+    for i = 1, #masterRows do
+        local row = masterRows[i]
+        if not row.isCurrentWeek then
+            local tName = row.trader
+            local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[tName]) or {}
+            local zone = dirInfo.zone or row.zone or "TAMRIEL"
+            local city = dirInfo.city or row.city or "Tamriel"
+            local isOutlaw = (dirInfo.isOutlaw == true) or (row._isOutlaw == true)
+            local hubKey = string.lower(zone) .. "|" .. string.lower(city)
+
+            local rIntel = (self.KioskResetIntel and self.KioskResetIntel[tName]) or {}
+            local pgId = tonumber(rIntel.pgId) or 0
+            if pgId <= 0 and localKiosks[tName] then
+                local locObs = localKiosks[tName]
+                local lTs = tonumber(locObs.timestamp) or 0
+                if lTs > 0 and lTs < curWeekStart and lTs >= (curWeekStart - 10 * 86400) then
+                    pgId = tonumber(locObs.guildId) or 0
+                end
+            end
+
+            if pgId > 0 then
+                if isOutlaw then
+                    tailScores[pgId] = math.max(tailScores[pgId] or 0, 10000)
+                else
+                    local rank = rankByHub[hubKey]
+                    if rank and rank >= tailThreshold then
+                        local sc = 5000 + math.max(0, 1000 - rank)
+                        tailScores[pgId] = math.max(tailScores[pgId] or 0, sc)
+                    elseif not rank then
+                        -- Hubs outside current filter (e.g. if Hide Refuges is active, non-listed unverified hubs)
+                        tailScores[pgId] = math.max(tailScores[pgId] or 0, 4000)
+                    else
+                        nearIds[pgId] = true
+                    end
+                end
+            end
+        end
+    end
+
+    for gId in pairs(tailScores) do
+        nearIds[gId] = nil
+    end
+    return tailScores, nearIds
+end
+
+function FR:EnsureCoopSpeedrunProbe()
+    if not self._speedrunHudEnabled then return false end
+    if self.savedVars and self.savedVars.settings and self.savedVars.settings.speedrunCoopProbe == false then
+        return false
+    end
+    if self.isBumping then return false end
+    if IsUnitInCombat and IsUnitInCombat("player") then return false end
+    local st = self.kioskSweepState
+    if st and st.active then return false end
+    if self.StartKioskSweep then
+        self:StartKioskSweep({ silent = true, probeOnly = true, speedrunCoop = true })
+        return true
+    end
+    return false
+end
+
+function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
+    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD()
+    end
+    if not self._speedrunHudEnabled then return end
+    if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
+        return
+    end
+    if IsUnitInCombat and IsUnitInCombat("player") then return end
+    if IsUnitDead and IsUnitDead("player") then return end
+
+    local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+    if self._lastAutoPortMs and (nowMs - self._lastAutoPortMs) < 3000 then
+        return
+    end
+
+    zo_callLater(function()
+        if not self._speedrunHudEnabled then return end
+        if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
+            return
+        end
+        if not GetInteractionType or not INTERACTION_FAST_TRAVEL or GetInteractionType() ~= INTERACTION_FAST_TRAVEL then
+            return
+        end
+        if IsUnitInCombat and IsUnitInCombat("player") then return end
+        if IsUnitDead and IsUnitDead("player") then return end
+
+        self:CollectSpeedrunData()
+        local dispHub, isTarget = self:GetDisplaySpeedrunHub()
+        if not dispHub then
+            self.PrintChat("|c59E08AAuto-Port:|r Checklist complete! No remaining stops match filter.")
+            return
+        end
+
+        if isTarget and self._speedrunArrivedHubKey == dispHub.hubKey then
+            if (dispHub.vacantStalls or 0) > 0 then
+                self.PrintChat(string.format("|c59E08AAuto-Port paused:|r Vacant stall flagged in |cFFD700%s|r — hire or click Mark Done first!", dispHub.city or "?"))
+                return
+            end
+            local nowSec = GetTimeStamp and GetTimeStamp() or 0
+            if (nowSec - (self._speedrunArrivedAt or 0)) < 5 then
+                return
+            end
+            self:ToggleHubChecked(dispHub.hubKey, true)
+            dispHub = self:GetNextSpeedrunHub()
+            if not dispHub then
+                self.PrintChat("|c59E08AAuto-Port:|r Checklist complete! No remaining stops match filter.")
+                return
+            end
+        end
+
+        local primary = self:ResolveBestHubTeleport(dispHub)
+        if not primary or primary.kind == "locked" then
+            self.PrintChat(string.format("|cFFAA00Auto-Port:|r No unlocked route for %s (%s).", dispHub.city or "?", dispHub.zone or "?"))
+            return
+        end
+        if primary.kind == "wayshrine" and currentNodeIndex and primary.nodeIndex == currentNodeIndex then
+            self.PrintChat(string.format("|cFFAA00Auto-Port:|r Already at %s for %s!", primary.name or "wayshrine", dispHub.city or "stop"))
+            return
+        end
+
+        self._lastAutoPortMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+        self:ExecuteHubTeleport(dispHub, primary)
+    end, 150)
+end
+
+function FR:OnFastTravelInteractionEnd()
+    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD()
+    end
+end
+
+--[[ =========================================================================
+     ESO-NATIVE GPS ARROW & 3D IN-WORLD GUIDANCE ENGINE
+========================================================================= ]]--
+
+local FENCE_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_fence.dds"
+local THIEVES_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_thievesguild.dds"
+local KIOSK_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_guildkiosk.dds"
+local KIOSK_TIP_ICON = "/esoui/art/icons/servicetooltipicons/servicetooltipicon_guildkiosk.dds"
+
+local function SanitizeMapPinTooltipName(raw)
+    local s = CleanEsoStr(raw or "")
+    s = s:gsub("|[cC]%x%x%x%x%x%x", ""):gsub("|[rR]", "")
+    s = s:gsub("%s*%b()", "")
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    return s
+end
+
+function FR:ComputeSpeedrunBearing(dx, dy, playerHeading)
+    local worldAngle = math.atan2(dx, dy)
+    local relAngle = (-worldAngle) + (playerHeading or 0)
+    while relAngle > math.pi do relAngle = relAngle - (2 * math.pi) end
+    while relAngle < -math.pi do relAngle = relAngle + (2 * math.pi) end
+    return worldAngle, relAngle
+end
+
+local function RefreshCurrentMapPinCache(self)
+    local mapId = GetCurrentMapId and GetCurrentMapId() or 0
+    if self._speedrunMapPinCache and self._speedrunMapPinCache.mapId == mapId then
+        return self._speedrunMapPinCache
+    end
+    local cache = {
+        mapId = mapId,
+        refugePins = {},
+        kioskByTrader = {},
+        genericKioskPins = {},
+    }
+    if GetNumMapLocations and GetMapLocationIcon then
+        local totalLoc = GetNumMapLocations() or 0
+        for locIdx = 1, totalLoc do
+            local icon, lx, ly = GetMapLocationIcon(locIdx)
+            if lx and ly and lx > 0 and ly > 0 then
+                local locName = GetMapLocationName and CleanEsoStr(GetMapLocationName(locIdx) or "") or ""
+                local lowerLoc = string.lower(locName)
+                if icon == FENCE_PIN_ICON or icon == THIEVES_PIN_ICON or string.find(lowerLoc, "outlaws refuge", 1, true) or string.find(lowerLoc, "thieves den", 1, true) then
+                    table.insert(cache.refugePins, { name = locName, x = lx, y = ly })
+                end
+                local isKiosk = (icon == KIOSK_PIN_ICON)
+                if GetNumMapLocationTooltipLines and GetMapLocationTooltipLineInfo and IsMapLocationTooltipLineVisible then
+                    local numLines = GetNumMapLocationTooltipLines(locIdx) or 0
+                    for lineIdx = 1, numLines do
+                        if IsMapLocationTooltipLineVisible(locIdx, lineIdx) then
+                            local tipIcon, tipText = GetMapLocationTooltipLineInfo(locIdx, lineIdx)
+                            if tipIcon == KIOSK_TIP_ICON then
+                                isKiosk = true
+                                local cleanTrader = SanitizeMapPinTooltipName(tipText)
+                                local res = (cleanTrader ~= "" and self.ResolveCanonicalKiosk) and self:ResolveCanonicalKiosk(cleanTrader) or nil
+                                local keyName = (res and res.matchedDirectory and res.trader) or cleanTrader
+                                if keyName ~= "" then
+                                    cache.kioskByTrader[string.lower(keyName)] = { trader = keyName, x = lx, y = ly }
+                                end
+                            end
+                        end
+                    end
+                end
+                if isKiosk then
+                    table.insert(cache.genericKioskPins, { name = locName, x = lx, y = ly })
+                end
+            end
+        end
+    end
+    self._speedrunMapPinCache = cache
+    return cache
+end
+
+local function IsPlayerInsideHubZoneOrRefuge(self, hub, curZoneId)
+    if not hub then return false, false end
+    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
+    local hubKey = hub.hubKey or ((hub.zone or "") .. "|" .. (hub.city or ""))
+    local zc = self._speedrunZoneMatchCache
+    if zc
+        and (curZoneId ~= 0 or curMapId ~= 0)
+        and zc.zoneId == curZoneId
+        and zc.mapId == curMapId
+        and zc.hubKey == hubKey
+    then
+        return zc.inZone, zc.isInsideRefuge
+    end
+
+    local mapName = GetMapName and CleanEsoStr(GetMapName() or "") or ""
+    local mapNorm = NormKey(mapName)
+    local unitZone = GetUnitZone and CleanEsoStr(GetUnitZone("player") or "") or ""
+    local unitZoneNorm = NormKey(unitZone)
+
+    local mapContentDungeon = (GetMapContentType and MAP_CONTENT_DUNGEON and GetMapContentType() == MAP_CONTENT_DUNGEON) or false
+    local isInsideRefuge = mapContentDungeon
+        or (string.find(mapNorm, "refuge", 1, true) ~= nil)
+        or (string.find(mapNorm, "thieves den", 1, true) ~= nil)
+
+    local inZone = false
+    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
+    if curZoneId and curZoneId > 0 then
+        for _, cand in ipairs(hub.candidates or {}) do
+            local wc = worldCoords[cand.trader]
+            if wc and wc.z == curZoneId then
+                inZone = true
+                break
+            end
+        end
+    end
+
+    if not inZone then
+        local hubBaseCity = string.lower(hub.city or ""):gsub("%s*%-*%s*refuge$", ""):gsub("%s*%-*%s*thieves den$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local cityNorm = NormKey(hubBaseCity)
+        if cityNorm ~= "" and (string.find(mapNorm, cityNorm, 1, true) or string.find(unitZoneNorm, cityNorm, 1, true)) then
+            inZone = true
+        end
+    end
+
+    if not inZone then
+        local aliases = self.ZONE_ESO_ALIASES and self.ZONE_ESO_ALIASES[string.upper(hub.zone or "")] or { hub.zone or "" }
+        for _, al in ipairs(aliases) do
+            local aNorm = NormKey(al)
+            if aNorm ~= "" and (mapNorm == aNorm or unitZoneNorm == aNorm or string.find(mapNorm, aNorm, 1, true) or string.find(unitZoneNorm, aNorm, 1, true)) then
+                inZone = true
+                break
+            end
+        end
+    end
+
+    if curZoneId ~= 0 or curMapId ~= 0 then
+        self._speedrunZoneMatchCache = {
+            zoneId = curZoneId,
+            mapId = curMapId,
+            hubKey = hubKey,
+            inZone = inZone,
+            isInsideRefuge = isInsideRefuge,
+        }
+    end
+    return inZone, isInsideRefuge
+end
+
+function FR:ResolveSpeedrunGpsTarget(hub)
+    if not hub then return nil end
+    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
+    if GetUnitRawWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+    end
+    local px, py = 0, 0
+    if GetMapPlayerPosition then
+        px, py = GetMapPlayerPosition("player")
+    end
+    px = tonumber(px) or 0
+    py = tonumber(py) or 0
+
+    local inZone, isInsideRefuge = IsPlayerInsideHubZoneOrRefuge(self, hub, curZoneId)
+    if not inZone then
+        return { inZone = false, label = hub.city or "Out of Zone" }
+    end
+
+    local pinCache = RefreshCurrentMapPinCache(self)
+    local candidates = hub.candidates or {}
+
+    -- Priority 1: If target hub is an Outlaws Refuge and player is still overland outside, guide to closest Refuge door
+    if hub.isOutlaw and not isInsideRefuge and #(pinCache.refugePins or {}) > 0 then
+        local bestPin, bestDist = nil, 999
+        for _, pin in ipairs(pinCache.refugePins) do
+            local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
+            if d < bestDist then
+                bestDist = d
+                bestPin = pin
+            end
+        end
+        if bestPin then
+            return {
+                inZone = true,
+                mode = "2d",
+                isRefugeDoor = true,
+                label = "Refuge Door",
+                tx = bestPin.x,
+                ty = bestPin.y,
+                px = px,
+                py = py,
+            }
+        end
+    end
+
+    -- Priority 2: Exact learned 3D world coords in the current zone (meters + elevation + 3D world beacon)
+    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
+    if curZoneId and curZoneId > 0 then
+        local bestCand, bestWc, bestDistCm = nil, nil, 1e18
+        for _, cand in ipairs(candidates) do
+            local wc = worldCoords[cand.trader]
+            if wc and wc.z == curZoneId and wc.wx and wc.wz then
+                local dx = pwx - wc.wx
+                local dz = pwz - wc.wz
+                local dy = pwy - (wc.wy or pwy)
+                local distSq = dx * dx + dy * dy + dz * dz
+                if distSq < bestDistCm then
+                    bestDistCm = distSq
+                    bestCand = cand
+                    bestWc = wc
+                end
+            end
+        end
+        if bestCand and bestWc then
+            return {
+                inZone = true,
+                mode = "3d",
+                label = bestCand.trader,
+                isVacant = bestCand.isConfirmedOpen == true,
+                wx = bestWc.wx,
+                wy = bestWc.wy or pwy,
+                wz = bestWc.wz,
+                pwx = pwx,
+                pwy = pwy,
+                pwz = pwz,
+                curZoneId = curZoneId,
+            }
+        end
+    end
+
+    -- Priority 3: Live native ESO map pins for any candidate stall on current map
+    if pinCache.kioskByTrader then
+        local bestCand, bestPin, bestDist = nil, nil, 999
+        for _, cand in ipairs(candidates) do
+            local pin = pinCache.kioskByTrader[string.lower(cand.trader or "")]
+            if pin then
+                local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
+                if d < bestDist then
+                    bestDist = d
+                    bestCand = cand
+                    bestPin = pin
+                end
+            end
+        end
+        if bestPin then
+            return {
+                inZone = true,
+                mode = "2d",
+                label = (bestCand and bestCand.trader) or bestPin.trader,
+                isVacant = bestCand and bestCand.isConfirmedOpen == true,
+                tx = bestPin.x,
+                ty = bestPin.y,
+                px = px,
+                py = py,
+            }
+        end
+    end
+
+    -- Priority 4: SavedVars / Server KioskCoords 2D map coordinates
+    local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
+    local serverCoords = self.KioskCoords or {}
+    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
+    local bestCand, bestX, bestY, bestDist = nil, nil, nil, 999
+    for _, cand in ipairs(candidates) do
+        local wc = worldCoords[cand.trader]
+        local sx, sy = 0, 0
+        local allowSaved = true
+        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 and (wc.mapId == 0 or curMapId == 0 or wc.mapId == curMapId) then
+            sx, sy = wc.mx, wc.my
+        else
+            local lk = localKiosks[cand.trader]
+            local sc = serverCoords[cand.trader]
+            sx = tonumber((lk and lk.x) or (sc and sc.x)) or 0
+            sy = tonumber((lk and lk.y) or (sc and sc.y)) or 0
+            if hub.isOutlaw and not isInsideRefuge then
+                allowSaved = false
+            end
+        end
+        if allowSaved and sx > 0 and sx <= 1 and sy > 0 and sy <= 1 then
+            local d = ((px - sx)^2 + (py - sy)^2)^0.5
+            if d < bestDist then
+                bestDist = d
+                bestCand = cand
+                bestX = sx
+                bestY = sy
+            end
+        end
+    end
+    if bestX and bestY then
+        return {
+            inZone = true,
+            mode = "2d",
+            label = (bestCand and bestCand.trader) or hub.city,
+            isVacant = bestCand and bestCand.isConfirmedOpen == true,
+            tx = bestX,
+            ty = bestY,
+            px = px,
+            py = py,
+        }
+    end
+
+    -- Priority 5: Any generic guild kiosk pin on current map
+    if #(pinCache.genericKioskPins or {}) > 0 and (not hub.isOutlaw or isInsideRefuge) then
+        local bestPin, bestDist = nil, 999
+        for _, pin in ipairs(pinCache.genericKioskPins) do
+            local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
+            if d < bestDist then
+                bestDist = d
+                bestPin = pin
+            end
+        end
+        if bestPin then
+            return {
+                inZone = true,
+                mode = "2d",
+                label = (hub.city or "Town") .. " Stalls",
+                tx = bestPin.x,
+                ty = bestPin.y,
+                px = px,
+                py = py,
+            }
+        end
+    end
+
+    return { inZone = true, noCoords = true, label = "Scan Map/Zone" }
+end
+
+function FR:CreateSpeedrun3DNav()
+    if self._speedrun3dNav or not WINDOW_MANAGER then return end
+    local ok, container = pcall(function()
+        local root = WINDOW_MANAGER:CreateTopLevelWindow("FissalRelay_Speedrun3DNav")
+        root:SetDimensions(1, 1)
+        root:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 0, 0)
+        root:SetMouseEnabled(false)
+        root:SetHidden(true)
+
+        local arrow = WINDOW_MANAGER:CreateControl("$(parent)_Arrow", root, CT_TEXTURE)
+        arrow:Create3DRenderSpace()
+        arrow:SetTexture("EsoUI/Art/MapPins/UI-WorldMapPlayerPip.dds")
+        arrow:Set3DLocalDimensions(0.95, 0.95)
+        arrow:Set3DRenderSpaceUsesDepthBuffer(false)
+        arrow:SetHidden(true)
+
+        local beacon = WINDOW_MANAGER:CreateControl("$(parent)_Beacon", root, CT_TEXTURE)
+        beacon:Create3DRenderSpace()
+        beacon:SetTexture("EsoUI/Art/Compass/compass_waypoint.dds")
+        beacon:Set3DLocalDimensions(1.15, 1.15)
+        beacon:Set3DRenderSpaceUsesDepthBuffer(false)
+        beacon:SetHidden(true)
+
+        root.arrow = arrow
+        root.beacon = beacon
+        if ZO_SimpleSceneFragment then
+            local frag = ZO_SimpleSceneFragment:New(root)
+            self._speedrun3dFragment = frag
+            if HUD_SCENE then HUD_SCENE:AddFragment(frag) end
+            if HUD_UI_SCENE then HUD_UI_SCENE:AddFragment(frag) end
+        end
+        return root
+    end)
+    if ok then
+        self._speedrun3dNav = container
+    end
+end
+
+function FR:HideSpeedrun3DNav()
+    local nav = self._speedrun3dNav
+    if not nav then return end
+    if nav.arrow then nav.arrow:SetHidden(true) end
+    if nav.beacon then nav.beacon:SetHidden(true) end
+    nav:SetHidden(true)
+end
+
+local function TruncateGpsLabel(str, maxLen)
+    str = tostring(str or "")
+    if #str <= maxLen then return str end
+    return str:sub(1, math.max(1, maxLen - 2)) .. ".."
+end
+
+function FR:UpdateSpeedrunGPS()
+    local hud = self.speedrunHud
+    if not self._speedrunHudEnabled or not hud or hud:IsHidden() then
+        self._speedrunGpsLastState = nil
+        self:HideSpeedrun3DNav()
+        return
+    end
+
+    local hub = self:GetDisplaySpeedrunHub()
+    local curZoneId = 0
+    if GetUnitRawWorldPosition then
+        curZoneId = GetUnitRawWorldPosition("player") or 0
+    elseif GetUnitWorldPosition then
+        curZoneId = GetUnitWorldPosition("player") or 0
+    end
+    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
+    local nx, ny = 0, 0
+    if GetMapPlayerPosition then
+        nx, ny = GetMapPlayerPosition("player")
+    end
+    nx = tonumber(nx) or 0
+    ny = tonumber(ny) or 0
+    local playerHeading = GetPlayerCameraHeading and GetPlayerCameraHeading() or 0
+    local isMapShowing = (SCENE_MANAGER and SCENE_MANAGER.IsShowing and (SCENE_MANAGER:IsShowing("worldMap") or SCENE_MANAGER:IsShowing("gamepad_worldMap"))) == true
+    local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
+    local isDead = (IsUnitDead and IsUnitDead("player")) == true
+    local targetKey = hub and ((hub.hubKey or "") .. "|" .. (hub.city or "")) or "__none__"
+
+    local prev = self._speedrunGpsLastState
+    if prev
+        and prev.hubKey == targetKey
+        and prev.zoneId == curZoneId
+        and prev.mapId == curMapId
+        and prev.isMapShowing == isMapShowing
+        and prev.use3d == use3d
+        and prev.isDead == isDead
+    then
+        local dHeading = math.abs(playerHeading - prev.heading)
+        if dHeading > math.pi then
+            dHeading = math.abs(dHeading - (2 * math.pi))
+        end
+        if math.abs(nx - prev.nx) < 0.00005
+            and math.abs(ny - prev.ny) < 0.00005
+            and dHeading < 0.005
+        then
+            return
+        end
+    end
+    self._speedrunGpsLastState = {
+        hubKey = targetKey,
+        zoneId = curZoneId,
+        mapId = curMapId,
+        nx = nx,
+        ny = ny,
+        heading = playerHeading,
+        isMapShowing = isMapShowing,
+        use3d = use3d,
+        isDead = isDead,
+    }
+
+    local target = self:ResolveSpeedrunGpsTarget(hub)
+
+    if not hub or not target or not target.inZone or target.noCoords then
+        if hud.gpsArrow then
+            hud.gpsArrow:SetTextureRotation(0, 0.5, 0.5)
+            hud.gpsArrow:SetColor(0.35, 0.38, 0.44, 0.45)
+        end
+        if hud.gpsDistLbl then
+            hud.gpsDistLbl:SetText((target and target.noCoords) and "NO COORD" or "--")
+        end
+        if hud.gpsTargetLbl then
+            hud.gpsTargetLbl:SetText((not hub and "Complete") or (target and target.inZone and "Walk/Map" or "Off-Zone"))
+        end
+        self:HideSpeedrun3DNav()
+        return
+    end
+
+    local worldAngle, relAngle = 0, 0
+    local distText = "--"
+    local r, g, b = 1.0, 0.82, 0.20
+
+    if target.mode == "3d" then
+        local dx = (target.pwx or 0) - (target.wx or 0)
+        local dz = (target.pwz or 0) - (target.wz or 0)
+        local dy = (target.wy or 0) - (target.pwy or 0)
+        local distM = ((dx * dx + dz * dz) ^ 0.5) / 100
+        local vertM = math.floor(math.abs(dy) / 100 + 0.5)
+        local vertTag = ""
+        if vertM >= 2 then
+            vertTag = (dy > 0) and string.format(" ^%dm", vertM) or string.format(" v%dm", vertM)
+        end
+        distText = string.format("%dm%s", math.floor(distM + 0.5), vertTag)
+        worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dz, playerHeading)
+    else
+        local dx = (target.px or 0) - (target.tx or 0)
+        local dy = (target.py or 0) - (target.ty or 0)
+        local distPct = ((dx * dx + dy * dy) ^ 0.5) * 100
+        distText = string.format("%.1f%%", distPct)
+        worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dy, playerHeading)
+    end
+
+    local absRel = math.abs(relAngle)
+    if absRel < 0.35 then
+        r, g, b = 0.25, 1.0, 0.55
+    elseif absRel > 1.85 then
+        r, g, b = 1.0, 0.40, 0.25
+    end
+    if target.isVacant then
+        r, g, b = 0.30, 1.0, 0.55
+    end
+
+    if hud.gpsArrow then
+        hud.gpsArrow:SetTextureRotation(-relAngle, 0.5, 0.5)
+        hud.gpsArrow:SetColor(r, g, b, 1.0)
+    end
+    if hud.gpsDistLbl then
+        hud.gpsDistLbl:SetText(distText)
+        hud.gpsDistLbl:SetColor(r, g, b, 1.0)
+    end
+    if hud.gpsTargetLbl then
+        local prefix = target.isRefugeDoor and "> " or ""
+        hud.gpsTargetLbl:SetText(prefix .. TruncateGpsLabel(target.label, 11))
+    end
+
+    local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
+    if not use3d or isMapShowing or (IsUnitDead and IsUnitDead("player")) or not WorldPositionToGuiRender3DPosition then
+        self:HideSpeedrun3DNav()
+        return
+    end
+
+    self:CreateSpeedrun3DNav()
+    local nav = self._speedrun3dNav
+    if not nav then return end
+
+    local _, pwx, pwy, pwz = 0, 0, 0, 0
+    if GetUnitRawWorldPosition then
+        _, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        _, pwx, pwy, pwz = GetUnitWorldPosition("player")
+    end
+    local pX, pY, pZ = WorldPositionToGuiRender3DPosition(pwx or 0, pwy or 0, pwz or 0)
+    if pX and pY and pZ then
+        nav:SetHidden(false)
+        if nav.arrow then
+            nav.arrow:Set3DRenderSpaceOrigin(
+                pX - math.sin(worldAngle) * 2.4,
+                pY + 0.35,
+                pZ - math.cos(worldAngle) * 2.4
+            )
+            nav.arrow:Set3DRenderSpaceOrientation(-math.pi * 0.42, worldAngle, 0)
+            nav.arrow:SetColor(r, g, b, 0.90)
+            nav.arrow:SetHidden(false)
+        end
+        if nav.beacon then
+            if target.mode == "3d" and (((pwx - target.wx)^2 + (pwz - target.wz)^2)^0.5 / 100) > 3 then
+                local tX, tY, tZ = WorldPositionToGuiRender3DPosition(target.wx, target.wy or pwy, target.wz)
+                if tX and tY and tZ then
+                    nav.beacon:Set3DRenderSpaceOrigin(tX, tY + 2.8, tZ)
+                    nav.beacon:Set3DRenderSpaceOrientation(0, playerHeading, 0)
+                    if target.isVacant then
+                        nav.beacon:SetColor(0.25, 1.0, 0.55, 0.95)
+                    else
+                        nav.beacon:SetColor(1.0, 0.85, 0.25, 0.90)
+                    end
+                    nav.beacon:SetHidden(false)
+                else
+                    nav.beacon:SetHidden(true)
+                end
+            else
+                nav.beacon:SetHidden(true)
+            end
+        end
+    else
+        self:HideSpeedrun3DNav()
+    end
+end
+
+function FR:StartSpeedrunGPSLoop()
+    self._speedrunGpsLastState = nil
+    self._wayfinderGpsLastState = nil
+    self._speedrunZoneMatchCache = nil
+    EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
+    EVENT_MANAGER:RegisterForUpdate("FissalRelay_SpeedrunGPS", 50, function()
+        self:UpdateSpeedrunGPS()
+    end)
+    self:UpdateSpeedrunGPS()
+end
+
+function FR:StopSpeedrunGPSLoop()
+    self._speedrunGpsLastState = nil
+    self._wayfinderGpsLastState = nil
+    self._speedrunZoneMatchCache = nil
+    EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
+    self:HideSpeedrun3DNav()
+end
+
+--[[ =========================================================================
      FLOATING FLIP SPEEDRUN HUD (Draggable In-Game Sprint Companion)
 ========================================================================= ]]--
+
+local function StyleHudToggleButton(self, btn, isOn, onColorRgb)
+    if not btn or not self.UpdateTactileTheme then return end
+    if isOn then
+        self:UpdateTactileTheme(btn, {
+            normalBg = { onColorRgb[1] * 0.16, onColorRgb[2] * 0.16, onColorRgb[3] * 0.16, 0.95 },
+            hoverBg = { onColorRgb[1] * 0.26, onColorRgb[2] * 0.26, onColorRgb[3] * 0.26, 1.0 },
+            normalEdge = { onColorRgb[1], onColorRgb[2], onColorRgb[3], 0.95 },
+            hoverEdge = { math.min(1, onColorRgb[1] + 0.15), math.min(1, onColorRgb[2] + 0.15), math.min(1, onColorRgb[3] + 0.15), 1.0 },
+            normalTextColor = { math.min(1, onColorRgb[1] + 0.25), math.min(1, onColorRgb[2] + 0.25), math.min(1, onColorRgb[3] + 0.25), 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+        })
+    else
+        self:UpdateTactileTheme(btn, {
+            normalBg = { 0.06, 0.06, 0.09, 0.88 },
+            hoverBg = { 0.11, 0.12, 0.16, 0.95 },
+            normalEdge = { 0.28, 0.28, 0.34, 0.65 },
+            hoverEdge = { 0.55, 0.55, 0.65, 0.90 },
+            normalTextColor = { 0.65, 0.68, 0.72, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+        })
+    end
+end
 
 function FR:CreateSpeedrunHUD()
     if self.speedrunHud then return end
@@ -1843,10 +2855,12 @@ function FR:CreateSpeedrunHUD()
 
     local wm = WINDOW_MANAGER
     local hud = wm:CreateTopLevelWindow("FissalRelay_SpeedrunHUD")
-    hud:SetDimensions(400, 186)
+    hud:SetDimensions(436, 232)
     hud:SetClampedToScreen(true)
     hud:SetMouseEnabled(true)
     hud:SetMovable(true)
+    if hud.SetDrawTier and DT_HIGH then hud:SetDrawTier(DT_HIGH) end
+    if hud.SetDrawLayer and DL_OVERLAY then hud:SetDrawLayer(DL_OVERLAY) end
     hud:SetHidden(true)
 
     local pos = self.savedVars.settings.speedrunHudPos
@@ -1862,7 +2876,7 @@ function FR:CreateSpeedrunHUD()
 
     local bg = wm:CreateControl("$(parent)_Bg", hud, CT_BACKDROP)
     bg:SetAnchorFill()
-    bg:SetCenterColor(0.04, 0.04, 0.06, 0.90)
+    bg:SetCenterColor(0.04, 0.04, 0.06, 0.92)
     bg:SetEdgeColor(0.85, 0.62, 0.16, 0.95)
     bg:SetEdgeTexture("", 8, 1, 0)
     hud.bg = bg
@@ -1873,7 +2887,7 @@ function FR:CreateSpeedrunHUD()
     munge:SetAlpha(0.50)
 
     local hdr = wm:CreateControl("$(parent)_Title", hud, CT_LABEL)
-    hdr:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 8)
+    hdr:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 7)
     hdr:SetFont("ZoFontGameBold")
     hdr:SetText("|cFF9900FLIP SPEEDRUN|r |c00FFCCRALLY|r")
     hud.titleLbl = hdr
@@ -1905,23 +2919,66 @@ function FR:CreateSpeedrunHUD()
     end)
 
     local statusLbl = wm:CreateControl("$(parent)_Status", hud, CT_LABEL)
-    statusLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 30)
-    statusLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 30)
+    statusLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 27)
+    statusLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 27)
     statusLbl:SetFont("ZoFontGameSmall")
     statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     hud.statusLbl = statusLbl
 
+    local coopLbl = wm:CreateControl("$(parent)_CoopStatus", hud, CT_LABEL)
+    coopLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 43)
+    coopLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 43)
+    coopLbl:SetFont("ZoFontGameSmall")
+    coopLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.coopLbl = coopLbl
+
     local stopBox = wm:CreateControl("$(parent)_StopBox", hud, CT_BACKDROP)
-    stopBox:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 50)
-    stopBox:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -40)
+    stopBox:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 62)
+    stopBox:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -70)
     stopBox:SetCenterColor(0.06, 0.07, 0.10, 0.92)
     stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
     stopBox:SetEdgeTexture("", 1, 1, 0)
     hud.stopBox = stopBox
 
+    local gpsBox = wm:CreateControl("$(parent)_GpsBox", stopBox, CT_BACKDROP)
+    gpsBox:SetAnchor(TOPRIGHT, stopBox, TOPRIGHT, -6, 6)
+    gpsBox:SetAnchor(BOTTOMRIGHT, stopBox, BOTTOMRIGHT, -6, -6)
+    gpsBox:SetWidth(76)
+    gpsBox:SetCenterColor(0.03, 0.04, 0.06, 0.85)
+    gpsBox:SetEdgeColor(0.22, 0.28, 0.34, 0.70)
+    gpsBox:SetEdgeTexture("", 1, 1, 0)
+    hud.gpsBox = gpsBox
+
+    local gpsArrow = wm:CreateControl("$(parent)_GpsArrow", gpsBox, CT_TEXTURE)
+    gpsArrow:SetAnchor(TOP, gpsBox, TOP, 0, 6)
+    gpsArrow:SetDimensions(34, 34)
+    gpsArrow:SetTexture("EsoUI/Art/MapPins/UI-WorldMapPlayerPip.dds")
+    gpsArrow:SetColor(0.35, 0.38, 0.44, 0.5)
+    hud.gpsArrow = gpsArrow
+
+    local gpsDistLbl = wm:CreateControl("$(parent)_GpsDist", gpsBox, CT_LABEL)
+    gpsDistLbl:SetAnchor(TOPLEFT, gpsBox, TOPLEFT, 2, 44)
+    gpsDistLbl:SetAnchor(TOPRIGHT, gpsBox, TOPRIGHT, -2, 44)
+    gpsDistLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    gpsDistLbl:SetFont("ZoFontGameSmall")
+    gpsDistLbl:SetText("--")
+    hud.gpsDistLbl = gpsDistLbl
+
+    local gpsTargetLbl = wm:CreateControl("$(parent)_GpsTarget", gpsBox, CT_LABEL)
+    gpsTargetLbl:SetAnchor(TOPLEFT, gpsDistLbl, BOTTOMLEFT, 0, 1)
+    gpsTargetLbl:SetAnchor(TOPRIGHT, gpsDistLbl, BOTTOMRIGHT, 0, 1)
+    gpsTargetLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    gpsTargetLbl:SetFont("ZoFontGameSmall")
+    gpsTargetLbl:SetColor(0.75, 0.85, 0.90, 1)
+    gpsTargetLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    gpsTargetLbl:SetText("GPS")
+    hud.gpsTargetLbl = gpsTargetLbl
+
     local hubTitle = wm:CreateControl("$(parent)_HubTitle", stopBox, CT_LABEL)
     hubTitle:SetAnchor(TOPLEFT, stopBox, TOPLEFT, 8, 6)
-    hubTitle:SetAnchor(TOPRIGHT, stopBox, TOPRIGHT, -8, 6)
+    hubTitle:SetAnchor(TOPRIGHT, gpsBox, TOPLEFT, -8, 0)
+    hubTitle:SetHeight(20)
+    hubTitle:SetMaxLineCount(1)
     hubTitle:SetFont("ZoFontGameBold")
     hubTitle:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     hud.hubTitle = hubTitle
@@ -1942,15 +2999,16 @@ function FR:CreateSpeedrunHUD()
 
     local hintLbl = wm:CreateControl("$(parent)_Hint", stopBox, CT_LABEL)
     hintLbl:SetAnchor(TOPLEFT, routeLbl, BOTTOMLEFT, 0, 3)
-    hintLbl:SetAnchor(BOTTOMRIGHT, stopBox, BOTTOMRIGHT, -8, -4)
+    hintLbl:SetAnchor(BOTTOMRIGHT, gpsBox, BOTTOMLEFT, -8, -4)
     hintLbl:SetFont("ZoFontGameSmall")
     hintLbl:SetColor(0.80, 0.85, 0.90, 1)
     hintLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     hud.hintLbl = hintLbl
 
+    -- Action Row 1 (Port, Check/Skip, Sweep)
     local portBtn = wm:CreateControl("$(parent)_PortBtn", hud, CT_BUTTON)
-    portBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
-    portBtn:SetDimensions(158, 26)
+    portBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -38)
+    portBtn:SetDimensions(174, 26)
     portBtn:SetFont("ZoFontGameBold")
     portBtn:SetText("Port Next Stop")
     if self.StyleTactileButton then
@@ -1961,16 +3019,53 @@ function FR:CreateSpeedrunHUD()
             hoverEdge = { 0.30, 1.00, 0.70, 1.0 },
             normalTextColor = { 0.35, 1.0, 0.65, 1 },
             hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Speedrun Teleport",
+            tooltipText = function()
+                local hub, isTarget = self:GetDisplaySpeedrunHub()
+                if not hub then return "No candidate stops remaining in current filter." end
+                if isTarget and self._speedrunArrivedHubKey == hub.hubKey then
+                    local nextAfter = self:GetNextSpeedrunHubAfter(hub.hubKey)
+                    if nextAfter then
+                        return string.format("Left-click: Mark %s done & port to %s\nRight-click: Choose alternate route / re-port", hub.city or "stop", nextAfter.city or "next")
+                    end
+                    return string.format("Left-click: Mark %s done (final stop)\nRight-click: Re-port / choose alternate route", hub.city or "stop")
+                end
+                local tp = hub.teleport or {}
+                local costStr = (tp.cost and tp.cost > 0) and (ZO_LocalizeDecimalNumber(tp.cost) .. "g") or "Free (0g)"
+                return string.format("Left-click: Port to %s via %s [%s]\nRight-click: Choose alternate route", hub.city or "?", tp.label or "None", costStr)
+            end,
         })
     end
     portBtn:SetHandler("OnClicked", function()
         self:PortNextSpeedrunStop()
     end)
+    portBtn:SetHandler("OnMouseUp", function(ctrl, button, upInside)
+        if button == 2 and upInside and ClearMenu and AddMenuItem and ShowMenu then
+            local hub = self:GetDisplaySpeedrunHub()
+            if not hub then return end
+            ClearMenu()
+            local methods = hub.altMethods or {}
+            for mIdx = 1, #methods do
+                local m = methods[mIdx]
+                local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+                AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                    self:ExecuteHubTeleport(hub, m)
+                end)
+            end
+            if #methods == 0 then
+                AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+            end
+            AddMenuItem("Mark " .. (hub.city or "Stop") .. " Checked / Done", function()
+                self:ToggleHubChecked(hub.hubKey, true)
+            end)
+            ShowMenu(ctrl)
+        end
+    end)
     hud.portBtn = portBtn
 
     local checkBtn = wm:CreateControl("$(parent)_CheckBtn", hud, CT_BUTTON)
-    checkBtn:SetAnchor(LEFT, portBtn, RIGHT, 8, 0)
-    checkBtn:SetDimensions(116, 26)
+    checkBtn:SetAnchor(LEFT, portBtn, RIGHT, 6, 0)
+    checkBtn:SetDimensions(118, 26)
     checkBtn:SetFont("ZoFontGameSmall")
     checkBtn:SetText("Checked / Skip")
     if self.StyleTactileButton then
@@ -1981,10 +3076,12 @@ function FR:CreateSpeedrunHUD()
             hoverEdge = { 1.0, 0.85, 0.25, 1.0 },
             normalTextColor = { 1.0, 0.88, 0.40, 1 },
             hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Check Off / Skip Stop",
+            tooltipText = "Mark the currently displayed hub as checked off for this trade week and advance to the next stop.",
         })
     end
     checkBtn:SetHandler("OnClicked", function()
-        local cur = self:GetNextSpeedrunHub()
+        local cur = self:GetDisplaySpeedrunHub()
         if cur then
             self:ToggleHubChecked(cur.hubKey, true)
         end
@@ -1992,8 +3089,8 @@ function FR:CreateSpeedrunHUD()
     hud.checkBtn = checkBtn
 
     local sweepBtn = wm:CreateControl("$(parent)_SweepBtn", hud, CT_BUTTON)
-    sweepBtn:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -8)
-    sweepBtn:SetDimensions(90, 26)
+    sweepBtn:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -38)
+    sweepBtn:SetDimensions(112, 26)
     sweepBtn:SetFont("ZoFontGameSmall")
     sweepBtn:SetText("Sweep")
     if self.StyleTactileButton then
@@ -2004,6 +3101,8 @@ function FR:CreateSpeedrunHUD()
             hoverEdge = { 0.40, 0.85, 1.00, 1.0 },
             normalTextColor = { 0.75, 0.90, 1.0, 1 },
             hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Tamriel Kiosk Sweep",
+            tooltipText = "Start or stop the Guild Finder & Guild ID Probe sweep to eliminate owned stalls.",
         })
     end
     sweepBtn:SetHandler("OnClicked", function()
@@ -2011,13 +3110,128 @@ function FR:CreateSpeedrunHUD()
     end)
     hud.sweepBtn = sweepBtn
 
+    -- Toggle Row 2 (Auto-Port at Wayshrines, Co-op Prober, 3D In-World Guidance)
+    local autoPortBtn = wm:CreateControl("$(parent)_AutoPortBtn", hud, CT_BUTTON)
+    autoPortBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
+    autoPortBtn:SetDimensions(136, 24)
+    autoPortBtn:SetFont("ZoFontGameSmall")
+    autoPortBtn:SetText("Auto-Port: OFF")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(autoPortBtn, {
+            tooltipTitle = "Auto-Port on Wayshrine Open",
+            tooltipText = "When ON, walking up to any Wayshrine automatically recalls to your next Speedrun stop (pauses if a Vacant stall is flagged).",
+        })
+    end
+    autoPortBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local nxt = not (self.savedVars.settings.speedrunAutoPortOnShrine == true)
+        self.savedVars.settings.speedrunAutoPortOnShrine = nxt
+        self:PrintChat("Speedrun Auto-Port on Wayshrine: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+        self:UpdateSpeedrunHUD(true)
+    end)
+    hud.autoPortBtn = autoPortBtn
+
+    local coopBtn = wm:CreateControl("$(parent)_CoopBtn", hud, CT_BUTTON)
+    coopBtn:SetAnchor(LEFT, autoPortBtn, RIGHT, 4, 0)
+    coopBtn:SetDimensions(136, 24)
+    coopBtn:SetFont("ZoFontGameSmall")
+    coopBtn:SetText("Co-op: ON")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(coopBtn, {
+            tooltipTitle = "Co-op Look-Ahead Prober",
+            tooltipText = "Continuously probes Outlaws Refuges & #6+ downstream stops in the background to shrink your checklist while you run!",
+        })
+    end
+    coopBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local cur = (self.savedVars.settings.speedrunCoopProbe ~= false)
+        local nxt = not cur
+        self.savedVars.settings.speedrunCoopProbe = nxt
+        if nxt then
+            self:EnsureCoopSpeedrunProbe()
+        elseif self.kioskSweepState and self.kioskSweepState.active and self.kioskSweepState.isSilent and self.StopKioskSweep then
+            self:StopKioskSweep("paused by Co-op toggle")
+        end
+        self:UpdateSpeedrunHUD(true)
+    end)
+    hud.coopBtn = coopBtn
+
+    local nav3dBtn = wm:CreateControl("$(parent)_Nav3dBtn", hud, CT_BUTTON)
+    nav3dBtn:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -8)
+    nav3dBtn:SetDimensions(136, 24)
+    nav3dBtn:SetFont("ZoFontGameSmall")
+    nav3dBtn:SetText("3D Nav: ON")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(nav3dBtn, {
+            tooltipTitle = "In-World 3D Navigation Arrow",
+            tooltipText = "Projects a floating 3D direction arrow in front of your character and marks learned stall locations.",
+        })
+    end
+    nav3dBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local cur = (self.savedVars.settings.speedrun3dNav ~= false)
+        self.savedVars.settings.speedrun3dNav = not cur
+        if not self.savedVars.settings.speedrun3dNav then
+            self:HideSpeedrun3DNav()
+        else
+            self:UpdateSpeedrunGPS()
+        end
+        self:UpdateSpeedrunHUD(true)
+    end)
+    hud.nav3dBtn = nav3dBtn
+
     self.speedrunHud = hud
-    if ZO_HUDFadeSceneFragment then
+    if ZO_SimpleSceneFragment then
+        self.speedrunHudFragment = ZO_SimpleSceneFragment:New(hud)
+    elseif ZO_HUDFadeSceneFragment then
         self.speedrunHudFragment = ZO_HUDFadeSceneFragment:New(hud)
     end
     hud:SetHandler("OnEffectivelyShown", function()
         self:UpdateSpeedrunHUD()
+        self:StartSpeedrunGPSLoop()
     end)
+    hud:SetHandler("OnEffectivelyHidden", function()
+        self:StopSpeedrunGPSLoop()
+    end)
+end
+
+function FR:UpdateSpeedrunHudSweepButton()
+    local hud = self.speedrunHud
+    if not hud or not hud.sweepBtn then return end
+    local st = self.kioskSweepState
+    local isCoopOn = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)
+
+    if st and st.active then
+        if st.pausedForZoning then
+            hud.sweepBtn:SetText("Zoning...")
+        elseif st.phase == "guild_finder" then
+            hud.sweepBtn:SetText(string.format("Sweep %d/%d", st.passIndex or 0, st.totalPasses or 0))
+        elseif st.phase == "guild_probe" then
+            hud.sweepBtn:SetText(string.format("Probe %d/%d", st.probeIndex or 0, st.totalProbes or 0))
+        else
+            hud.sweepBtn:SetText("Sweeping...")
+        end
+    else
+        hud.sweepBtn:SetText("Sweep")
+    end
+
+    if hud.coopLbl then
+        if not isCoopOn then
+            hud.coopLbl:SetText("|c777777Co-op Recon: OFF (click Co-op toggle below to resume background probing)|r")
+        elseif st and st.active and st.pausedForZoning then
+            hud.coopLbl:SetText(string.format("|cFFAA00Co-op #6+:|r Paused for loading screen • Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
+        elseif st and st.active and st.phase == "guild_probe" then
+            hud.coopLbl:SetText(string.format("|c00FFCCCo-op #6+:|r Probing %d/%d (%s) • Cleared: |c59E08A%d|r",
+                st.probeIndex or 0, st.totalProbes or 0, TruncateGpsLabel(st.currentGuildName or "...", 18), self._coopStopsCleared or 0))
+        elseif st and st.active and st.phase == "guild_finder" then
+            hud.coopLbl:SetText(string.format("|c00FFCCSweep 1/2:|r %s (%d mapped) • Co-op queued next",
+                st.currentPassLabel or "Guild Finder", st.kiosksHarvested or 0))
+        elseif self._trickleProbePending then
+            hud.coopLbl:SetText(string.format("|c59E08ACo-op #6+:|r Next look-ahead batch in 12s • Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
+        else
+            hud.coopLbl:SetText(string.format("|c88AACC%s:|r Ready • Cleared: |c59E08A%d|r stops", "Co-op #6+", self._coopStopsCleared or 0))
+        end
+    end
 end
 
 function FR:UpdateSpeedrunHUD(skipCollect)
@@ -2025,6 +3239,24 @@ function FR:UpdateSpeedrunHUD(skipCollect)
     local hud = self.speedrunHud
     if not skipCollect then
         self:CollectSpeedrunData()
+    end
+    self:UpdateSpeedrunHudSweepButton()
+
+    local settings = (self.savedVars and self.savedVars.settings) or {}
+    if hud.autoPortBtn then
+        local on = (settings.speedrunAutoPortOnShrine == true)
+        hud.autoPortBtn:SetText(on and "Auto-Port: ON" or "Auto-Port: OFF")
+        StyleHudToggleButton(self, hud.autoPortBtn, on, { 0.25, 0.92, 0.55 })
+    end
+    if hud.coopBtn then
+        local on = (settings.speedrunCoopProbe ~= false)
+        hud.coopBtn:SetText(on and "Co-op: ON" or "Co-op: OFF")
+        StyleHudToggleButton(self, hud.coopBtn, on, { 0.0, 0.88, 0.90 })
+    end
+    if hud.nav3dBtn then
+        local on = (settings.speedrun3dNav ~= false)
+        hud.nav3dBtn:SetText(on and "3D Nav: ON" or "3D Nav: OFF")
+        StyleHudToggleButton(self, hud.nav3dBtn, on, { 0.95, 0.72, 0.20 })
     end
 
     local stats = self.speedrunStats or {}
@@ -2037,48 +3269,97 @@ function FR:UpdateSpeedrunHUD(skipCollect)
     hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/%d|r  |  Open: |c59E08A%d|r",
         missTxt, stats.verifiedWeekCount or 0, totalDir, stats.vacantTotal or 0))
 
-    local hub = self:GetNextSpeedrunHub()
+    local hub, isTarget = self:GetDisplaySpeedrunHub()
     if not hub then
+        hud.stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
         hud.hubTitle:SetText("|c59E08AChecklist Complete!|r")
         hud.stallsLbl:SetText("All filtered stops checked off or verified owned.")
         hud.routeLbl:SetText("Click Checklist -> Reset Checks to run another pass.")
         hud.hintLbl:SetText("")
         hud.portBtn:SetText("No Stops Left")
+        hud.portBtn:SetEnabled(false)
+        if hud.checkBtn then hud.checkBtn:SetText("Checked / Skip") end
+        self:UpdateSpeedrunGPS()
         return
     end
 
+    local hasArrived = (isTarget and self._speedrunArrivedHubKey == hub.hubKey)
+
     if hub.vacantStalls > 0 then
         hud.stopBox:SetEdgeColor(0.25, 0.95, 0.45, 1.0)
-        hud.hubTitle:SetText(string.format("|c59E08A* HIRE NOW #%d: %s|r |cAAAAAA(%s)|r",
-            hub.rank or 1, hub.city or "?", hub.zone or "?"))
+        if hasArrived then
+            hud.hubTitle:SetText(string.format("|c59E08A* VACANT FOUND: %s|r |cAAAAAA(%s)|r",
+                hub.city or "?", hub.zone or "?"))
+        else
+            hud.hubTitle:SetText(string.format("|c59E08A* HIRE NOW #%d: %s|r |cAAAAAA(%s)|r",
+                hub.rank or 1, hub.city or "?", hub.zone or "?"))
+        end
     else
-        hud.stopBox:SetEdgeColor(0.45, 0.35, 0.18, 0.85)
-        hud.hubTitle:SetText(string.format("|cFFD700#%d %s|r |cAAAAAA(%s)|r  %s",
-            hub.rank or 1, hub.city or "?", hub.zone or "?", hub.topReasonTag or ""))
+        hud.stopBox:SetEdgeColor(hasArrived and 0.0 or 0.45, hasArrived and 0.85 or 0.35, hasArrived and 0.75 or 0.18, 0.90)
+        if hasArrived then
+            hud.hubTitle:SetText(string.format("|c00FFCC[AT STOP]|r |cFFD700%s|r |cAAAAAA(%s)|r  %s",
+                hub.city or "?", hub.zone or "?", hub.topReasonTag or ""))
+        else
+            hud.hubTitle:SetText(string.format("|cFFD700#%d %s|r |cAAAAAA(%s)|r  %s",
+                hub.rank or 1, hub.city or "?", hub.zone or "?", hub.topReasonTag or ""))
+        end
     end
 
     hud.stallsLbl:SetText(string.format("Stalls (%d/%d open): |cFFFFFF%s|r",
         #(hub.candidates or {}), hub.totalStalls or 0, hub.candidatePreview or ""))
 
     local tp = hub.teleport or {}
-    hud.routeLbl:SetText(string.format("Port: %s", tp.label or "None"))
+    local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
+    hud.routeLbl:SetText(string.format("Port: %s%s", tp.label or "None", costTag))
     hud.hintLbl:SetText(tp.hint or hub.topReasonDetail or "")
-    hud.portBtn:SetText(tp.kind == "locked" and "Port Locked" or string.format("Port -> %s", hub.city or "Stop"))
+
+    if hasArrived then
+        local nextAfter = self:GetNextSpeedrunHubAfter(hub.hubKey)
+        hud.portBtn:SetEnabled(true)
+        hud.portBtn:SetText(nextAfter and string.format("Next -> %s", nextAfter.city or "Stop") or "Finish Stop")
+        if hud.checkBtn then hud.checkBtn:SetText("Mark Done") end
+    else
+        hud.portBtn:SetEnabled(tp.kind ~= "locked")
+        hud.portBtn:SetText(tp.kind == "locked" and "Port Locked" or string.format("Port -> %s", hub.city or "Stop"))
+        if hud.checkBtn then hud.checkBtn:SetText("Checked / Skip") end
+    end
+    self:UpdateSpeedrunGPS()
+end
+
+local function AttachSpeedrunHudScenes(fragment)
+    SafeAddSpeedrunFragment(HUD_SCENE, fragment)
+    SafeAddSpeedrunFragment(HUD_UI_SCENE, fragment)
+    SafeAddSpeedrunFragment(WORLD_MAP_SCENE, fragment)
+    SafeAddSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
+end
+
+local function DetachSpeedrunHudScenes(fragment)
+    SafeRemoveSpeedrunFragment(HUD_SCENE, fragment)
+    SafeRemoveSpeedrunFragment(HUD_UI_SCENE, fragment)
+    SafeRemoveSpeedrunFragment(WORLD_MAP_SCENE, fragment)
+    SafeRemoveSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
+end
+
+local function IsInSpeedrunHudVisibleScene()
+    if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing then return true end
+    return SCENE_MANAGER:IsShowing("hud")
+        or SCENE_MANAGER:IsShowing("hudui")
+        or SCENE_MANAGER:IsShowing("worldMap")
+        or SCENE_MANAGER:IsShowing("gamepad_worldMap")
 end
 
 function FR:ShowSpeedrunHUD()
     self:CreateSpeedrunHUD()
     if not self.speedrunHud then return end
     self._speedrunHudEnabled = true
-    SafeAddSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
-    SafeAddSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
-    local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
-        or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
-    if inHudScene then
+    AttachSpeedrunHudScenes(self.speedrunHudFragment)
+    self:EnsureCoopSpeedrunProbe()
+    if IsInSpeedrunHudVisibleScene() then
         local wasHidden = self.speedrunHud:IsHidden()
         self.speedrunHud:SetHidden(false)
         if not wasHidden then
             self:UpdateSpeedrunHUD()
+            self:StartSpeedrunGPSLoop()
         end
     else
         self.speedrunHud:SetHidden(true)
@@ -2092,28 +3373,27 @@ function FR:ToggleSpeedrunHUD(forceState)
     local show = (forceState ~= nil) and (forceState == true) or (not isActive)
     self._speedrunHudEnabled = show
     if show then
-        SafeAddSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
-        SafeAddSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
+        AttachSpeedrunHudScenes(self.speedrunHudFragment)
         -- Enable cursor mode when toggled via keybind while in world camera mode so buttons are clickable
         if forceState == nil and SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
             if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing or SCENE_MANAGER:IsShowing("hud") then
                 SetGameCameraUIMode(true)
             end
         end
-        local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
-            or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
-        if inHudScene then
+        self:EnsureCoopSpeedrunProbe()
+        if IsInSpeedrunHudVisibleScene() then
             local wasHidden = self.speedrunHud:IsHidden()
             self.speedrunHud:SetHidden(false)
             if not wasHidden then
                 self:UpdateSpeedrunHUD()
+                self:StartSpeedrunGPSLoop()
             end
         else
             self.speedrunHud:SetHidden(true)
         end
     else
-        SafeRemoveSpeedrunFragment(HUD_SCENE, self.speedrunHudFragment)
-        SafeRemoveSpeedrunFragment(HUD_UI_SCENE, self.speedrunHudFragment)
+        DetachSpeedrunHudScenes(self.speedrunHudFragment)
+        self:StopSpeedrunGPSLoop()
         self.speedrunHud:SetHidden(true)
     end
 end
@@ -2121,4 +3401,29 @@ end
 function FR:InitializeSpeedrunEngine()
     self:EnsureSpeedrunState()
     self:CreateSpeedrunHUD()
+
+    if EVENT_START_FAST_TRAVEL_INTERACTION then
+        EVENT_MANAGER:RegisterForEvent(self.name .. "_SpeedrunShrineStart", EVENT_START_FAST_TRAVEL_INTERACTION, function(eventCode, nodeIndex)
+            self:OnFastTravelInteractionStart(eventCode, nodeIndex)
+        end)
+    end
+    if EVENT_END_FAST_TRAVEL_INTERACTION then
+        EVENT_MANAGER:RegisterForEvent(self.name .. "_SpeedrunShrineEnd", EVENT_END_FAST_TRAVEL_INTERACTION, function()
+            self:OnFastTravelInteractionEnd()
+        end)
+    end
+    if EVENT_PLAYER_DEACTIVATED then
+        EVENT_MANAGER:RegisterForEvent(self.name .. "_SpeedrunZoneLeave", EVENT_PLAYER_DEACTIVATED, function()
+            self._speedrunMapPinCache = nil
+            self:HideSpeedrun3DNav()
+        end)
+    end
+    if CALLBACK_MANAGER and CALLBACK_MANAGER.RegisterCallback then
+        CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function()
+            self._speedrunMapPinCache = nil
+            if self._speedrunHudEnabled then
+                self:UpdateSpeedrunGPS()
+            end
+        end)
+    end
 end
