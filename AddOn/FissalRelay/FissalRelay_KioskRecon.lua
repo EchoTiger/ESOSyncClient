@@ -1085,10 +1085,302 @@ function FR:ResolveCanonicalKiosk(rawTrader, rawCity, rawZone)
     }
 end
 
+local function StripVacancyProvenanceTag(rawSource)
+    local src = tostring(rawSource or "")
+    local embeddedTs = tonumber(string.match(src, "%[PostFlipVacant@(%d+)%]"))
+    local base = src:gsub("%s*%[PostFlipVacant@%d+%]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    return base, embeddedTs
+end
+FR.StripVacancyProvenanceTag = StripVacancyProvenanceTag
+
+local function FormatVacancyDurationShort(sec)
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    if sec < 60 then return string.format("%ds", sec) end
+    if sec < 3600 then return string.format("%dm", math.floor(sec / 60 + 0.5)) end
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    return (m > 0) and string.format("%dh %dm", h, m) or string.format("%dh", h)
+end
+FR.FormatVacancyDurationShort = FormatVacancyDurationShort
+
+function FR:MakePostFlipVacancyKey(weekStart, canonicalTrader)
+    return string.format("%d|%s", tonumber(weekStart) or 0, tostring(canonicalTrader or ""))
+end
+
+function FR:EnsurePostFlipVacanciesTable()
+    if not self.savedVars then return nil, 0 end
+    if type(self.savedVars.postFlipVacancies) ~= "table" then
+        self.savedVars.postFlipVacancies = {}
+    end
+    local nowTs = GetTimeStamp and GetTimeStamp() or 0
+    local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(nowTs) or 0
+    return self.savedVars.postFlipVacancies, curWeekStart
+end
+
+function FR:LookupPriorWeekHolderForTrader(canonicalTrader, curWeekStart)
+    if not canonicalTrader or canonicalTrader == "" then return "", 0 end
+    local rIntel = (self.KioskResetIntel and self.KioskResetIntel[canonicalTrader]) or nil
+    if rIntel and type(rIntel.pg) == "string" and rIntel.pg ~= "" then
+        local pgLower = string.lower(rIntel.pg)
+        if pgLower ~= "vacant" and pgLower ~= "none" and pgLower ~= "available trader kiosk" and tonumber(rIntel.pgId) ~= 536021 then
+            return rIntel.pg, tonumber(rIntel.pgId) or 0
+        end
+    end
+    if self.savedVars and self.savedVars.kiosks and self.savedVars.kiosks[canonicalTrader] then
+        local obs = self.savedVars.kiosks[canonicalTrader]
+        local ts = tonumber(obs.timestamp) or 0
+        if curWeekStart > 0 and ts > 0 and ts < curWeekStart and ts >= (curWeekStart - 10 * 86400) then
+            local gLower = string.lower(obs.guildName or "")
+            if gLower ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and tonumber(obs.guildId) ~= 536021 then
+                return obs.guildName, tonumber(obs.guildId) or 0
+            end
+        end
+    end
+    return "", 0
+end
+
+function FR:LookupDisplacedPriorStallForGuild(guildId, guildName)
+    local numId = tonumber(guildId) or 0
+    local targetLower = string.lower(CleanEsoString(guildName or ""))
+    if numId <= 0 and targetLower == "" then return nil end
+    if type(self.KioskResetIntel) ~= "table" then return nil end
+
+    for traderName, info in pairs(self.KioskResetIntel) do
+        if type(info) == "table" then
+            local pgId = tonumber(info.pgId) or 0
+            local pgLower = string.lower(CleanEsoString(info.pg or ""))
+            if (numId > 0 and pgId == numId) or (targetLower ~= "" and pgLower == targetLower) then
+                local dir = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[traderName]) or {}
+                return {
+                    trader = traderName,
+                    city = dir.city or "Tamriel",
+                    zone = dir.zone or "TAMRIEL",
+                    tenure = tonumber(info.pt) or 1,
+                }
+            end
+        end
+    end
+    return nil
+end
+
+function FR:GetPostFlipVacancyRecord(canonicalTrader, weekStart)
+    local tbl, curWeek = self:EnsurePostFlipVacanciesTable()
+    if not tbl or not canonicalTrader then return nil end
+    local wk = tonumber(weekStart) or curWeek
+    if wk <= 0 then return nil end
+    return tbl[self:MakePostFlipVacancyKey(wk, canonicalTrader)]
+end
+
+function FR:RecordPostFlipVacancyConfirmed(resolved, obsTs, sourceTag, observedBy)
+    if not resolved or not resolved.trader then return nil, false end
+    local tbl, curWeekStart = self:EnsurePostFlipVacanciesTable()
+    if not tbl or curWeekStart <= 0 then return nil, false end
+    local ts = tonumber(obsTs) or (GetTimeStamp and GetTimeStamp() or 0)
+    if ts < curWeekStart then return nil, false end
+
+    local baseSrc = StripVacancyProvenanceTag(sourceTag or "Scouted")
+    if baseSrc == "Guild Finder Sweep" or baseSrc == "Guild ID Probe" or baseSrc == "Owned Guild Stall" or baseSrc == "Owned Ledger" then
+        return nil, false
+    end
+
+    local vKey = self:MakePostFlipVacancyKey(curWeekStart, resolved.trader)
+    local existing = tbl[vKey]
+    local isFirstConfirm = (existing == nil)
+    local priorGuildName, priorGuildId = self:LookupPriorWeekHolderForTrader(resolved.trader, curWeekStart)
+    if existing and existing.priorGuildName and existing.priorGuildName ~= "" then
+        priorGuildName = existing.priorGuildName
+        priorGuildId = tonumber(existing.priorGuildId) or priorGuildId
+    end
+
+    -- Guard against overwriting a newer confirmed claim with an older cached vacant timestamp
+    if existing and existing.status == "claimed" and (tonumber(existing.claimedAt) or 0) > ts then
+        existing.firstVacantAt = math.min(tonumber(existing.firstVacantAt) or ts, ts)
+        existing.vacancyDurationSec = math.max(0, (tonumber(existing.claimedAt) or ts) - existing.firstVacantAt)
+        return existing, false
+    end
+
+    local firstAt = existing and math.min(tonumber(existing.firstVacantAt) or ts, ts) or ts
+    local lastAt = existing and math.max(tonumber(existing.lastVacantAt) or ts, ts) or ts
+    local rec = existing or {}
+    rec.weekStart = curWeekStart
+    rec.trader = resolved.trader
+    rec.city = resolved.city
+    rec.zone = resolved.zone
+    rec.isOutlaw = (resolved.isOutlaw == true)
+    rec.status = "vacant"
+    rec.firstVacantAt = firstAt
+    rec.lastVacantAt = lastAt
+    rec.vacantObservedBy = (existing and existing.vacantObservedBy and existing.vacantObservedBy ~= "" and existing.vacantObservedBy)
+        or observedBy or (GetDisplayName and GetDisplayName()) or "Scout"
+    rec.vacantSource = (existing and existing.vacantSource and existing.vacantSource ~= "" and existing.vacantSource) or baseSrc
+    rec.vacantSightings = (tonumber(existing and existing.vacantSightings) or 0) + (isFirstConfirm and 1 or 0)
+    rec.priorGuildName = priorGuildName
+    rec.priorGuildId = priorGuildId
+    tbl[vKey] = rec
+    return rec, isFirstConfirm
+end
+
+function FR:RecordPostFlipVacancyClaimed(resolved, guildId, guildName, obsTs, sourceTag, observedBy, fallbackFirstVacantAt)
+    if not resolved or not resolved.trader then return nil, false end
+    local cleanName = CleanEsoString(guildName or "")
+    local numId = tonumber(guildId) or 0
+    if cleanName == "" or string.lower(cleanName) == "vacant" or string.lower(cleanName) == "available trader kiosk" or numId == 536021 then
+        return nil, false
+    end
+
+    local tbl, curWeekStart = self:EnsurePostFlipVacanciesTable()
+    if not tbl or curWeekStart <= 0 then return nil, false end
+    local ts = tonumber(obsTs) or (GetTimeStamp and GetTimeStamp() or 0)
+    if ts < curWeekStart then return nil, false end
+
+    local baseSrc, embeddedVacantTs = StripVacancyProvenanceTag(sourceTag or "Recon")
+    local vKey = self:MakePostFlipVacancyKey(curWeekStart, resolved.trader)
+    local rec = tbl[vKey]
+
+    local seedVacantTs = tonumber(fallbackFirstVacantAt) or embeddedVacantTs or 0
+    if not rec and seedVacantTs >= curWeekStart and seedVacantTs <= ts then
+        local priorName, priorId = self:LookupPriorWeekHolderForTrader(resolved.trader, curWeekStart)
+        rec = {
+            weekStart = curWeekStart,
+            trader = resolved.trader,
+            city = resolved.city,
+            zone = resolved.zone,
+            isOutlaw = (resolved.isOutlaw == true),
+            status = "vacant",
+            firstVacantAt = seedVacantTs,
+            lastVacantAt = seedVacantTs,
+            vacantObservedBy = observedBy or (GetDisplayName and GetDisplayName()) or "Scout",
+            vacantSource = "Post-Flip Recon",
+            vacantSightings = 1,
+            priorGuildName = priorName,
+            priorGuildId = priorId,
+        }
+        tbl[vKey] = rec
+    end
+
+    if not rec then return nil, false end
+
+    local alreadySameClaimer = (rec.status == "claimed")
+        and (string.lower(rec.claimedByGuildName or "") == string.lower(cleanName))
+    local firstVacantAt = math.min(tonumber(rec.firstVacantAt) or ts, ts)
+    local claimTs = (alreadySameClaimer and tonumber(rec.claimedAt) and tonumber(rec.claimedAt) >= firstVacantAt)
+        and tonumber(rec.claimedAt)
+        or ts
+
+    rec.firstVacantAt = firstVacantAt
+    rec.status = "claimed"
+    rec.claimedByGuildId = numId
+    rec.claimedByGuildName = cleanName
+    rec.claimedAt = claimTs
+    rec.claimedObservedBy = (alreadySameClaimer and rec.claimedObservedBy) or observedBy or (GetDisplayName and GetDisplayName()) or "Recon"
+    rec.claimSource = (alreadySameClaimer and rec.claimSource) or baseSrc
+    rec.vacancyDurationSec = math.max(0, claimTs - firstVacantAt)
+    rec.lostAuctionBids = true
+
+    local displaced = self:LookupDisplacedPriorStallForGuild(numId, cleanName)
+    if displaced and displaced.trader ~= resolved.trader then
+        rec.displacedFromTrader = displaced.trader
+        rec.displacedFromCity = displaced.city
+        rec.displacedFromZone = displaced.zone
+    end
+
+    return rec, (not alreadySameClaimer)
+end
+
+function FR:GetCurrentWeekVacancySummary()
+    local tbl, curWeekStart = self:EnsurePostFlipVacanciesTable()
+    local summary = {
+        weekStart = curWeekStart,
+        totalLogged = 0,
+        openNowCount = 0,
+        claimedCount = 0,
+        records = {},
+        byTrader = {},
+    }
+    if not tbl or curWeekStart <= 0 then return summary end
+
+    local liveKiosks = (self.savedVars and self.savedVars.kiosks) or {}
+    for _, rec in pairs(tbl) do
+        if type(rec) == "table" and tonumber(rec.weekStart) == curWeekStart and rec.trader then
+            -- Cross-check live savedVars.kiosks in case a sweep recorded an owner before vacancy table synced
+            local liveObs = liveKiosks[rec.trader]
+            if rec.status ~= "claimed" and liveObs and (tonumber(liveObs.timestamp) or 0) >= (tonumber(rec.firstVacantAt) or curWeekStart) then
+                local gName = CleanEsoString(liveObs.guildName or "")
+                local gLower = string.lower(gName)
+                local gId = tonumber(liveObs.guildId) or 0
+                if gName ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and gId ~= 536021 then
+                    local dir = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[rec.trader]) or {}
+                    self:RecordPostFlipVacancyClaimed(
+                        { trader = rec.trader, city = rec.city or dir.city, zone = rec.zone or dir.zone, isOutlaw = rec.isOutlaw },
+                        gId, gName, tonumber(liveObs.timestamp) or curWeekStart, liveObs.source or "Recon", liveObs.observedBy
+                    )
+                end
+            end
+
+            summary.totalLogged = summary.totalLogged + 1
+            if rec.status == "claimed" then
+                summary.claimedCount = summary.claimedCount + 1
+            else
+                summary.openNowCount = summary.openNowCount + 1
+            end
+            summary.byTrader[rec.trader] = rec
+            table.insert(summary.records, rec)
+        end
+    end
+
+    table.sort(summary.records, function(a, b)
+        local aOpen = (a.status ~= "claimed") and 1 or 0
+        local bOpen = (b.status ~= "claimed") and 1 or 0
+        if aOpen ~= bOpen then return aOpen > bOpen end
+        local ta = tonumber(a.claimedAt or a.lastVacantAt or a.firstVacantAt) or 0
+        local tb = tonumber(b.claimedAt or b.lastVacantAt or b.firstVacantAt) or 0
+        if ta ~= tb then return ta > tb end
+        return tostring(a.trader or "") < tostring(b.trader or "")
+    end)
+
+    return summary
+end
+
+function FR:PrintPostFlipVacancyReport()
+    local sum = self:GetCurrentWeekVacancySummary()
+    self.PrintChat(string.format(
+        "|cFF9900=== Post-Flip Empty Kiosk Intel ===|r Total Confirmed Empty: |cFFD700%d|r  •  Still Open: |c59E08A%d|r  •  Claimed Later: |c00FFCC%d|r",
+        sum.totalLogged, sum.openNowCount, sum.claimedCount
+    ))
+    if #sum.records == 0 then
+        self.PrintChat("No confirmed post-flip empty kiosks logged yet for this trade week. Run Flip Speedrun (Data Recon mode) or aim at open traders!")
+        return
+    end
+    for i = 1, math.min(25, #sum.records) do
+        local r = sum.records[i]
+        if r.status == "claimed" then
+            local dispTxt = (r.displacedFromTrader and r.displacedFromTrader ~= "")
+                and string.format(" [lost prior stall %s, %s]", r.displacedFromTrader, r.displacedFromCity or "?")
+                or ""
+            self.PrintChat(string.format(
+                "  |cFF9900⚑ CLAIMED:|r |cFFFFFF%s|r (%s, %s) -> |c00FFCC%s|r after %s open |cFFAA33(lost Tuesday bids%s)|r",
+                r.trader or "?", r.city or "?", r.zone or "?", r.claimedByGuildName or "Guild",
+                FormatVacancyDurationShort(r.vacancyDurationSec), dispTxt
+            ))
+        else
+            local priorTxt = (r.priorGuildName and r.priorGuildName ~= "")
+                and string.format(" (Prior: %s)", r.priorGuildName)
+                or ""
+            self.PrintChat(string.format(
+                "  |c59E08A★ OPEN NOW:|r |cFFD700%s|r in |c00FFCC%s|r (%s)%s",
+                r.trader or "?", r.city or "?", r.zone or "?", priorTxt
+            ))
+        end
+    end
+    if #sum.records > 25 then
+        self.PrintChat(string.format("  ...and %d more! Type |cFF9900/fr vacant ui|r to inspect all in Recon Vault.", #sum.records - 25))
+    end
+end
+
 function FR:NormalizeKioskGuildName(rawGuildName, guildId, sourceTag)
     local cleaned = CleanEsoString(rawGuildName)
     local numGuildId = tonumber(guildId) or 0
-    local src = tostring(sourceTag or "")
+    local src = StripVacancyProvenanceTag(sourceTag)
 
     -- Positive guildId or guild-attribute source guarantees an active owning guild (e.g., guild 536021 "Available Trader Kiosk")
     if numGuildId > 0 or src == "Guild Finder Sweep" or src == "Guild ID Probe" or src == "Owned Guild Stall" or src == "Owned Ledger" then
@@ -1157,10 +1449,32 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
     local prevObs = self.savedVars.kiosks[resolved.trader]
     local nowTs = GetTimeStamp()
     local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(nowTs) or 0
+    local baseSourceTag, embeddedVacantTs = StripVacancyProvenanceTag(sourceTag or "Scouted")
+    local observerName = GetDisplayName()
     local isNewOrChanged = not prevObs or (prevObs.guildName ~= guildName)
     local isWeekPromoted = not prevObs or ((tonumber(prevObs.timestamp) or 0) < curWeekStart)
 
-    if prevObs and not isNewOrChanged then
+    -- Track Post-Flip Confirmed Empty Spaces & Subsequent Guild Claims (Lost-Bid Telemetry)
+    local postFlipClaimRec, isNewlyClaimedVacancy = nil, false
+    if curWeekStart > 0 and nowTs >= curWeekStart then
+        if guildName == "Vacant" then
+            self:RecordPostFlipVacancyConfirmed(resolved, nowTs, baseSourceTag, observerName)
+        else
+            local fallbackVacantTs = embeddedVacantTs
+            if not fallbackVacantTs and prevObs and (tonumber(prevObs.timestamp) or 0) >= curWeekStart then
+                if prevObs.guildName == "Vacant" then
+                    fallbackVacantTs = tonumber(prevObs.firstVacantAt) or tonumber(prevObs.timestamp)
+                elseif tonumber(prevObs.firstVacantAt) and tonumber(prevObs.firstVacantAt) >= curWeekStart then
+                    fallbackVacantTs = tonumber(prevObs.firstVacantAt)
+                end
+            end
+            postFlipClaimRec, isNewlyClaimedVacancy = self:RecordPostFlipVacancyClaimed(
+                resolved, cleanGuildId, guildName, nowTs, baseSourceTag, observerName, fallbackVacantTs
+            )
+        end
+    end
+
+    if prevObs and not isNewOrChanged and not isNewlyClaimedVacancy then
         local prevTs = tonumber(prevObs.timestamp) or 0
         if prevTs >= curWeekStart
             and prevObs.x and prevObs.x ~= "0.0000"
@@ -1190,6 +1504,15 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
     local xStr = xCoord and string.format("%.4f", tonumber(xCoord) or 0) or (prevObs and prevObs.x) or "0.0000"
     local yStr = yCoord and string.format("%.4f", tonumber(yCoord) or 0) or (prevObs and prevObs.y) or "0.0000"
 
+    local activeVacRec = (curWeekStart > 0) and self:GetPostFlipVacancyRecord(resolved.trader, curWeekStart) or nil
+    local storedSource = baseSourceTag
+    local firstVacantTs = activeVacRec and tonumber(activeVacRec.firstVacantAt) or nil
+    if postFlipClaimRec and firstVacantTs and firstVacantTs > 0 then
+        -- Embed compact post-flip vacancy provenance in `source` so RedfurSync's streaming C# lexer
+        -- transmits the vacancy->claim transition even before full SavedVariables upload!
+        storedSource = string.format("%s [PostFlipVacant@%d]", baseSourceTag, firstVacantTs)
+    end
+
     self._kioskTelemetryCache = nil
     self.savedVars.kiosks[resolved.trader] = {
         trader = resolved.trader,
@@ -1200,8 +1523,10 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
         x = xStr,
         y = yStr,
         timestamp = nowTs,
-        observedBy = GetDisplayName(),
-        source = sourceTag or "Scouted",
+        observedBy = observerName,
+        source = storedSource,
+        wasPostFlipVacant = (activeVacRec ~= nil) or nil,
+        firstVacantAt = firstVacantTs,
     }
 
     -- Maintain O(1) _weekGuildToTrader map so duplicate-guild eviction never scans all kiosks per record
@@ -1226,20 +1551,34 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
         end
     end
 
-    local isChangedOrPromoted = isNewOrChanged or isWeekPromoted
+    local isChangedOrPromoted = isNewOrChanged or isWeekPromoted or isNewlyClaimedVacancy
     if isChangedOrPromoted then
         self._reconDataVersion = (self._reconDataVersion or 0) + 1
         self._speedrunCache = nil
         if self.MarkHudDirty then self:MarkHudDirty() end
         if self.OnSpeedrunReconUpdated then
-            self:OnSpeedrunReconUpdated(resolved, guildName, isChangedOrPromoted, sourceTag)
+            self:OnSpeedrunReconUpdated(resolved, guildName, isChangedOrPromoted, baseSourceTag)
         end
     end
 
-    if not silent and isChangedOrPromoted and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
+    if isNewlyClaimedVacancy and postFlipClaimRec and (not self.savedVars.settings or self.savedVars.settings.announceKioskRecon ~= false) then
+        local displacedNote = (postFlipClaimRec.displacedFromTrader and postFlipClaimRec.displacedFromTrader ~= "")
+            and string.format(" (displaced from %s, %s)", postFlipClaimRec.displacedFromTrader, postFlipClaimRec.displacedFromCity or "?")
+            or ""
+        self.PrintChat(string.format(
+            "|cFF9900★ POST-FLIP CLAIM DETECTED [%s]:|r |c00FFCC%s|r took confirmed-empty |cFFD700%s|r in %s after %s open — |cFFAA33confirms %s LOST their Tuesday auction bid(s)%s!|r",
+            baseSourceTag,
+            guildName,
+            resolved.trader,
+            resolved.city,
+            FormatVacancyDurationShort(postFlipClaimRec.vacancyDurationSec),
+            guildName,
+            displacedNote
+        ))
+    elseif not silent and isChangedOrPromoted and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
         local badgeColor = (guildName == "Vacant") and "FFD700" or "00FF00"
         self.PrintChat(string.format("Kiosk Recon [%s]: %s in %s (%s) -> %s",
-            sourceTag or "Recon",
+            baseSourceTag,
             self.ColorText(resolved.trader, "FFFFFF"),
             self.ColorText(resolved.city, "00FFCC"),
             resolved.zone,
@@ -2215,11 +2554,17 @@ function FR:StartKnownGuildProbe()
         coopTailScores, coopNearIds = self:GetCoopProbeTargets()
     end
 
+    local vacSummary = self.GetCurrentWeekVacancySummary and self:GetCurrentWeekVacancySummary() or nil
+    local hasOpenVacanciesToWatch = vacSummary and (tonumber(vacSummary.openNowCount) or 0) > 0
+    local nowProbeTs = GetTimeStamp()
+
     local cachedInMemoryList = {}
     local coopTailList = {}
     local priorityUnprobedList = {}
     local standardUnprobedList = {}
     local coopNearList = {}
+    local displacedReprobeList = {}
+    st.forceNetworkReprobeIds = {}
 
     for gId, _ in pairs(knownMap) do
         local numId = tonumber(gId)
@@ -2228,9 +2573,10 @@ function FR:StartKnownGuildProbe()
             if DoesGuildDataHaveInitializedAttributes and GUILD_META_DATA_ATTRIBUTE_KIOSK then
                 alreadyCached = DoesGuildDataHaveInitializedAttributes(numId, GUILD_META_DATA_ATTRIBUTE_KIOSK)
             end
-            if alreadyCached then
+            local prevProbeTs = math.abs(tonumber(probedMap[numId]) or 0)
+            if alreadyCached and prevProbeTs == 0 then
                 table.insert(cachedInMemoryList, numId)
-            elseif not probedMap[numId] then
+            elseif prevProbeTs == 0 then
                 if coopTailScores and coopTailScores[numId] then
                     table.insert(coopTailList, numId)
                 elseif coopNearIds and coopNearIds[numId] then
@@ -2240,9 +2586,21 @@ function FR:StartKnownGuildProbe()
                 else
                     table.insert(standardUnprobedList, numId)
                 end
+            elseif hasOpenVacanciesToWatch and priorKioskHolders[numId] and (nowProbeTs - prevProbeTs) >= 600 then
+                -- Displaced prior-week kiosk holder still traderless this week: politely re-probe every >=10m
+                -- while confirmed post-flip open stalls exist so we catch unlisted 500/500 guilds claiming empty spots!
+                table.insert(displacedReprobeList, numId)
+                st.forceNetworkReprobeIds[numId] = true
             end
         end
     end
+
+    table.sort(displacedReprobeList, function(a, b)
+        local pa = math.abs(tonumber(probedMap[a]) or 0)
+        local pb = math.abs(tonumber(probedMap[b]) or 0)
+        if pa ~= pb then return pa < pb end
+        return (priorKioskHolders[a] or 0) > (priorKioskHolders[b] or 0)
+    end)
 
     table.sort(cachedInMemoryList)
     if #coopTailList > 1 then
@@ -2287,9 +2645,11 @@ function FR:StartKnownGuildProbe()
     EnqueueBucket(priorityUnprobedList)
     EnqueueBucket(standardUnprobedList)
     EnqueueBucket(coopNearList)
+    EnqueueBucket(displacedReprobeList)
 
     st.totalProbes = #st.probeQueue
-    local totalRemainingUnprobed = math.max(0, (#coopTailList + #priorityUnprobedList + #standardUnprobedList + #coopNearList) - st.totalProbes)
+    local totalEligible = #coopTailList + #priorityUnprobedList + #standardUnprobedList + #coopNearList + #displacedReprobeList
+    local totalRemainingUnprobed = math.max(0, totalEligible - st.totalProbes)
     st.remainingUnprobed = totalRemainingUnprobed
     self:UpdateSweepButtonUI()
 
@@ -2354,8 +2714,9 @@ function FR:ExecuteNextGuildProbe()
         or (type(self.ServerKnownGuilds) == "table" and self.ServerKnownGuilds[guildId] and self.ServerKnownGuilds[guildId].name)
         or ("Guild #" .. tostring(guildId))
 
+    local forceNetwork = st.forceNetworkReprobeIds and st.forceNetworkReprobeIds[guildId] == true
     local alreadyCached = false
-    if DoesGuildDataHaveInitializedAttributes and GUILD_META_DATA_ATTRIBUTE_KIOSK then
+    if not forceNetwork and DoesGuildDataHaveInitializedAttributes and GUILD_META_DATA_ATTRIBUTE_KIOSK then
         alreadyCached = DoesGuildDataHaveInitializedAttributes(guildId, GUILD_META_DATA_ATTRIBUTE_KIOSK)
     end
 
@@ -2616,6 +2977,19 @@ function FR:SyncFromAwesomeGuildStore()
                             or (localTs < curWeekStart)
                             or (localIsVacant and fleetGuildName ~= "Vacant" and fTs > localTs)
                         if shouldHydrate then
+                            if fleetGuildName == "Vacant" then
+                                self:RecordPostFlipVacancyConfirmed(resolved, fTs, fleetObs.source or "Fleet Sync", fleetObs.observedBy or "Redfur Fleet")
+                            else
+                                local fbVacTs = (localIsVacant and localTs >= curWeekStart and localTs)
+                                    or (localObs and tonumber(localObs.firstVacantAt))
+                                    or tonumber(fleetObs.firstVacantAt)
+                                    or nil
+                                self:RecordPostFlipVacancyClaimed(
+                                    resolved, fleetObs.guildId, fleetGuildName, fTs,
+                                    fleetObs.source or "Fleet Sync", fleetObs.observedBy or "Redfur Fleet", fbVacTs
+                                )
+                            end
+                            local vacRec = self:GetPostFlipVacancyRecord(resolved.trader, curWeekStart)
                             self.savedVars.kiosks[resolved.trader] = {
                                 trader = resolved.trader,
                                 guildId = (fleetGuildName == "Vacant") and 0 or (tonumber(fleetObs.guildId) or 0),
@@ -2627,6 +3001,8 @@ function FR:SyncFromAwesomeGuildStore()
                                 timestamp = fTs,
                                 observedBy = fleetObs.observedBy or "Redfur Fleet",
                                 source = fleetObs.source or "Fleet Sync",
+                                wasPostFlipVacant = (vacRec ~= nil) or nil,
+                                firstVacantAt = vacRec and tonumber(vacRec.firstVacantAt) or nil,
                             }
                             hydratedAny = true
                         end
@@ -2671,7 +3047,35 @@ function FR:InitializeKioskReconEngine()
     end
 
     -- 1. Seed known trading guilds & purge any non-directory banker NPCs from savedVars.kiosks
+    self:EnsurePostFlipVacanciesTable()
     self:SyncFromAwesomeGuildStore()
+
+    -- Prune post-flip vacancy records older than 12 weeks & backfill any current-week Vacant observations
+    if self.savedVars.postFlipVacancies then
+        local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
+        local cutoffWeek = curWeekStart - (12 * 604800)
+        for vKey, rec in pairs(self.savedVars.postFlipVacancies) do
+            if type(rec) ~= "table" or (tonumber(rec.weekStart) or 0) < cutoffWeek then
+                self.savedVars.postFlipVacancies[vKey] = nil
+            end
+        end
+        if curWeekStart > 0 and self.savedVars.kiosks then
+            for _, obs in pairs(self.savedVars.kiosks) do
+                local ts = tonumber(obs.timestamp) or 0
+                if ts >= curWeekStart and obs.trader then
+                    local res = self:ResolveCanonicalKiosk(obs.trader, obs.city, obs.zone)
+                    if res and res.matchedDirectory then
+                        local baseSrc, embVacTs = StripVacancyProvenanceTag(obs.source or "")
+                        if obs.guildName == "Vacant" and baseSrc ~= "Guild Finder Sweep" and baseSrc ~= "Guild ID Probe" then
+                            self:RecordPostFlipVacancyConfirmed(res, ts, baseSrc, obs.observedBy)
+                        elseif embVacTs and embVacTs >= curWeekStart then
+                            self:RecordPostFlipVacancyClaimed(res, obs.guildId, obs.guildName, ts, baseSrc, obs.observedBy, embVacTs)
+                        end
+                    end
+                end
+            end
+        end
+    end
 
     if self.savedVars.kiosks then
         local toNormalize = {}

@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "1.9.11"
+FR.version = "1.9.12"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -34,6 +34,7 @@ local DEFAULT_SAVED_VARS = {
     lastLinkedEventTs = {},
     sales = {},
     kiosks = {},
+    postFlipVacancies = {},
     knownTradingGuilds = {},
     nextSeq = 0,
     auditExclusions = {},
@@ -92,6 +93,7 @@ local DEFAULT_SAVED_VARS = {
             soundEffects = true,
         },
         raffleMailPos = { x = 0, y = 0 },
+        speedrunMode = "recon",
         speedrunHideRefuges = true,
         speedrunAutoPortOnShrine = false,
         speedrunCoopProbe = true,
@@ -3689,6 +3691,7 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal traders (or /fr zonenav)  - Quick-Nav 3D trail to current zone's Town / Overland / Outlaw traders.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
         PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
+        PrintChat("/fissal vacant (or /fr empty)  - Report confirmed post-flip empty stalls & guilds that claimed them.")
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
         PrintChat("/fissal ui (or /fissal hud) - Toggle floating Fissal status meter HUD.")
         PrintChat("/fissal bump (or /fissal ttc) - Open TTC guild bumper.")
@@ -3706,6 +3709,16 @@ function FR:HandleSlashCommand(arg)
             self:StartKioskSweep({ probeOnly = true })
         else
             PrintChat("Kiosk Recon Probe engine initializing...")
+        end
+    elseif cmd == "vacant" or cmd == "empty" or cmd == "open" then
+        if self.PrintPostFlipVacancyReport then
+            self:PrintPostFlipVacancyReport()
+        end
+        if string.lower(args[2] or "") == "ui" and self.ToggleConsole and self.SelectConsoleTab then
+            self.bidsSubView = "recon"
+            self.reconStatusFilter = "POSTFLIP"
+            self:ToggleConsole(true)
+            self:SelectConsoleTab(4)
         end
     elseif cmd == "speedrun" or cmd == "sr" or cmd == "flip" then
         if self.ToggleConsole and self.SelectConsoleTab then

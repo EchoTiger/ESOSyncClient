@@ -20,7 +20,7 @@ public static class LuaStreamingReader
     /// </summary>
     public static List<KioskObservation> ReadKioskObservations(string filePath)
     {
-        var (kiosks, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: false);
+        var (kiosks, _, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: false, wantVacancies: false);
         return kiosks;
     }
 
@@ -29,7 +29,7 @@ public static class LuaStreamingReader
     /// </summary>
     public static Dictionary<int, string> ReadKnownTradingGuilds(string filePath)
     {
-        var (_, guilds) = ReadFileCore(filePath, wantKiosks: false, wantKnownGuilds: true);
+        var (_, guilds, _) = ReadFileCore(filePath, wantKiosks: false, wantKnownGuilds: true, wantVacancies: false);
         return guilds;
     }
 
@@ -38,15 +38,25 @@ public static class LuaStreamingReader
     /// </summary>
     public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadKiosksAndKnownGuilds(string filePath)
     {
-        return ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true);
+        var (kiosks, guilds, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: false);
+        return (kiosks, guilds);
     }
 
-    private static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadFileCore(
-        string filePath, bool wantKiosks, bool wantKnownGuilds)
+    /// <summary>
+    /// Single-pass stream reader that extracts kiosk observations, knownTradingGuilds, and postFlipVacancies.
+    /// </summary>
+    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadKiosksKnownGuildsAndVacancies(string filePath)
+    {
+        return ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: true);
+    }
+
+    private static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadFileCore(
+        string filePath, bool wantKiosks, bool wantKnownGuilds, bool wantVacancies)
     {
         var byTrader = new Dictionary<string, KioskObservation>(StringComparer.OrdinalIgnoreCase);
+        var byVacancyKey = new Dictionary<string, PostFlipVacancyRecord>(StringComparer.OrdinalIgnoreCase);
         var guilds = new Dictionary<int, string>();
-        if (!File.Exists(filePath)) return (new List<KioskObservation>(), guilds);
+        if (!File.Exists(filePath)) return (new List<KioskObservation>(), guilds, new List<PostFlipVacancyRecord>());
 
         try
         {
@@ -63,6 +73,8 @@ public static class LuaStreamingReader
             string? line;
             bool inKiosks = false;
             bool awaitingKiosksBrace = false;
+            bool inVacancies = false;
+            bool awaitingVacanciesBrace = false;
             bool inKnownGuilds = false;
             bool awaitingKnownBrace = false;
             int depth = 0;
@@ -75,7 +87,7 @@ public static class LuaStreamingReader
                 var span = StripTrailingLineComment(line.AsSpan()).Trim();
                 if (span.IsEmpty) continue;
 
-                if (!inKiosks && !inKnownGuilds)
+                if (!inKiosks && !inKnownGuilds && !inVacancies)
                 {
                     if (awaitingKiosksBrace)
                     {
@@ -88,6 +100,21 @@ public static class LuaStreamingReader
                             pendingTraderKey = "";
                             currentTraderKey = "";
                             ProcessKioskLine(span.Slice(openIdx), ref inKiosks, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byTrader);
+                        }
+                        continue;
+                    }
+
+                    if (awaitingVacanciesBrace)
+                    {
+                        awaitingVacanciesBrace = false;
+                        int openIdx = span.IndexOf('{');
+                        if (openIdx >= 0)
+                        {
+                            inVacancies = true;
+                            depth = 0;
+                            pendingTraderKey = "";
+                            currentTraderKey = "";
+                            ProcessVacancyLine(span.Slice(openIdx), ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
                         }
                         continue;
                     }
@@ -122,6 +149,22 @@ public static class LuaStreamingReader
                             awaitingKiosksBrace = true;
                         }
                     }
+                    else if (wantVacancies && span.Contains("[\"postFlipVacancies\"]", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int openIdx = span.IndexOf('{');
+                        if (openIdx >= 0)
+                        {
+                            inVacancies = true;
+                            depth = 0;
+                            pendingTraderKey = "";
+                            currentTraderKey = "";
+                            ProcessVacancyLine(span.Slice(openIdx), ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
+                        }
+                        else
+                        {
+                            awaitingVacanciesBrace = true;
+                        }
+                    }
                     else if (wantKnownGuilds && span.Contains("[\"knownTradingGuilds\"]", StringComparison.OrdinalIgnoreCase))
                     {
                         int openIdx = span.IndexOf('{');
@@ -143,6 +186,10 @@ public static class LuaStreamingReader
                 if (inKiosks)
                 {
                     ProcessKioskLine(span, ref inKiosks, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byTrader);
+                }
+                else if (inVacancies)
+                {
+                    ProcessVacancyLine(span, ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
                 }
                 else if (inKnownGuilds)
                 {
@@ -179,7 +226,7 @@ public static class LuaStreamingReader
             System.Diagnostics.Debug.WriteLine($"[LuaStreamingReader] Error reading {filePath}: {ex.Message}");
         }
 
-        return (new List<KioskObservation>(byTrader.Values), guilds);
+        return (new List<KioskObservation>(byTrader.Values), guilds, new List<PostFlipVacancyRecord>(byVacancyKey.Values));
     }
 
     private static void ProcessKioskLine(
@@ -467,6 +514,12 @@ public static class LuaStreamingReader
         long timestamp = 0;
         if (fields.TryGetValue("timestamp", out var tsStr)) long.TryParse(tsStr, out timestamp);
 
+        long? firstVacantAt = null;
+        if (fields.TryGetValue("firstVacantAt", out var fvStr) && long.TryParse(fvStr, out var fvVal) && fvVal > 0)
+        {
+            firstVacantAt = fvVal;
+        }
+
         return new KioskObservation
         {
             Trader = trader,
@@ -479,6 +532,157 @@ public static class LuaStreamingReader
             Timestamp = timestamp,
             ObservedBy = observedBy ?? "",
             Source = source ?? "",
+            FirstVacantAt = firstVacantAt,
+        };
+    }
+
+    private static void ProcessVacancyLine(
+        ReadOnlySpan<char> span,
+        ref bool inVacancies,
+        ref int depth,
+        ref string pendingVacancyKey,
+        ref string currentVacancyKey,
+        Dictionary<string, string> currentFields,
+        Dictionary<string, PostFlipVacancyRecord> byVacancyKey)
+    {
+        if (depth == 1)
+        {
+            var keyOnLine = ExtractBracketKey(span);
+            if (!string.IsNullOrEmpty(keyOnLine))
+            {
+                pendingVacancyKey = keyOnLine;
+            }
+        }
+
+        int depthBeforeLine = depth;
+        int entryBodyStart = -1;
+
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (c == '"')
+            {
+                i = SkipLuaQuotedString(span, i);
+                continue;
+            }
+
+            if (c == '{')
+            {
+                depth++;
+                if (depth == 2)
+                {
+                    var inlineKey = ExtractBracketKey(span.Slice(0, i));
+                    currentVacancyKey = !string.IsNullOrEmpty(inlineKey) ? inlineKey : pendingVacancyKey;
+                    pendingVacancyKey = "";
+                    currentFields.Clear();
+                    entryBodyStart = i + 1;
+                }
+            }
+            else if (c == '}')
+            {
+                if (depth == 2 && !string.IsNullOrWhiteSpace(currentVacancyKey))
+                {
+                    if (entryBodyStart >= 0 && i > entryBodyStart)
+                    {
+                        ExtractInlineKeyValuePairs(span.Slice(entryBodyStart, i - entryBodyStart), currentFields);
+                        entryBodyStart = -1;
+                    }
+
+                    var rec = MaterializePostFlipVacancy(currentVacancyKey, currentFields);
+                    if (rec != null)
+                    {
+                        var mapKey = $"{rec.WeekStart}|{rec.Trader}";
+                        if (!byVacancyKey.TryGetValue(mapKey, out var prev) ||
+                            Math.Max(rec.ClaimedAt, rec.LastVacantAt) >= Math.Max(prev.ClaimedAt, prev.LastVacantAt))
+                        {
+                            byVacancyKey[mapKey] = rec;
+                        }
+                    }
+                    currentVacancyKey = "";
+                    pendingVacancyKey = "";
+                    currentFields.Clear();
+                }
+
+                depth--;
+                if (depth <= 0)
+                {
+                    inVacancies = false;
+                    depth = 0;
+                    pendingVacancyKey = "";
+                    currentVacancyKey = "";
+                    return;
+                }
+            }
+        }
+
+        if (inVacancies && depthBeforeLine == 2 && depth == 2)
+        {
+            ExtractKeyValuePair(span, currentFields);
+        }
+    }
+
+    private static PostFlipVacancyRecord? MaterializePostFlipVacancy(string key, Dictionary<string, string> fields)
+    {
+        fields.TryGetValue("trader", out var trader);
+        if (string.IsNullOrWhiteSpace(trader))
+        {
+            int pipeIdx = key.IndexOf('|');
+            trader = pipeIdx >= 0 ? key.Substring(pipeIdx + 1) : key;
+        }
+        if (string.IsNullOrWhiteSpace(trader)) return null;
+
+        long firstVacantAt = 0;
+        if (fields.TryGetValue("firstVacantAt", out var fvStr)) long.TryParse(fvStr, out firstVacantAt);
+        if (firstVacantAt <= 0) return null;
+
+        long weekStart = 0;
+        if (fields.TryGetValue("weekStart", out var wsStr)) long.TryParse(wsStr, out weekStart);
+
+        long lastVacantAt = firstVacantAt;
+        if (fields.TryGetValue("lastVacantAt", out var lvStr) && long.TryParse(lvStr, out var lvParsed) && lvParsed > firstVacantAt)
+            lastVacantAt = lvParsed;
+
+        int priorGuildId = 0;
+        if (fields.TryGetValue("priorGuildId", out var pgIdStr)) int.TryParse(pgIdStr, out priorGuildId);
+
+        long claimedAt = 0;
+        if (fields.TryGetValue("claimedAt", out var caStr)) long.TryParse(caStr, out claimedAt);
+
+        int claimedByGuildId = 0;
+        if (fields.TryGetValue("claimedByGuildId", out var cgIdStr)) int.TryParse(cgIdStr, out claimedByGuildId);
+
+        fields.TryGetValue("city", out var city);
+        fields.TryGetValue("zone", out var zone);
+        fields.TryGetValue("status", out var status);
+        fields.TryGetValue("vacantObservedBy", out var vacantObservedBy);
+        fields.TryGetValue("vacantSource", out var vacantSource);
+        fields.TryGetValue("priorGuildName", out var priorGuildName);
+        fields.TryGetValue("claimedByGuildName", out var claimedByGuildName);
+        fields.TryGetValue("claimedObservedBy", out var claimedObservedBy);
+        fields.TryGetValue("claimSource", out var claimSource);
+        fields.TryGetValue("displacedFromTrader", out var displacedFromTrader);
+        fields.TryGetValue("displacedFromCity", out var displacedFromCity);
+
+        return new PostFlipVacancyRecord
+        {
+            WeekStart = weekStart,
+            Trader = trader,
+            City = city ?? "",
+            Zone = zone ?? "",
+            Status = string.IsNullOrWhiteSpace(status) ? "vacant" : status,
+            FirstVacantAt = firstVacantAt,
+            LastVacantAt = lastVacantAt,
+            VacantObservedBy = vacantObservedBy ?? "",
+            VacantSource = vacantSource ?? "",
+            PriorGuildName = priorGuildName ?? "",
+            PriorGuildId = priorGuildId,
+            ClaimedAt = claimedAt,
+            ClaimedByGuildId = claimedByGuildId,
+            ClaimedByGuildName = claimedByGuildName ?? "",
+            ClaimedObservedBy = claimedObservedBy ?? "",
+            ClaimSource = claimSource ?? "",
+            DisplacedFromTrader = displacedFromTrader ?? "",
+            DisplacedFromCity = displacedFromCity ?? "",
         };
     }
 }

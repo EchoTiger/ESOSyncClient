@@ -186,7 +186,8 @@ function FR:EnsureReconMasterCache()
 
     local function IsKioskVacant(k)
         if k.guildId and tonumber(k.guildId) and tonumber(k.guildId) > 0 then return false end
-        local src = tostring(k.source or "")
+        local rawSrc = tostring(k.source or "")
+        local src = (self.StripVacancyProvenanceTag and self.StripVacancyProvenanceTag(rawSrc)) or rawSrc
         if src == "Guild Finder Sweep" or src == "Guild ID Probe" or src == "Owned Guild Stall" or src == "Owned Ledger" then
             return false
         end
@@ -289,12 +290,35 @@ function FR:EnsureReconMasterCache()
         end
     end
 
+    local vacSummary = self.GetCurrentWeekVacancySummary and self:GetCurrentWeekVacancySummary() or nil
+    local vacByTrader = (vacSummary and vacSummary.byTrader) or {}
+
     local masterRows = {}
     local verifiedThisWeekCount = 0
     local vacantCount = 0
+    local postFlipTotalCount = 0
+    local postFlipClaimedCount = 0
     local unverifiedCount = 0
 
     for _, k in pairs(reconMap) do
+        if self.StripVacancyProvenanceTag and k.source then
+            k.source = self.StripVacancyProvenanceTag(k.source)
+        end
+        local vacRec = vacByTrader[k.trader]
+        local priorGuild = (vacRec and vacRec.priorGuildName)
+            or (self.LookupPriorWeekHolderForTrader and self:LookupPriorWeekHolderForTrader(k.trader, curWeekStart))
+            or ""
+        k.priorGuildName = priorGuild
+        k.postFlipRec = vacRec
+        k.wasPostFlipVacant = (vacRec ~= nil) or (k.isCurrentWeek and k.isOpen)
+        k.isPostFlipClaimed = (vacRec ~= nil and vacRec.status == "claimed") or (vacRec ~= nil and k.isCurrentWeek and not k.isOpen)
+        if k.wasPostFlipVacant then
+            postFlipTotalCount = postFlipTotalCount + 1
+            if k.isPostFlipClaimed then
+                postFlipClaimedCount = postFlipClaimedCount + 1
+            end
+        end
+
         if k.isCurrentWeek then
             verifiedThisWeekCount = verifiedThisWeekCount + 1
             if k.isOpen then
@@ -311,13 +335,14 @@ function FR:EnsureReconMasterCache()
         k._sortLoc = lowerCity .. " " .. string.lower(k.zone or "")
         k._sortGuild = string.lower(k.guildName or "")
         k._sortSource = string.lower(k.source or "")
-        k._searchHay = string.lower(string.format("%s %s %s %s %s %s",
+        k._searchHay = string.lower(string.format("%s %s %s %s %s %s %s",
             k.trader or "",
             k.city or "",
             k.zone or "",
             k.guildName or "",
             k.source or "",
-            k.notes or ""))
+            k.notes or "",
+            priorGuild or ""))
 
         masterRows[#masterRows + 1] = k
     end
@@ -337,6 +362,8 @@ function FR:EnsureReconMasterCache()
         totalDirectoryCount = #masterRows > 0 and #masterRows or (self.KIOSK_DIRECTORY_COUNT or 288),
         verifiedThisWeekCount = verifiedThisWeekCount,
         vacantCount = vacantCount,
+        postFlipTotalCount = postFlipTotalCount,
+        postFlipClaimedCount = postFlipClaimedCount,
         unverifiedCount = unverifiedCount,
         knownGuildsCount = knownGuildsCount,
     }
@@ -349,6 +376,8 @@ function FR:CollectReconData()
     self.reconTotalDirectoryCount = cache.totalDirectoryCount
     self.reconVerifiedThisWeekCount = cache.verifiedThisWeekCount
     self.reconVacantCount = cache.vacantCount
+    self.reconPostFlipTotalCount = cache.postFlipTotalCount or 0
+    self.reconPostFlipClaimedCount = cache.postFlipClaimedCount or 0
     self.reconUnverifiedCount = cache.unverifiedCount
     self.reconKnownGuildsCount = cache.knownGuildsCount
 
@@ -366,6 +395,8 @@ function FR:CollectReconData()
             passStatus = (not k.isCurrentWeek)
         elseif statusFilt == "VACANT" then
             passStatus = (k.isOpen == true and k.isCurrentWeek == true)
+        elseif statusFilt == "POSTFLIP" then
+            passStatus = (k.wasPostFlipVacant == true)
         elseif statusFilt == "OUTLAW" then
             passStatus = (k._isOutlaw == true)
         end
@@ -384,6 +415,11 @@ function FR:CollectReconData()
         if aOpenCur ~= bOpenCur then
             return aOpenCur > bOpenCur
         end
+        local aClaimedOpen = a.isPostFlipClaimed and 1 or 0
+        local bClaimedOpen = b.isPostFlipClaimed and 1 or 0
+        if aClaimedOpen ~= bClaimedOpen then
+            return aClaimedOpen > bClaimedOpen
+        end
         local aCur = a.isCurrentWeek and 1 or 0
         local bCur = b.isCurrentWeek and 1 or 0
         if aCur ~= bCur then
@@ -399,7 +435,8 @@ function FR:CollectReconData()
     end
 
     local function ReconStatusTier(item)
-        if item.isOpen and item.isCurrentWeek then return 4 end
+        if item.isOpen and item.isCurrentWeek then return 5 end
+        if item.isPostFlipClaimed then return 4 end
         if item.isCurrentWeek then return 3 end
         if item.isPriorWeek then return 2 end
         return 1
@@ -729,11 +766,12 @@ function FR:BuildBidsReconUI(parent)
     self.reconStatusBtns = {}
     local dirTotal = self.KIOSK_DIRECTORY_COUNT or 288
     local reconFilters = {
-        { id = "ALL", label = string.format("All (%d)", dirTotal), width = 76, tip = string.format("Show all %d canonical Tamriel guild traders.", dirTotal) },
-        { id = "VERIFIED", label = "Verified", width = 72, tip = "Show only kiosks verified for the current Tuesday trade week." },
-        { id = "UNVERIFIED", label = "Unverified", width = 82, tip = "Show only kiosks not yet verified this trade week (ideal for targeted scouting!)." },
-        { id = "VACANT", label = "Vacant ⭐", width = 78, tip = "Show only verified Vacant / Open Spot kiosks available for immediate hire." },
-        { id = "OUTLAW", label = "Refuges", width = 68, tip = "Show only Outlaws Refuge traders across Tamriel." },
+        { id = "ALL", label = string.format("All (%d)", dirTotal), width = 74, tip = string.format("Show all %d canonical Tamriel guild traders.", dirTotal) },
+        { id = "VERIFIED", label = "Verified", width = 68, tip = "Show only kiosks verified for the current Tuesday trade week." },
+        { id = "UNVERIFIED", label = "Unverified", width = 78, tip = "Show only kiosks not yet verified this trade week (ideal for targeted scouting!)." },
+        { id = "VACANT", label = "Vacant ⭐", width = 74, tip = "Show only verified Vacant / Open Spot kiosks currently unclaimed." },
+        { id = "POSTFLIP", label = "Flip Empty", width = 80, tip = "Show ALL stalls confirmed empty after this week's trader flip — both still open right now AND those later claimed by guilds (proving those guilds lost their Tuesday auction bids)." },
+        { id = "OUTLAW", label = "Refuges", width = 64, tip = "Show only Outlaws Refuge traders across Tamriel." },
     }
     local prevReconBtn = nil
     for _, rf in ipairs(reconFilters) do
@@ -780,7 +818,7 @@ function FR:BuildBidsReconUI(parent)
 
     local searchBg = wm:CreateControl("$(parent)_SearchBg", reconFilterBar, CT_BACKDROP)
     searchBg:SetAnchor(RIGHT, clearSearchBtn, LEFT, -4, 0)
-    searchBg:SetDimensions(235, 22)
+    searchBg:SetDimensions(196, 22)
     searchBg:SetCenterColor(0.03, 0.04, 0.06, 0.92)
     searchBg:SetEdgeColor(0, 0.75, 0.65, 0.65)
     searchBg:SetEdgeTexture("", 8, 1, 0)
@@ -881,8 +919,8 @@ function FR:BuildBidsReconUI(parent)
     end
 
     local srHideRefugesBtn = wm:CreateControl("$(parent)_SrHideRefuges", speedrunFilterBar, CT_BUTTON)
-    srHideRefugesBtn:SetAnchor(LEFT, prevSrBtn, RIGHT, 8, 0)
-    srHideRefugesBtn:SetDimensions(88, 22)
+    srHideRefugesBtn:SetAnchor(LEFT, prevSrBtn, RIGHT, 6, 0)
+    srHideRefugesBtn:SetDimensions(84, 22)
     srHideRefugesBtn:SetFont("ZoFontGameSmall")
     srHideRefugesBtn:SetText("No Refuges")
     self:StyleTactileButton(srHideRefugesBtn, {
@@ -901,6 +939,28 @@ function FR:BuildBidsReconUI(parent)
         self:UpdateBidsUI()
     end)
     self.srHideRefugesBtn = srHideRefugesBtn
+
+    local srModeToggleBtn = wm:CreateControl("$(parent)_SrModeToggle", speedrunFilterBar, CT_BUTTON)
+    srModeToggleBtn:SetAnchor(LEFT, srHideRefugesBtn, RIGHT, 6, 0)
+    srModeToggleBtn:SetDimensions(88, 22)
+    srModeToggleBtn:SetFont("ZoFontGameSmall")
+    srModeToggleBtn:SetText("Mode: Recon")
+    self:StyleTactileButton(srModeToggleBtn, {
+        normalBg = { 0.04, 0.16, 0.16, 0.92 },
+        hoverBg = { 0.06, 0.24, 0.24, 0.98 },
+        normalEdge = { 0.0, 0.88, 0.80, 0.90 },
+        hoverEdge = { 0.30, 1.0, 0.95, 1.0 },
+        normalTextColor = { 0.35, 1.0, 0.90, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Speedrun Goal: Data Recon vs Hire Mode",
+        tooltipText = "DATA RECON (default): Record-keeping workflow! Logs confirmed empty spots without nagging to bid/skip, guides 3D trail strictly across unscouted stalls, & auto-advances when hub is fully scouted.\n\nHIRE MODE: Kiosk shopping workflow! Pins open stalls to #1 and pauses auto-port so you can buy.",
+    })
+    srModeToggleBtn:SetHandler("OnClicked", function()
+        if self.ToggleSpeedrunMode then
+            self:ToggleSpeedrunMode()
+        end
+    end)
+    self.srModeToggleBtn = srModeToggleBtn
 
     local srHudBtn = wm:CreateControl("$(parent)_SrMiniHud", speedrunFilterBar, CT_BUTTON)
     srHudBtn:SetAnchor(RIGHT, speedrunFilterBar, RIGHT, 0, 0)
@@ -961,7 +1021,7 @@ function FR:BuildBidsReconUI(parent)
 
     local srSearchBg = wm:CreateControl("$(parent)_SrSearchBg", speedrunFilterBar, CT_BACKDROP)
     srSearchBg:SetAnchor(RIGHT, srClearBtn, LEFT, -4, 0)
-    srSearchBg:SetDimensions(150, 22)
+    srSearchBg:SetDimensions(116, 22)
     srSearchBg:SetCenterColor(0.03, 0.04, 0.06, 0.92)
     srSearchBg:SetEdgeColor(0.25, 0.80, 0.50, 0.65)
     srSearchBg:SetEdgeTexture("", 8, 1, 0)
@@ -1722,6 +1782,25 @@ function FR:BuildBidsReconUI(parent)
                     InformationTooltip:AddLine(string.format("|c00FFCC%s|r", rData.trader or "Trader"), "ZoFontGameBold")
                     InformationTooltip:AddLine(string.format("• Location: |cFFFFFF%s, %s|r", rData.city or "?", rData.zone or "?"), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("• Controlling Guild: |cFFD700%s|r", rData.guildName or "Unverified"), "ZoFontGameSmall")
+                    if rData.priorGuildName and rData.priorGuildName ~= "" then
+                        InformationTooltip:AddLine(string.format("• Prior-Week Holder: |cCCCCCC%s|r", rData.priorGuildName), "ZoFontGameSmall")
+                    end
+                    if rData.postFlipRec then
+                        local pf = rData.postFlipRec
+                        if pf.firstVacantAt and pf.firstVacantAt > 0 then
+                            InformationTooltip:AddLine(string.format("• Post-Flip Confirmed Empty: |c59E08A%s|r (%s)",
+                                FormatTimestampESO(pf.firstVacantAt), pf.vacantSource or "Recon"), "ZoFontGameSmall")
+                        end
+                        if pf.status == "claimed" then
+                            local durStr = (self.FormatVacancyDurationShort and self.FormatVacancyDurationShort(pf.vacancyDurationSec)) or "later"
+                            InformationTooltip:AddLine(string.format("• Claimed Post-Flip By: |cFF9900%s|r (after %s open)",
+                                pf.claimedByGuildName or rData.guildName or "Guild", durStr), "ZoFontGameSmall")
+                            local dispNote = (pf.displacedFromTrader and pf.displacedFromTrader ~= "")
+                                and string.format(" — displaced from %s (%s)", pf.displacedFromTrader, pf.displacedFromCity or "?")
+                                or ""
+                            InformationTooltip:AddLine("|cFFAA33• Intel: Confirms claiming guild LOST their Tuesday auction bids" .. dispNote .. "!|r", "ZoFontGameSmall")
+                        end
+                    end
                     InformationTooltip:AddLine(string.format("• Source: |c59E08A%s|r", rData.source or "Directory"), "ZoFontGameSmall")
                     if rData.notes and rData.notes ~= "" then
                         InformationTooltip:AddLine(string.format("• Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
@@ -1963,6 +2042,21 @@ function FR:UpdateBidsFilterButtons()
             self.srHideRefugesBtn.bg:SetCenterColor(0.08, 0.08, 0.12, 0.85)
             self.srHideRefugesBtn.bg:SetEdgeColor(0.30, 0.30, 0.35, 0.65)
             self.srHideRefugesBtn:SetNormalFontColor(0.7, 0.7, 0.7, 1)
+        end
+    end
+
+    if self.srModeToggleBtn and self.srModeToggleBtn.bg then
+        local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
+        self.srModeToggleBtn:SetText(isRecon and "Mode: Recon" or "Mode: Hire")
+        self.srModeToggleBtn.isCustomActive = true
+        if isRecon then
+            self.srModeToggleBtn.bg:SetCenterColor(0.04, 0.17, 0.16, 0.95)
+            self.srModeToggleBtn.bg:SetEdgeColor(0.0, 0.90, 0.80, 1.0)
+            self.srModeToggleBtn:SetNormalFontColor(0.30, 1.0, 0.90, 1)
+        else
+            self.srModeToggleBtn.bg:SetCenterColor(0.20, 0.12, 0.04, 0.95)
+            self.srModeToggleBtn.bg:SetEdgeColor(1.0, 0.72, 0.18, 1.0)
+            self.srModeToggleBtn:SetNormalFontColor(1.0, 0.88, 0.35, 1)
         end
     end
 end
@@ -2212,39 +2306,50 @@ function FR:UpdateBidsUI()
                 roundLabel, totalBids, ZO_LocalizeDecimalNumber(totalCommitted), wonSummary, ZO_LocalizeDecimalNumber(totalRefunded)
             ))
         elseif isSpeedrun then
-            local missingGuilds = (self.GetMissingKioskGuilds and self:GetMissingKioskGuilds()) or {}
-            local missStr = "|c59E08AAll Officer Guilds Hold Kiosks|r"
-            if #missingGuilds > 0 then
-                local names = {}
-                for mIdx = 1, math.min(2, #missingGuilds) do
-                    table.insert(names, missingGuilds[mIdx].guildName or "Guild")
-                end
-                if #missingGuilds > 2 then
-                    table.insert(names, "+" .. tostring(#missingGuilds - 2))
-                end
-                missStr = string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, table.concat(names, ", "))
-            end
-
+            local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
             local stats = self.speedrunStats or {}
             local verifiedWk = stats.verifiedWeekCount or 0
             local vacantCnt = stats.vacantTotal or 0
+            local claimedCnt = stats.claimedVacancyTotal or 0
+            local totalEmpty = stats.postFlipTotalLogged or (vacantCnt + claimedCnt)
             local vacatedCnt = stats.vacatedTotal or 0
             local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
 
-            self.bidsRibbonLbl:SetText(string.format(
-                "• |cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
-                missStr, verifiedWk, totalDir, vacantCnt, vacatedCnt, stats.hubCount or 0
-            ))
+            if isRecon then
+                self.bidsRibbonLbl:SetText(string.format(
+                    "• |c00FFCCData Recon:|r Verified: |c59E08A%d/%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFFD700%d open|r, |cFF9900%d claimed|r)  |  Vacated: |cFFD700%d|r  |  Unscouted Stops: |cFFFFFF%d|r",
+                    verifiedWk, totalDir, totalEmpty, vacantCnt, claimedCnt, vacatedCnt, stats.hubCount or 0
+                ))
+            else
+                local missingGuilds = (self.GetMissingKioskGuilds and self:GetMissingKioskGuilds()) or {}
+                local missStr = "|cFFD700Hire Mode|r"
+                if #missingGuilds > 0 then
+                    local names = {}
+                    for mIdx = 1, math.min(2, #missingGuilds) do
+                        table.insert(names, missingGuilds[mIdx].guildName or "Guild")
+                    end
+                    if #missingGuilds > 2 then
+                        table.insert(names, "+" .. tostring(#missingGuilds - 2))
+                    end
+                    missStr = string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, table.concat(names, ", "))
+                end
+                self.bidsRibbonLbl:SetText(string.format(
+                    "• |cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
+                    missStr, verifiedWk, totalDir, vacantCnt, vacatedCnt, stats.hubCount or 0
+                ))
+            end
 
             self:UpdateReconSweepProgressBar()
         else
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
             local vacantCnt = self.reconVacantCount or 0
+            local pfTotal = self.reconPostFlipTotalCount or vacantCnt
+            local pfClaimed = self.reconPostFlipClaimedCount or 0
             local unverifiedCnt = self.reconUnverifiedCount or 0
             local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
             self.bidsRibbonLbl:SetText(string.format(
-                "• |c00FFCCGround Recon:|r Verified This Week: |c59E08A%d / %d|r  |  Vacant: |cFFD700%d|r  |  Unverified: |c888888%d|r  |  Showing: |cFFFFFF%d|r",
-                verifiedWk, totalDir, vacantCnt, unverifiedCnt, #(self.reconList or {})
+                "• |c00FFCCGround Recon:|r Verified: |c59E08A%d / %d|r  |  Open Now: |cFFD700%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFF9900%d Claimed|r)  |  Unverified: |c888888%d|r",
+                verifiedWk, totalDir, vacantCnt, pfTotal, pfClaimed, unverifiedCnt
             ))
 
             self:UpdateReconSweepProgressBar()
@@ -2493,8 +2598,26 @@ function FR:BindBidsReconRow(row, item, idx)
             row.col1:SetText(string.format("|cFFD700⭐ %s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
             row.col3:SetText("|c59E08A⭐ VACANT / OPEN|r")
-            row.col4:SetText("|c00FFCC(No Guild Claimed)|r")
+            local openDetail = (item.priorGuildName and item.priorGuildName ~= "")
+                and string.format("|c00FFCC(Open • Prior: %s)|r", item.priorGuildName)
+                or "|c00FFCC(No Guild Claimed)|r"
+            row.col4:SetText(openDetail)
             row.col5:SetText(string.format("|c00FFCC%s|r", item.source or "Recon"))
+            row.col6:SetText(timeAgo)
+        elseif item.isPostFlipClaimed and item.isCurrentWeek then
+            row._isVacatedHighlight = true
+            if row.rowBg then
+                row.rowBg:SetCenterColor(0.16, 0.10, 0.03, 0.78)
+            end
+            local pf = item.postFlipRec
+            local durTxt = (pf and pf.vacancyDurationSec and self.FormatVacancyDurationShort)
+                and (" • " .. self.FormatVacancyDurationShort(pf.vacancyDurationSec) .. " open")
+                or ""
+            row.col1:SetText(string.format("|cFF9900⚑ %s|r", item.trader or "Trader"))
+            row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
+            row.col3:SetText("|cFF9900⚑ CLAIMED EMPTY|r")
+            row.col4:SetText(string.format("|c00FFCC%s|r |cFFAA33(Lost Bids%s)|r", item.guildName or "Guild", durTxt))
+            row.col5:SetText(string.format("|cFFBB44%s|r", item.source or "Scouted"))
             row.col6:SetText(timeAgo)
         elseif item.isCurrentWeek then
             row.col1:SetText(string.format("|cFFFFFF%s|r", item.trader or "Trader"))

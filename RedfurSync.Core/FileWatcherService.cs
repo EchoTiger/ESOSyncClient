@@ -984,13 +984,23 @@ namespace RedfurSync
 
         private static string ComputeKioskPayloadDigest(
             IReadOnlyList<KioskObservation> kiosks,
-            IReadOnlyDictionary<int, string>? knownGuilds)
+            IReadOnlyDictionary<int, string>? knownGuilds,
+            IReadOnlyList<PostFlipVacancyRecord>? postFlipVacancies = null)
         {
             var sb = new StringBuilder(kiosks.Count * 64);
             foreach (var k in kiosks.OrderBy(x => x.Trader, StringComparer.OrdinalIgnoreCase))
             {
                 sb.Append(k.Trader).Append('|').Append(k.GuildId).Append('|').Append(k.GuildName)
-                  .Append('|').Append(k.Timestamp).Append('\n');
+                  .Append('|').Append(k.Timestamp).Append('|').Append(k.FirstVacantAt ?? 0).Append('\n');
+            }
+            if (postFlipVacancies != null)
+            {
+                foreach (var v in postFlipVacancies.OrderBy(x => x.WeekStart).ThenBy(x => x.Trader, StringComparer.OrdinalIgnoreCase))
+                {
+                    sb.Append("PFV:").Append(v.WeekStart).Append('|').Append(v.Trader).Append('|')
+                      .Append(v.Status).Append('|').Append(v.FirstVacantAt).Append('|')
+                      .Append(v.ClaimedAt).Append('|').Append(v.ClaimedByGuildName).Append('\n');
+                }
             }
             if (knownGuilds != null)
             {
@@ -1109,9 +1119,10 @@ namespace RedfurSync
                         await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
                         IReadOnlyList<KioskObservation> kiosks;
                         IReadOnlyDictionary<int, string> knownGuilds;
+                        IReadOnlyList<PostFlipVacancyRecord> postFlipVacancies;
                         try
                         {
-                            (kiosks, knownGuilds) = KioskReconScanner.ReadKiosksAndKnownGuilds(job.FilePath);
+                            (kiosks, knownGuilds, postFlipVacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(job.FilePath);
                         }
                         finally
                         {
@@ -1120,7 +1131,7 @@ namespace RedfurSync
 
                         if (kiosks.Count > 0 && !job.Cts.Token.IsCancellationRequested)
                         {
-                            var digest = ComputeKioskPayloadDigest(kiosks, knownGuilds);
+                            var digest = ComputeKioskPayloadDigest(kiosks, knownGuilds, postFlipVacancies);
                             bool digestChanged;
                             lock (_hashLock)
                             {
@@ -1130,7 +1141,7 @@ namespace RedfurSync
                             if (digestChanged)
                             {
                                 _onStatus($"Syncing {kiosks.Count} ground recon kiosk(s)...");
-                                bool kioskOk = await _uploader.UploadKioskObservationsAsync(kiosks, job.Cts.Token, knownGuilds).ConfigureAwait(false);
+                                bool kioskOk = await _uploader.UploadKioskObservationsAsync(kiosks, job.Cts.Token, knownGuilds, postFlipVacancies).ConfigureAwait(false);
                                 if (kioskOk)
                                 {
                                     lock (_hashLock) _lastKioskDigest = digest;

@@ -43,6 +43,9 @@ public sealed class GzipUploadAndMigrationTests
             FileSizeBytes = originalByteCount
         };
 
+        var preExistingTempFiles = Directory.GetFiles(Path.GetTempPath(), "fissal_upload_*.lua.gz")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var ok = await uploader.UploadAsync(job);
         Assert.True(ok, uploader.LastError);
 
@@ -65,7 +68,10 @@ public sealed class GzipUploadAndMigrationTests
         var roundTripped = Encoding.UTF8.GetString(outStream.ToArray());
         Assert.Equal(originalLua, roundTripped);
 
-        Assert.Empty(Directory.GetFiles(Path.GetTempPath(), "fissal_upload_*.lua.gz"));
+        var leakedTempFiles = Directory.GetFiles(Path.GetTempPath(), "fissal_upload_*.lua.gz")
+            .Where(path => !preExistingTempFiles.Contains(path))
+            .ToArray();
+        Assert.Empty(leakedTempFiles);
     }
 
     [Fact]

@@ -798,7 +798,8 @@ namespace RedfurSync
         public async Task<bool> UploadKioskObservationsAsync(
             IReadOnlyList<KioskObservation> kiosks,
             CancellationToken cancellationToken,
-            IReadOnlyDictionary<int, string>? knownTradingGuilds = null)
+            IReadOnlyDictionary<int, string>? knownTradingGuilds = null,
+            IReadOnlyList<PostFlipVacancyRecord>? postFlipVacancies = null)
         {
             if (string.IsNullOrWhiteSpace(_config.DeviceToken) || kiosks == null || kiosks.Count == 0) return false;
             try
@@ -809,14 +810,25 @@ namespace RedfurSync
                     .Select(g => g.OrderByDescending(x => x.Timestamp).First())
                     .ToList();
 
+                var vacancyBatch = (postFlipVacancies is { Count: > 0 })
+                    ? postFlipVacancies.Take(1000).ToList()
+                    : null;
+
                 bool allOk = true;
                 for (int offset = 0; offset < deduped.Count; offset += KioskIngestBatchSize)
                 {
                     var batch = deduped.Skip(offset).Take(KioskIngestBatchSize).ToList();
                     bool includeKnownGuilds = offset == 0 && knownTradingGuilds is { Count: > 0 };
-                    var payload = includeKnownGuilds
-                        ? JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds })
-                        : JsonSerializer.Serialize(new { kiosks = batch });
+                    bool includeVacancies = offset == 0 && vacancyBatch is { Count: > 0 };
+                    string payload;
+                    if (includeKnownGuilds && includeVacancies)
+                        payload = JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds, postFlipVacancies = vacancyBatch });
+                    else if (includeKnownGuilds)
+                        payload = JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds });
+                    else if (includeVacancies)
+                        payload = JsonSerializer.Serialize(new { kiosks = batch, postFlipVacancies = vacancyBatch });
+                    else
+                        payload = JsonSerializer.Serialize(new { kiosks = batch });
 
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     cts.CancelAfter(TimeSpan.FromSeconds(20));

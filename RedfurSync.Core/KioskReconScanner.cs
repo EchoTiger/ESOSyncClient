@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace RedfurSync;
 
@@ -16,6 +17,31 @@ public sealed record KioskObservation
     public long Timestamp { get; init; }
     public string ObservedBy { get; init; } = "";
     public string Source { get; init; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? FirstVacantAt { get; init; }
+}
+
+public sealed record PostFlipVacancyRecord
+{
+    public long WeekStart { get; init; }
+    public string Trader { get; init; } = "";
+    public string City { get; init; } = "";
+    public string Zone { get; init; } = "";
+    public string Status { get; init; } = "vacant";
+    public long FirstVacantAt { get; init; }
+    public long LastVacantAt { get; init; }
+    public string VacantObservedBy { get; init; } = "";
+    public string VacantSource { get; init; } = "";
+    public string PriorGuildName { get; init; } = "";
+    public int PriorGuildId { get; init; }
+    public long ClaimedAt { get; init; }
+    public int ClaimedByGuildId { get; init; }
+    public string ClaimedByGuildName { get; init; } = "";
+    public string ClaimedObservedBy { get; init; } = "";
+    public string ClaimSource { get; init; } = "";
+    public string DisplacedFromTrader { get; init; } = "";
+    public string DisplacedFromCity { get; init; } = "";
 }
 
 public sealed record InactiveMember
@@ -52,6 +78,11 @@ public static class KioskReconScanner
     public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadKiosksAndKnownGuilds(string filePath)
     {
         return LuaStreamingReader.ReadKiosksAndKnownGuilds(filePath);
+    }
+
+    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadKiosksKnownGuildsAndVacancies(string filePath)
+    {
+        return LuaStreamingReader.ReadKiosksKnownGuildsAndVacancies(filePath);
     }
 
     public static string ExportInactivesCsv(InactivityAudit audit)

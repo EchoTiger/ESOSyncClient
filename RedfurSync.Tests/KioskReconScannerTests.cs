@@ -276,4 +276,76 @@ FissalRelay_SavedVariables = {
         Assert.Single(guilds2);
         Assert.Equal("Skooma Dealers", guilds2[21505]);
     }
+
+    [Fact]
+    public void ReadKiosksKnownGuildsAndVacancies_ParsesPostFlipVacanciesAndClaimTransitions()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var sampleLua = @"
+FissalRelay_SavedVariables = {
+    [""Default""] = {
+        [""@EchoTiger""] = {
+            [""$AccountWide""] = {
+                [""kiosks""] = {
+                    [""Qanliz""] = {
+                        [""trader""] = ""Qanliz"",
+                        [""guildId""] = 41505,
+                        [""guildName""] = ""The Silk Road"",
+                        [""city""] = ""Abah's Landing"",
+                        [""zone""] = ""HEWS BANE"",
+                        [""timestamp""] = 1797364000,
+                        [""firstVacantAt""] = 1797361878,
+                        [""source""] = ""Guild Finder Sweep [PostFlipVacant@1797361878]""
+                    }
+                },
+                [""postFlipVacancies""] = {
+                    [""1797361200|Qanliz""] = {
+                        [""weekStart""] = 1797361200,
+                        [""trader""] = ""Qanliz"",
+                        [""city""] = ""Abah's Landing"",
+                        [""zone""] = ""HEWS BANE"",
+                        [""status""] = ""claimed"",
+                        [""firstVacantAt""] = 1797361878,
+                        [""lastVacantAt""] = 1797361898,
+                        [""vacantObservedBy""] = ""@EchoTiger"",
+                        [""vacantSource""] = ""Reticle Recon"",
+                        [""priorGuildName""] = ""Akekios"",
+                        [""priorGuildId""] = 926927,
+                        [""claimedAt""] = 1797364000,
+                        [""claimedByGuildId""] = 41505,
+                        [""claimedByGuildName""] = ""The Silk Road"",
+                        [""claimSource""] = ""Guild Finder Sweep"",
+                        [""displacedFromTrader""] = ""Alareth"",
+                        [""displacedFromCity""] = ""Voljar Meadery""
+                    }
+                },
+                [""knownTradingGuilds""] = {
+                    [41505] = ""The Silk Road""
+                }
+            }
+        }
+    }
+}";
+        var filePath = tempDir.WriteFile("vacancies.lua", sampleLua);
+        var (kiosks, guilds, vacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(filePath);
+
+        Assert.Single(kiosks);
+        Assert.Equal("Qanliz", kiosks[0].Trader);
+        Assert.Equal(1797361878L, kiosks[0].FirstVacantAt);
+
+        Assert.Single(guilds);
+        Assert.Equal("The Silk Road", guilds[41505]);
+
+        Assert.Single(vacancies);
+        var v = vacancies[0];
+        Assert.Equal(1797361200L, v.WeekStart);
+        Assert.Equal("Qanliz", v.Trader);
+        Assert.Equal("claimed", v.Status);
+        Assert.Equal(1797361878L, v.FirstVacantAt);
+        Assert.Equal(1797364000L, v.ClaimedAt);
+        Assert.Equal(41505, v.ClaimedByGuildId);
+        Assert.Equal("The Silk Road", v.ClaimedByGuildName);
+        Assert.Equal("Akekios", v.PriorGuildName);
+        Assert.Equal("Alareth", v.DisplacedFromTrader);
+    }
 }

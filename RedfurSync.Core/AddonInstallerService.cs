@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "1.9.11";
-        public const int LatestAddonVersionCode = 10911;
+        public const string LatestAddonVersion = "1.9.12";
+        public const int LatestAddonVersionCode = 10912;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -1446,10 +1446,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.9.11|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.9.12|r
 ## Author: Echo & Fissal
-## Version: 1.9.11
-## AddOnVersion: 10911
+## Version: 1.9.12
+## AddOnVersion: 10912
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

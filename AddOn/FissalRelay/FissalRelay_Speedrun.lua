@@ -145,7 +145,7 @@ FR.STATIC_KIOSK_INTEL = {
     ["Jena Calvus"] = { churn = 0.438, vac = 0, pres = 96, tier = "chapter_hub" },
     ["Jotep-Mota"] = { churn = 0.344, vac = 0, pres = 64, tier = "minor_town" },
     ["Junal-Nakal"] = { churn = 0.225, vac = 0, pres = 38, tier = "rural_outpost" },
-    ["Kaale"] = { churn = 0.414, vac = 68, pres = 64, tier = "minor_town" },
+    ["Kaale"] = { churn = 0.414, vac = 0, pres = 64, tier = "minor_town" },
     ["Keen-Eyes"] = { churn = 0.195, vac = 0, pres = 90, tier = "major_city" },
     ["Keltorgan"] = { churn = 0.464, vac = 5, pres = 64, tier = "minor_town" },
     ["Kemshelar"] = { churn = 0.311, vac = 5, pres = 87, tier = "chapter_hub" },
@@ -190,7 +190,7 @@ FR.STATIC_KIOSK_INTEL = {
     ["Morborgol"] = { churn = 0.449, vac = 0, pres = 52, tier = "outlaw_refuge" },
     ["Morg"] = { churn = 0.077, vac = 0, pres = 95, tier = "capital_hub" },
     ["Muheh"] = { churn = 0.184, vac = 0, pres = 94, tier = "major_city" },
-    ["Murgoz"] = { churn = 0.318, vac = 40, pres = 80, tier = "major_city" },
+    ["Murgoz"] = { churn = 0.318, vac = 0, pres = 80, tier = "major_city" },
     ["Murgrud"] = { churn = 0.523, vac = 0, pres = 38, tier = "rural_outpost" },
     ["Muslabliz"] = { churn = 0.356, vac = 0, pres = 38, tier = "rural_outpost" },
     ["Naerorien"] = { churn = 0.378, vac = 0, pres = 52, tier = "outlaw_refuge" },
@@ -1385,6 +1385,41 @@ end
      SCAN-FIRST OPEN-SPOT SCORING & CHECKLIST ENGINE
 ========================================================================= ]]--
 
+function FR:GetSpeedrunMode()
+    local mode = self.savedVars and self.savedVars.settings and self.savedVars.settings.speedrunMode
+    if mode == "hire" then
+        return "hire"
+    end
+    return "recon"
+end
+
+function FR:IsSpeedrunReconMode()
+    return self:GetSpeedrunMode() == "recon"
+end
+
+function FR:ToggleSpeedrunMode(forceMode)
+    if not self.savedVars then return "recon" end
+    if not self.savedVars.settings then self.savedVars.settings = {} end
+    local cur = self:GetSpeedrunMode()
+    local nxt = (forceMode == "recon" or forceMode == "hire") and forceMode or ((cur == "recon") and "hire" or "recon")
+    self.savedVars.settings.speedrunMode = nxt
+    self._speedrunGpsLastState = nil
+    self._wayfinderGpsLastState = nil
+
+    if nxt == "recon" then
+        self.PrintChat("|c00FFCCFlip Speedrun Mode -> DATA RECON:|r Logs confirmed empty spots for our database, guides 3D trail across remaining unscouted stalls, & auto-advances when a hub is fully scouted.")
+    else
+        self.PrintChat("|cFFD700Flip Speedrun Mode -> HIRE / CLAIM:|r Pins confirmed open stalls to #1, holds 3D beacon on open trader, & pauses auto-port so you can hire.")
+    end
+
+    self:CollectSpeedrunData()
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
+        self:UpdateBidsUI()
+    end
+    if self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
+    return nxt
+end
+
 function FR:EnsureSpeedrunState()
     if not self.savedVars then return nil end
     local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
@@ -1455,10 +1490,18 @@ function FR:CollectSpeedrunData()
     end
 
     local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
+    local isReconMode = self:IsSpeedrunReconMode()
+    local filt = self.speedrunFilter or "LIKELY"
+    local vacSummary = self.GetCurrentWeekVacancySummary and self:GetCurrentWeekVacancySummary() or nil
+    local vacByTrader = (vacSummary and vacSummary.byTrader) or {}
+
     local hubsMap = {}
     local vacantTotal = 0
     local vacatedTotal = 0
     local candidateTotal = 0
+    local unverifiedTotal = 0
+    local claimedVacancyTotal = vacSummary and vacSummary.claimedCount or 0
+    local postFlipTotalLogged = vacSummary and vacSummary.totalLogged or 0
 
     for i = 1, #masterRows do
         local k = masterRows[i]
@@ -1478,8 +1521,13 @@ function FR:CollectSpeedrunData()
                 totalStalls = 0,
                 ownedStalls = 0,
                 vacantStalls = 0,
+                claimedVacancyStalls = 0,
+                unverifiedStalls = 0,
                 vacatedStalls = 0,
                 candidates = {},
+                unverifiedCandidates = {},
+                vacantCandidates = {},
+                claimedCandidates = {},
                 allTraders = {},
                 bestScore = -999,
                 hubScore = 0,
@@ -1529,22 +1577,41 @@ function FR:CollectSpeedrunData()
             currentGuild = k.guildName,
         }
 
+        local vacRec = vacByTrader[tName]
+        local wasClaimedPostFlip = (vacRec and vacRec.status == "claimed")
+
         if k.isCurrentWeek and k.isOpen then
             traderEntry.isConfirmedOpen = true
             traderEntry.score = 1000 + math.floor(churn * 20)
-            traderEntry.reasonTag = "|c59E08A* CONFIRMED OPEN|r"
-            traderEntry.reasonDetail = "Verified Vacant / Open this week!"
+            traderEntry.reasonTag = isReconMode and "|c59E08A* LOGGED EMPTY|r" or "|c59E08A* CONFIRMED OPEN|r"
+            traderEntry.reasonDetail = (priorGuild ~= "")
+                and string.format("Confirmed empty post-flip (Prior: %s)", priorGuild)
+                or "Confirmed Vacant / Empty post-flip!"
             hub.vacantStalls = hub.vacantStalls + 1
             vacantTotal = vacantTotal + 1
-            candidateTotal = candidateTotal + 1
-            table.insert(hub.candidates, traderEntry)
+            table.insert(hub.vacantCandidates, traderEntry)
+            if (not isReconMode) or filt == "VACANT" or filt == "ALL" then
+                candidateTotal = candidateTotal + 1
+                table.insert(hub.candidates, traderEntry)
+            end
         elseif k.isCurrentWeek and not k.isOpen then
             traderEntry.isConfirmedOwned = true
-            traderEntry.score = -1000
-            traderEntry.reasonTag = "|c888888Owned|r"
-            traderEntry.reasonDetail = string.format("Owned by %s", k.guildName or "Guild")
+            traderEntry.wasClaimedPostFlip = wasClaimedPostFlip
+            if wasClaimedPostFlip then
+                hub.claimedVacancyStalls = hub.claimedVacancyStalls + 1
+                traderEntry.score = 800
+                traderEntry.reasonTag = "|cFF9900⚑ Claimed Empty|r"
+                traderEntry.reasonDetail = string.format("Was empty -> claimed by %s (lost bids!)", k.guildName or "Guild")
+                table.insert(hub.claimedCandidates, traderEntry)
+            else
+                traderEntry.score = -1000
+                traderEntry.reasonTag = "|c888888Owned|r"
+                traderEntry.reasonDetail = string.format("Owned by %s", k.guildName or "Guild")
+            end
             hub.ownedStalls = hub.ownedStalls + 1
         else
+            hub.unverifiedStalls = hub.unverifiedStalls + 1
+            unverifiedTotal = unverifiedTotal + 1
             candidateTotal = candidateTotal + 1
             local score = math.floor(churn * 60)
                 + math.min(35, vacHist * 5)
@@ -1611,13 +1678,15 @@ function FR:CollectSpeedrunData()
             end
 
             traderEntry.score = score
-            table.insert(hub.candidates, traderEntry)
+            table.insert(hub.unverifiedCandidates, traderEntry)
+            if filt ~= "VACANT" then
+                table.insert(hub.candidates, traderEntry)
+            end
         end
 
         table.insert(hub.allTraders, traderEntry)
     end
 
-    local filt = self.speedrunFilter or "LIKELY"
     local hideRefuges = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunHideRefuges ~= false)
     local searchQ = string.lower(tostring(self.speedrunSearchQuery or "")):gsub("^%s+", ""):gsub("%s+$", "")
 
@@ -1626,7 +1695,17 @@ function FR:CollectSpeedrunData()
 
     local out = {}
     for _, hub in pairs(hubsMap) do
+        if filt == "VACANT" and #hub.candidates == 0 and #hub.claimedCandidates > 0 then
+            for cIdx = 1, #hub.claimedCandidates do
+                table.insert(hub.candidates, hub.claimedCandidates[cIdx])
+            end
+        end
+
         table.sort(hub.candidates, function(a, b)
+            if a.score ~= b.score then return a.score > b.score end
+            return a.trader < b.trader
+        end)
+        table.sort(hub.unverifiedCandidates, function(a, b)
             if a.score ~= b.score then return a.score > b.score end
             return a.trader < b.trader
         end)
@@ -1638,9 +1717,20 @@ function FR:CollectSpeedrunData()
                 restSum = restSum + math.max(0, hub.candidates[c].score)
             end
             hub.bestScore = s1
-            hub.hubScore = math.floor(s1 + (0.35 * restSum)) + ((hub.vacantStalls > 0) and 200 or 0)
+            local openBonus = ((not isReconMode or filt == "VACANT") and hub.vacantStalls > 0) and 200 or 0
+            hub.hubScore = math.floor(s1 + (0.35 * restSum)) + openBonus
             hub.topReasonTag = hub.candidates[1].reasonTag
             hub.topReasonDetail = hub.candidates[1].reasonDetail
+        elseif hub.vacantStalls > 0 then
+            hub.bestScore = -500
+            hub.hubScore = -500
+            hub.topReasonTag = "|c59E08A✓ Empty Logged|r"
+            hub.topReasonDetail = string.format("All stalls scouted (%d confirmed empty logged).", hub.vacantStalls)
+        elseif hub.claimedVacancyStalls > 0 then
+            hub.bestScore = -600
+            hub.hubScore = -600
+            hub.topReasonTag = "|cFF9900⚑ Claimed Empty|r"
+            hub.topReasonDetail = string.format("%d post-flip empty stall(s) claimed by guilds.", hub.claimedVacancyStalls)
         else
             hub.bestScore = -1000
             hub.hubScore = -1000
@@ -1648,24 +1738,30 @@ function FR:CollectSpeedrunData()
             hub.topReasonDetail = "All stalls at this hub are confirmed owned this week."
         end
 
+        local previewPool = (#hub.candidates > 0 and hub.candidates) or (#hub.vacantCandidates > 0 and hub.vacantCandidates) or hub.claimedCandidates
         local namesList = {}
-        for c = 1, math.min(4, #hub.candidates) do
-            table.insert(namesList, hub.candidates[c].trader)
+        for c = 1, math.min(4, #previewPool) do
+            table.insert(namesList, previewPool[c].trader)
         end
-        if #hub.candidates > 4 then
-            table.insert(namesList, "+" .. tostring(#hub.candidates - 4))
+        if #previewPool > 4 then
+            table.insert(namesList, "+" .. tostring(#previewPool - 4))
         end
         hub.candidatePreview = table.concat(namesList, ", ")
 
         local passFilter = true
-        if hideRefuges and hub.isOutlaw and hub.vacantStalls == 0 then
+        if hideRefuges and hub.isOutlaw and hub.vacantStalls == 0 and hub.claimedVacancyStalls == 0 then
+            -- In Data Recon mode, still hide refuges only when speedrunHideRefuges is enabled
             passFilter = false
         end
         if passFilter then
             if filt == "VACANT" then
-                passFilter = (hub.vacantStalls > 0)
+                passFilter = (hub.vacantStalls > 0 or hub.claimedVacancyStalls > 0)
             elseif filt == "VACATED" then
-                passFilter = (hub.vacantStalls > 0 or hub.vacatedStalls > 0)
+                if isReconMode then
+                    passFilter = (hub.unverifiedStalls > 0 and hub.vacatedStalls > 0)
+                else
+                    passFilter = (hub.vacantStalls > 0 or hub.vacatedStalls > 0)
+                end
             elseif filt == "LIKELY" then
                 passFilter = (#hub.candidates > 0)
             end
@@ -1691,14 +1787,15 @@ function FR:CollectSpeedrunData()
     end
 
     table.sort(out, function(a, b)
-        -- Confirmed Vacant always floats to very top even if checked? Only if unchecked first, then Vacant
         local aChk = a.checked and 1 or 0
         local bChk = b.checked and 1 or 0
         if aChk ~= bChk then return aChk < bChk end
 
-        local aOpen = (a.vacantStalls > 0) and 1 or 0
-        local bOpen = (b.vacantStalls > 0) and 1 or 0
-        if aOpen ~= bOpen then return aOpen > bOpen end
+        if (not isReconMode) or filt == "VACANT" then
+            local aOpen = (a.vacantStalls > 0) and 1 or 0
+            local bOpen = (b.vacantStalls > 0) and 1 or 0
+            if aOpen ~= bOpen then return aOpen > bOpen end
+        end
 
         if a.hubScore ~= b.hubScore then return a.hubScore > b.hubScore end
         if a.zone ~= b.zone then return a.zone < b.zone end
@@ -1713,8 +1810,11 @@ function FR:CollectSpeedrunData()
     self.speedrunStats = {
         verifiedWeekCount = verifiedWeekCount,
         vacantTotal = vacantTotal,
+        claimedVacancyTotal = claimedVacancyTotal,
+        postFlipTotalLogged = math.max(postFlipTotalLogged, vacantTotal + claimedVacancyTotal),
         vacatedTotal = vacatedTotal,
         candidateTotal = candidateTotal,
+        unverifiedTotal = unverifiedTotal,
         hubCount = #out,
     }
     return out
@@ -1750,8 +1850,10 @@ local function BuildLightweightDisplayHub(self, hubKey)
     if not hubKey or not self.EnsureReconMasterCache then return nil end
     local masterCache = self:EnsureReconMasterCache()
     local rows = masterCache and masterCache.rows or {}
+    local isReconMode = self:IsSpeedrunReconMode()
+    local filt = self.speedrunFilter or "LIKELY"
     local zone, city = nil, nil
-    local totalStalls, ownedStalls, vacantStalls = 0, 0, 0
+    local totalStalls, ownedStalls, vacantStalls, unverifiedStalls = 0, 0, 0, 0
     local candidates = {}
 
     for i = 1, #rows do
@@ -1766,21 +1868,27 @@ local function BuildLightweightDisplayHub(self, hubKey)
             totalStalls = totalStalls + 1
             if row.isCurrentWeek and row.isOpen then
                 vacantStalls = vacantStalls + 1
-                table.insert(candidates, {
-                    trader = row.trader,
-                    reasonTag = "|c59E08A* CONFIRMED OPEN|r",
-                    reasonDetail = "Verified Vacant / Open this week!",
-                    score = 1000,
-                })
+                if (not isReconMode) or filt == "VACANT" then
+                    table.insert(candidates, {
+                        trader = row.trader,
+                        isConfirmedOpen = true,
+                        reasonTag = isReconMode and "|c59E08A* LOGGED EMPTY|r" or "|c59E08A* CONFIRMED OPEN|r",
+                        reasonDetail = "Confirmed Vacant / Empty post-flip!",
+                        score = 1000,
+                    })
+                end
             elseif row.isCurrentWeek and not row.isOpen then
                 ownedStalls = ownedStalls + 1
             else
-                table.insert(candidates, {
-                    trader = row.trader,
-                    reasonTag = "|cAAAAAAUnverified|r",
-                    reasonDetail = "Not yet verified this week",
-                    score = 50,
-                })
+                unverifiedStalls = unverifiedStalls + 1
+                if filt ~= "VACANT" then
+                    table.insert(candidates, {
+                        trader = row.trader,
+                        reasonTag = "|cAAAAAAUnverified|r",
+                        reasonDetail = "Not yet verified this week",
+                        score = 50,
+                    })
+                end
             end
         end
     end
@@ -1806,6 +1914,7 @@ local function BuildLightweightDisplayHub(self, hubKey)
         totalStalls = totalStalls,
         ownedStalls = ownedStalls,
         vacantStalls = vacantStalls,
+        unverifiedStalls = unverifiedStalls,
         vacatedStalls = 0,
         candidates = candidates,
         candidatePreview = table.concat(namesList, ", "),
@@ -1983,11 +2092,11 @@ local function SafeRemoveSpeedrunFragment(scene, fragment)
     end
 end
 
-local function IsHubFullyVerifiedOwned(self, checkHubKey)
-    if not checkHubKey or not self.EnsureReconMasterCache then return false, 0 end
+local function InspectHubVerificationCounts(self, checkHubKey)
+    if not checkHubKey or not self.EnsureReconMasterCache then return 0, 0, 0, 0 end
     local masterCache = self:EnsureReconMasterCache() or { rows = {} }
     local masterRows = masterCache.rows or {}
-    local hubStallCount = 0
+    local totalCount, ownedCount, vacantCount, unverifiedCount = 0, 0, 0, 0
     for i = 1, #masterRows do
         local row = masterRows[i]
         local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[row.trader]) or {}
@@ -1995,13 +2104,22 @@ local function IsHubFullyVerifiedOwned(self, checkHubKey)
         local rCity = dirInfo.city or row.city or "Tamriel"
         local rHubKey = string.lower(rZone) .. "|" .. string.lower(rCity)
         if rHubKey == checkHubKey then
-            hubStallCount = hubStallCount + 1
-            if not (row.isCurrentWeek and not row.isOpen) then
-                return false, hubStallCount
+            totalCount = totalCount + 1
+            if row.isCurrentWeek and row.isOpen then
+                vacantCount = vacantCount + 1
+            elseif row.isCurrentWeek and not row.isOpen then
+                ownedCount = ownedCount + 1
+            else
+                unverifiedCount = unverifiedCount + 1
             end
         end
     end
-    return (hubStallCount > 0), hubStallCount
+    return totalCount, ownedCount, vacantCount, unverifiedCount
+end
+
+local function IsHubFullyVerifiedOwned(self, checkHubKey)
+    local totalCount, ownedCount = InspectHubVerificationCounts(self, checkHubKey)
+    return (totalCount > 0 and ownedCount == totalCount), totalCount
 end
 
 function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTag)
@@ -2010,16 +2128,32 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
 
     local hubKey = string.lower(resolved.zone or "") .. "|" .. string.lower(resolved.city or "")
     local isVacant = (guildName == "Vacant")
+    local isReconMode = self:IsSpeedrunReconMode()
 
     if isVacant and isNewOrChanged then
-        self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r — HIRE NOW!",
-            resolved.trader or "?", resolved.city or "?", resolved.zone or "?"))
-        if PlaySound and SOUNDS and SOUNDS.LEVEL_UP then
-            pcall(PlaySound, SOUNDS.LEVEL_UP)
+        if isReconMode then
+            local priorName = self.LookupPriorWeekHolderForTrader and self:LookupPriorWeekHolderForTrader(resolved.trader) or ""
+            local priorNote = (priorName and priorName ~= "") and string.format(" (Prior: %s)", priorName) or ""
+            self.PrintChat(string.format(
+                "|c59E08A★ EMPTY KIOSK LOGGED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r%s — confirmed post-flip vacancy saved! (Sweeps will track who claims it)",
+                resolved.trader or "?", resolved.city or "?", resolved.zone or "?", priorNote
+            ))
+            if PlaySound and SOUNDS and SOUNDS.POSITIVE_CLICK then
+                pcall(PlaySound, SOUNDS.POSITIVE_CLICK)
+            end
+        else
+            self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r — HIRE NOW!",
+                resolved.trader or "?", resolved.city or "?", resolved.zone or "?"))
+            if PlaySound and SOUNDS and SOUNDS.LEVEL_UP then
+                pcall(PlaySound, SOUNDS.LEVEL_UP)
+            end
         end
     end
 
-    if not isVacant and self.speedrunTargetHubKey and self.speedrunTargetHubKey == hubKey then
+    local activeDispHub = (self._speedrunHudEnabled and self.speedrunList and self.speedrunList[1]) or nil
+    local activeTargetKey = self.speedrunTargetHubKey or (activeDispHub and activeDispHub.hubKey) or nil
+
+    if activeTargetKey and activeTargetKey == hubKey and (isReconMode or not isVacant) then
         self._pendingSpeedrunAutoAdvanceHubKey = hubKey
         self._pendingSpeedrunAutoAdvanceCity = resolved.city or "?"
     elseif sourceTag == "Guild ID Probe" and not isVacant and self._speedrunHudEnabled then
@@ -2068,12 +2202,22 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
             end
         end
 
-        if checkHubKey and self.speedrunTargetHubKey == checkHubKey then
+        if checkHubKey then
             local srState = self:EnsureSpeedrunState()
             local alreadyChecked = srState and srState.checkedHubs and srState.checkedHubs[checkHubKey]
             if not alreadyChecked then
-                local allOwned = IsHubFullyVerifiedOwned(self, checkHubKey)
-                if allOwned then
+                local totalStalls, ownedStalls, vacantStalls, unverifiedStalls = InspectHubVerificationCounts(self, checkHubKey)
+                local reconComplete = self:IsSpeedrunReconMode() and (totalStalls > 0 and unverifiedStalls == 0)
+                local hireAllOwned = (not self:IsSpeedrunReconMode()) and (totalStalls > 0 and ownedStalls == totalStalls)
+                if reconComplete then
+                    self:ToggleHubChecked(checkHubKey, true)
+                    local emptyTag = (vacantStalls > 0)
+                        and string.format(" (|c59E08A%d empty logged|r)", vacantStalls)
+                        or " (all owned)"
+                    self.PrintChat(string.format("|c00FFCCSpeedrun Recon:|r All %d stall(s) in |cFFD700%s|r scouted%s -> advancing to next stop!",
+                        totalStalls, checkCity or "?", emptyTag))
+                    return
+                elseif hireAllOwned and self.speedrunTargetHubKey == checkHubKey then
                     self:ToggleHubChecked(checkHubKey, true)
                     self.PrintChat(string.format("|c00FFCCSpeedrun:|r All stalls in |cFFD700%s|r verified owned -> advancing to next stop!", checkCity or "?"))
                     return
@@ -2217,8 +2361,8 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
         end
 
         if isTarget and self._speedrunArrivedHubKey == dispHub.hubKey then
-            if (dispHub.vacantStalls or 0) > 0 then
-                self.PrintChat(string.format("|c59E08AAuto-Port paused:|r Vacant stall flagged in |cFFD700%s|r — hire or click Mark Done first!", dispHub.city or "?"))
+            if (not self:IsSpeedrunReconMode()) and (dispHub.vacantStalls or 0) > 0 then
+                self.PrintChat(string.format("|c59E08AAuto-Port paused [Hire Mode]:|r Vacant stall flagged in |cFFD700%s|r — hire, switch to Recon mode, or click Mark Done!", dispHub.city or "?"))
                 return
             end
             local nowSec = GetTimeStamp and GetTimeStamp() or 0
@@ -3260,34 +3404,57 @@ function FR:UpdateSpeedrunHUD(skipCollect)
     end
 
     local stats = self.speedrunStats or {}
-    local missingGuilds = self:GetMissingKioskGuilds()
-    local missTxt = (#missingGuilds > 0)
-        and string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, missingGuilds[1].guildName)
-        or "|c59E08AAll officer guilds hold kiosks|r"
-
+    local isReconMode = self:IsSpeedrunReconMode()
     local totalDir = self.KIOSK_DIRECTORY_COUNT or 288
-    hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/%d|r  |  Open: |c59E08A%d|r",
-        missTxt, stats.verifiedWeekCount or 0, totalDir, stats.vacantTotal or 0))
+
+    if isReconMode then
+        local openNow = stats.vacantTotal or 0
+        local claimedLater = stats.claimedVacancyTotal or 0
+        local totalEmpty = stats.postFlipTotalLogged or (openNow + claimedLater)
+        local emptySummary = (claimedLater > 0)
+            and string.format("|c59E08A%d|r (|cFF9900%d claimed|r)", totalEmpty, claimedLater)
+            or string.format("|c59E08A%d|r", totalEmpty)
+        hud.statusLbl:SetText(string.format("|c00FFCCDATA RECON|r  |  Verified: |c00FFCC%d/%d|r  |  Empty Logged: %s",
+            stats.verifiedWeekCount or 0, totalDir, emptySummary))
+    else
+        local missingGuilds = self:GetMissingKioskGuilds()
+        local missTxt = (#missingGuilds > 0)
+            and string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, missingGuilds[1].guildName)
+            or "|cFFD700HIRE MODE|r"
+        hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/%d|r  |  Open: |c59E08A%d|r",
+            missTxt, stats.verifiedWeekCount or 0, totalDir, stats.vacantTotal or 0))
+    end
 
     local hub, isTarget = self:GetDisplaySpeedrunHub()
     if not hub then
         hud.stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
-        hud.hubTitle:SetText("|c59E08AChecklist Complete!|r")
-        hud.stallsLbl:SetText("All filtered stops checked off or verified owned.")
-        hud.routeLbl:SetText("Click Checklist -> Reset Checks to run another pass.")
+        if isReconMode then
+            hud.hubTitle:SetText("|c59E08ARecon Pass Complete!|r")
+            hud.stallsLbl:SetText(string.format("All filtered stops scouted! Post-flip empty logged: %d (%d claimed).",
+                stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
+            hud.routeLbl:SetText("Type |c00FFCC/fr vacant|r or open Recon Vault -> Post-Flip Empty to inspect.")
+        else
+            hud.hubTitle:SetText("|c59E08AChecklist Complete!|r")
+            hud.stallsLbl:SetText("All filtered stops checked off or verified owned.")
+            hud.routeLbl:SetText("Click Checklist -> Reset Checks to run another pass.")
+        end
         hud.hintLbl:SetText("")
         hud.portBtn:SetText("No Stops Left")
         hud.portBtn:SetEnabled(false)
-        if hud.checkBtn then hud.checkBtn:SetText("Checked / Skip") end
+        if hud.checkBtn then hud.checkBtn:SetText(isReconMode and "Mark Scouted" or "Checked / Skip") end
         self:UpdateSpeedrunGPS()
         return
     end
 
     local hasArrived = (isTarget and self._speedrunArrivedHubKey == hub.hubKey)
+    local showHireAlert = ((not isReconMode) or self.speedrunFilter == "VACANT") and (hub.vacantStalls or 0) > 0
 
-    if hub.vacantStalls > 0 then
+    if showHireAlert then
         hud.stopBox:SetEdgeColor(0.25, 0.95, 0.45, 1.0)
-        if hasArrived then
+        if isReconMode then
+            hud.hubTitle:SetText(string.format("|c59E08A★ LOGGED EMPTY #%d: %s|r |cAAAAAA(%s)|r",
+                hub.rank or 1, hub.city or "?", hub.zone or "?"))
+        elseif hasArrived then
             hud.hubTitle:SetText(string.format("|c59E08A* VACANT FOUND: %s|r |cAAAAAA(%s)|r",
                 hub.city or "?", hub.zone or "?"))
         else
@@ -3305,8 +3472,14 @@ function FR:UpdateSpeedrunHUD(skipCollect)
         end
     end
 
-    hud.stallsLbl:SetText(string.format("Stalls (%d/%d open): |cFFFFFF%s|r",
-        #(hub.candidates or {}), hub.totalStalls or 0, hub.candidatePreview or ""))
+    if isReconMode and self.speedrunFilter ~= "VACANT" then
+        local loggedNote = ((hub.vacantStalls or 0) > 0) and string.format(", +%d empty", hub.vacantStalls) or ""
+        hud.stallsLbl:SetText(string.format("Unscouted (%d/%d%s): |cFFFFFF%s|r",
+            #(hub.candidates or {}), hub.totalStalls or 0, loggedNote, hub.candidatePreview or ""))
+    else
+        hud.stallsLbl:SetText(string.format("Candidates (%d/%d): |cFFFFFF%s|r",
+            #(hub.candidates or {}), hub.totalStalls or 0, hub.candidatePreview or ""))
+    end
 
     local tp = hub.teleport or {}
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
@@ -3317,11 +3490,11 @@ function FR:UpdateSpeedrunHUD(skipCollect)
         local nextAfter = self:GetNextSpeedrunHubAfter(hub.hubKey)
         hud.portBtn:SetEnabled(true)
         hud.portBtn:SetText(nextAfter and string.format("Next -> %s", nextAfter.city or "Stop") or "Finish Stop")
-        if hud.checkBtn then hud.checkBtn:SetText("Mark Done") end
+        if hud.checkBtn then hud.checkBtn:SetText(isReconMode and "Mark Scouted" or "Mark Done") end
     else
         hud.portBtn:SetEnabled(tp.kind ~= "locked")
         hud.portBtn:SetText(tp.kind == "locked" and "Port Locked" or string.format("Port -> %s", hub.city or "Stop"))
-        if hud.checkBtn then hud.checkBtn:SetText("Checked / Skip") end
+        if hud.checkBtn then hud.checkBtn:SetText(isReconMode and "Mark Scouted" or "Checked / Skip") end
     end
     self:UpdateSpeedrunGPS()
 end

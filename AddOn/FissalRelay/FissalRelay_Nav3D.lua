@@ -1175,7 +1175,10 @@ function FR:UpdateWayfinderGPS()
         and (SCENE_MANAGER:IsShowing("worldMap") or SCENE_MANAGER:IsShowing("gamepad_worldMap"))) == true
     local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
     local isDead = (IsUnitDead and IsUnitDead("player")) == true
-    local targetKey = hub and ((hub.key or hub.hubKey or "") .. "|" .. (hub.trader or "") .. "|" .. (hub.city or "")) or "__none__"
+    local candHead = (hub and hub.candidates and hub.candidates[1] and hub.candidates[1].trader) or ""
+    local candCnt = (hub and hub.candidates and #hub.candidates) or 0
+    local targetKey = hub and string.format("%s|%s|%s|%s|%d",
+        hub.key or hub.hubKey or "", hub.trader or "", hub.city or "", candHead, candCnt) or "__none__"
 
     local prev = self._wayfinderGpsLastState
     if prev
@@ -1657,6 +1660,25 @@ function FR:EnsureWayfinderHudExtensions()
         end)
     end
 
+    -- Speedrun Mission Mode Pill (Data Recon vs Hire / Claim)
+    local srModeBtn = wm:CreateControl("$(parent)_SrModeBtn", hud, CT_BUTTON)
+    srModeBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
+    srModeBtn:SetDimensions(110, 24)
+    srModeBtn:SetFont("ZoFontGameSmall")
+    srModeBtn:SetText("Mode: Recon")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(srModeBtn, {
+            tooltipTitle = "Speedrun Goal: Data Recon vs Hire Mode",
+            tooltipText = "DATA RECON (default): Logs confirmed empty spots for our database without nagging to bid/skip, guides 3D trail across unscouted stalls, & auto-advances when hub is fully scouted.\n\nHIRE MODE: Pins confirmed open spots to #1, holds 3D beacon on open trader, & pauses auto-port so you can hire.",
+        })
+    end
+    srModeBtn:SetHandler("OnClicked", function()
+        if self.ToggleSpeedrunMode then
+            self:ToggleSpeedrunMode()
+        end
+    end)
+    hud.srModeBtn = srModeBtn
+
     if hud.autoPortBtn then
         hud.autoPortBtn:SetDimensions(148, 24)
         hud.autoPortBtn:SetHandler("OnClicked", function()
@@ -1761,6 +1783,52 @@ function FR:UpdateWayfinderHUD(skipCollect)
         StyleModeTabBtn(self, hud.modeBtns.speedrun, mode == "speedrun", { 0.25, 0.95, 0.55 })
         StyleModeTabBtn(self, hud.modeBtns.bidtrail, mode == "bidtrail", { 1.00, 0.72, 0.18 })
         StyleModeTabBtn(self, hud.modeBtns.zonenav,  mode == "zonenav",  { 0.00, 0.90, 0.95 })
+    end
+
+    local consoleBtn = hud:GetNamedChild("_Console")
+    if consoleBtn then
+        consoleBtn:SetText((mode == "bidtrail") and "[Planner]" or "[Checklist]")
+    end
+
+    -- Dynamic 4-button bottom row in Speedrun mode vs 3-button bottom row in Bid Trail / Zone Nav
+    if mode == "speedrun" then
+        local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
+        if hud.srModeBtn then
+            hud.srModeBtn:SetHidden(false)
+            hud.srModeBtn:SetDimensions(110, 24)
+            hud.srModeBtn:SetText(isRecon and "Mode: Recon" or "Mode: Hire")
+            StyleWayfinderToggleBtn(self, hud.srModeBtn, true, isRecon and { 0.15, 0.92, 0.80 } or { 1.00, 0.72, 0.18 })
+        end
+        if hud.autoPortBtn and hud.srModeBtn then
+            hud.autoPortBtn:ClearAnchors()
+            hud.autoPortBtn:SetAnchor(LEFT, hud.srModeBtn, RIGHT, 4, 0)
+            hud.autoPortBtn:SetDimensions(110, 24)
+        end
+        if hud.coopBtn and hud.autoPortBtn then
+            hud.coopBtn:ClearAnchors()
+            hud.coopBtn:SetAnchor(LEFT, hud.autoPortBtn, RIGHT, 4, 0)
+            hud.coopBtn:SetDimensions(110, 24)
+        end
+        if hud.nav3dBtn then
+            hud.nav3dBtn:SetDimensions(112, 24)
+        end
+    else
+        if hud.srModeBtn then
+            hud.srModeBtn:SetHidden(true)
+        end
+        if hud.autoPortBtn then
+            hud.autoPortBtn:ClearAnchors()
+            hud.autoPortBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
+            hud.autoPortBtn:SetDimensions(148, 24)
+        end
+        if hud.coopBtn and hud.autoPortBtn then
+            hud.coopBtn:ClearAnchors()
+            hud.coopBtn:SetAnchor(LEFT, hud.autoPortBtn, RIGHT, 5, 0)
+            hud.coopBtn:SetDimensions(148, 24)
+        end
+        if hud.nav3dBtn then
+            hud.nav3dBtn:SetDimensions(148, 24)
+        end
     end
 
     -- Always sync 3D Nav toggle button
