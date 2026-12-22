@@ -566,7 +566,7 @@ function FR:BuildBidsReconUI(parent)
 
     local bidPlanTabBtn = wm:CreateControl("$(parent)_BidPlanTabBtn", card, CT_BUTTON)
     bidPlanTabBtn:SetAnchor(LEFT, speedrunBtn, RIGHT, 6, 0)
-    bidPlanTabBtn:SetDimensions(118, 24)
+    bidPlanTabBtn:SetDimensions(130, 24)
     bidPlanTabBtn:SetFont("ZoFontGameBold")
     bidPlanTabBtn:SetText("Bid Planner")
     self:StyleTactileButton(bidPlanTabBtn, {
@@ -1438,7 +1438,7 @@ function FR:BuildBidsReconUI(parent)
     local ribbon = wm:CreateControl("$(parent)_Ribbon", card, CT_BACKDROP)
     ribbon:SetAnchor(TOPLEFT, card, TOPLEFT, 10, 64)
     ribbon:SetAnchor(TOPRIGHT, card, TOPRIGHT, -10, 64)
-    ribbon:SetHeight(25)
+    ribbon:SetHeight(32)
     ribbon:SetCenterColor(0.08, 0.07, 0.05, 0.80)
     ribbon:SetEdgeColor(0.40, 0.30, 0.15, 0.50)
     ribbon:SetEdgeTexture("", 8, 1, 0)
@@ -1446,8 +1446,11 @@ function FR:BuildBidsReconUI(parent)
     self.bidsCard = card
 
     local ribLbl = wm:CreateControl("$(parent)_RibLbl", ribbon, CT_LABEL)
-    ribLbl:SetAnchor(TOPLEFT, ribbon, TOPLEFT, 8, 2)
-    ribLbl:SetAnchor(TOPRIGHT, ribbon, TOPRIGHT, -8, 2)
+    ribLbl:SetAnchor(TOPLEFT, ribbon, TOPLEFT, 8, 5)
+    ribLbl:SetAnchor(TOPRIGHT, ribbon, TOPRIGHT, -8, 5)
+    ribLbl:SetHeight(20)
+    ribLbl:SetMaxLineCount(1)
+    ribLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ribLbl:SetFont("ZoFontGameSmall")
     ribLbl:SetText("• Bids: --  |  Committed: --  |  Won: --  |  Refunded: --")
     self.bidsRibbonLbl = ribLbl
@@ -1469,7 +1472,7 @@ function FR:BuildBidsReconUI(parent)
     self.reconProgressFill = reconProgFill
 
     -- 5. Sortable Column Header Row (Aligned with ZO_ScrollList Contents Area)
-    local headerY = 92
+    local headerY = 98
     local colHeader = wm:CreateControl("$(parent)_Header", card, CT_BACKDROP)
     colHeader:SetAnchor(TOPLEFT, card, TOPLEFT, 10, headerY)
     colHeader:SetAnchor(TOPRIGHT, card, TOPRIGHT, -26, headerY)
@@ -1484,6 +1487,8 @@ function FR:BuildBidsReconUI(parent)
         btn:SetAnchor(anchorPoint, anchorCtrl, toPoint, x, 0)
         btn:SetDimensions(width, 22)
         btn:SetFont("ZoFontGameBold")
+        btn:SetHorizontalAlignment(TEXT_ALIGN_LEFT)
+        btn:SetVerticalAlignment(TEXT_ALIGN_CENTER)
         btn:SetNormalFontColor(0.8, 0.75, 0.65, 1)
         btn:SetMouseOverFontColor(1.0, 0.90, 0.45, 1)
         btn:SetText(text)
@@ -1524,7 +1529,18 @@ function FR:BuildBidsReconUI(parent)
     self.bidsH3 = MakeSortHeader("H3", self.bidsH2, LEFT, RIGHT, 8, 120, "BIDDER", "bidder")
     self.bidsH4 = MakeSortHeader("H4", self.bidsH3, LEFT, RIGHT, 8, 150, "AMOUNT", "amount")
     self.bidsH5 = MakeSortHeader("H5", self.bidsH4, LEFT, RIGHT, 8, 120, "STATUS", "status")
-    self.bidsH6 = MakeSortHeader("H6", self.bidsH5, LEFT, RIGHT, 8, 78, "DATE / AGE", "timestamp")
+    self.bidsH6 = MakeSortHeader("H6", self.bidsH5, LEFT, RIGHT, 2, 66, "DATE / AGE", "timestamp")
+
+    local h7Del = wm:CreateControl("$(parent)_H7Del", colHeader, CT_LABEL)
+    h7Del:SetAnchor(RIGHT, colHeader, RIGHT, -4, 0)
+    h7Del:SetDimensions(28, 22)
+    h7Del:SetFont("ZoFontGameBold")
+    h7Del:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+    h7Del:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    h7Del:SetColor(0.8, 0.75, 0.65, 1)
+    h7Del:SetText("DEL")
+    h7Del:SetHidden(true)
+    self.bidsH7Del = h7Del
 
     -- 6. Pooled Virtual ZO_ScrollList with Burnished-Brass Scrollbar
     local scrollList = self:CreateBrassScrollList(
@@ -1918,19 +1934,22 @@ function FR:BuildBidsReconUI(parent)
     scrollList:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -10, -34)
     self.bidsScrollList = scrollList
 
-    -- 7. Footer Status Bar
+    -- 7. Footer Status Bar (bounded right-anchor before pageLbl + single-line ellipsis)
     local footerY = -8
-    local statLbl = wm:CreateControl("$(parent)_StatLbl", card, CT_LABEL)
-    statLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 12, footerY)
-    statLbl:SetFont("ZoFontGameSmall")
-    statLbl:SetText("Bids Ledger: Initializing...")
-    self.bidsStatLbl = statLbl
-
     local pageLbl = wm:CreateControl("$(parent)_PageLbl", card, CT_LABEL)
     pageLbl:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -14, footerY)
     pageLbl:SetFont("ZoFontGameSmall")
     pageLbl:SetText("0 records")
     self.bidsPageLbl = pageLbl
+
+    local statLbl = wm:CreateControl("$(parent)_StatLbl", card, CT_LABEL)
+    statLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 12, footerY)
+    statLbl:SetAnchor(BOTTOMRIGHT, pageLbl, BOTTOMLEFT, -12, 0)
+    statLbl:SetMaxLineCount(1)
+    statLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    statLbl:SetFont("ZoFontGameSmall")
+    statLbl:SetText("Bids Ledger: Initializing...")
+    self.bidsStatLbl = statLbl
 end
 
 --[[ =========================================================================
@@ -2088,6 +2107,25 @@ function FR:UpdateBidsFilterButtons()
 end
 
 function FR:UpdateHeaderArrows()
+    local isBidPlan = (self.bidsSubView == "bidplan")
+    local isSpeedrun = (self.bidsSubView == "speedrun")
+    if self.bidsH6 and self.bidsH5 then
+        self.bidsH6:ClearAnchors()
+        if isBidPlan then
+            self.bidsH6:SetAnchor(LEFT, self.bidsH5, RIGHT, 2, 0)
+            self.bidsH6:SetDimensions(56, 22)
+        elseif isSpeedrun then
+            self.bidsH6:SetAnchor(LEFT, self.bidsH5, RIGHT, 2, 0)
+            self.bidsH6:SetDimensions(74, 22)
+        else
+            self.bidsH6:SetAnchor(LEFT, self.bidsH5, RIGHT, 8, 0)
+            self.bidsH6:SetDimensions(78, 22)
+        end
+    end
+    if self.bidsH7Del then
+        self.bidsH7Del:SetHidden(not isBidPlan)
+    end
+
     if self.bidsSubView == "recon" then
         local arrow = self.reconSortAsc and " ▲" or " ▼"
         local col = self.reconSortCol
@@ -2097,14 +2135,14 @@ function FR:UpdateHeaderArrows()
         if self.bidsH4 then self.bidsH4:SetText("CONTROLLING GUILD" .. (col == "amount" and arrow or "")) end
         if self.bidsH5 then self.bidsH5:SetText("SOURCE" .. (col == "status" and arrow or "")) end
         if self.bidsH6 then self.bidsH6:SetText("SCOUTED" .. (col == "timestamp" and arrow or "")) end
-    elseif self.bidsSubView == "bidplan" then
+    elseif isBidPlan then
         if self.bidsH1 then self.bidsH1:SetText("#  GUILD") end
         if self.bidsH2 then self.bidsH2:SetText("TRADER & LOCATION") end
         if self.bidsH3 then self.bidsH3:SetText("BID AMOUNT") end
         if self.bidsH4 then self.bidsH4:SetText("STATUS & PORT") end
         if self.bidsH5 then self.bidsH5:SetText("TELEPORT") end
         if self.bidsH6 then self.bidsH6:SetText("DONE") end
-    elseif self.bidsSubView == "speedrun" then
+    elseif isSpeedrun then
         if self.bidsH1 then self.bidsH1:SetText("#  HUB CITY") end
         if self.bidsH2 then self.bidsH2:SetText("ZONE & CANDIDATES") end
         if self.bidsH3 then self.bidsH3:SetText("OPENNESS SIGNAL") end
@@ -2247,7 +2285,7 @@ function FR:UpdateBidsUI()
 
     if self.bidsCard and self.bidsRibbon and self.bidsColHeader and self.bidsScrollList then
         local ribY = isBidPlan and 112 or 64
-        local hdrY = isBidPlan and 142 or 92
+        local hdrY = isBidPlan and 148 or 98
         self.bidsRibbon:ClearAnchors()
         self.bidsRibbon:SetAnchor(TOPLEFT, self.bidsCard, TOPLEFT, 10, ribY)
         self.bidsRibbon:SetAnchor(TOPRIGHT, self.bidsCard, TOPRIGHT, -10, ribY)

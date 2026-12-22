@@ -1609,7 +1609,9 @@ function FR:StartAutoRankBatch(guildId)
             FR:CleanupAutoRankBatch()
             FR.PrintChat(string.format("✓ |c59E08A[Fissal Ranks]|r Batch Complete (%s): %d Succeeded, %d Timed Out, %d Skipped",
                 batchLabel, FR.autoRankSucceeded or 0, FR.autoRankTimedOut or 0, FR.autoRankSkipped or 0))
-            PlaySound(SOUNDS.LEVEL_UP or SOUNDS.GUILD_ROSTER_ADDED)
+            if FR.PlayFissalSound then
+                FR:PlayFissalSound(SOUNDS and (SOUNDS.LEVEL_UP or SOUNDS.GUILD_ROSTER_ADDED))
+            end
             FR:EvaluateAutoRanks(isAllRedfur and 0 or defaultGuildId)
             FR:UpdateAutoRanksUI()
             if FR.ScheduleRosterSnapshot then
@@ -1740,7 +1742,9 @@ function FR:AbortAutoRankBatch()
     self:CleanupAutoRankBatch()
     if self.autoRanksProgressLbl then self.autoRanksProgressLbl:SetText("Aborted") end
     self.PrintChat("|cFF5555[Fissal Ranks]|r Batch execution aborted by staff.")
-    PlaySound(SOUNDS.GENERAL_ALERT_ERROR or SOUNDS.NOTE_DISCARDED)
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and (SOUNDS.GENERAL_ALERT_ERROR or SOUNDS.NOTE_DISCARDED))
+    end
 end
 
 --[[ =========================================================================
@@ -1765,7 +1769,8 @@ function FR:BuildAutoRanksUI(parent)
     -- 2. Title & Status
     local title = wm:CreateControl("$(parent)_Title", card, CT_LABEL)
     title:SetAnchor(TOPLEFT, card, TOPLEFT, 12, 8)
-    title:SetDimensions(360, 22)
+    title:SetDimensions(430, 22)
+    title:SetMaxLineCount(1)
     title:SetFont("ZoFontGameBold")
     title:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     title:SetText("|cFF9900AUTO-RANK LEADERBOARD|r • |c00FFCCDues & Performance|r")
@@ -1773,7 +1778,8 @@ function FR:BuildAutoRanksUI(parent)
 
     local statSummaryLbl = wm:CreateControl("$(parent)_Stats", card, CT_LABEL)
     statSummaryLbl:SetAnchor(TOPRIGHT, card, TOPRIGHT, -12, 8)
-    statSummaryLbl:SetDimensions(480, 22)
+    statSummaryLbl:SetDimensions(465, 22)
+    statSummaryLbl:SetMaxLineCount(1)
     statSummaryLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
     statSummaryLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     statSummaryLbl:SetFont("ZoFontGameSmall")
@@ -1914,10 +1920,10 @@ function FR:BuildAutoRanksUI(parent)
         self:UpdateAutoRanksUI()
     end)
 
-    -- [✉ Auto-Welcome] Button (width 118, anchored at -220, 6px gap)
+    -- [✉ Auto-Welcome] Button (widened to 134px, anchored at -220, 6px gap from evalBtn)
     local welcomeBtn = wm:CreateControl("$(parent)_WelcomeBtn", controlRow, CT_BUTTON)
     welcomeBtn:SetAnchor(TOPRIGHT, controlRow, TOPRIGHT, -220, 2)
-    welcomeBtn:SetDimensions(118, 24)
+    welcomeBtn:SetDimensions(134, 24)
     welcomeBtn:SetFont("ZoFontGameBold")
     welcomeBtn:SetText("✉ Auto-Welcome")
     self:StyleTactileButton(welcomeBtn, {
@@ -1934,9 +1940,9 @@ function FR:BuildAutoRanksUI(parent)
     end)
     self.autoRanksWelcomeBtn = welcomeBtn
 
-    -- [⚙ Rank Dues] Button (width 98, anchored at -344, 6px gap)
+    -- [⚙ Rank Dues] Button (width 98, shifted to -360 to clear widened 134px welcomeBtn with 6px gap)
     local configBtn = wm:CreateControl("$(parent)_ConfigBtn", controlRow, CT_BUTTON)
-    configBtn:SetAnchor(TOPRIGHT, controlRow, TOPRIGHT, -344, 2)
+    configBtn:SetAnchor(TOPRIGHT, controlRow, TOPRIGHT, -360, 2)
     configBtn:SetDimensions(98, 24)
     configBtn:SetFont("ZoFontGameBold")
     configBtn:SetText("⚙ Rank Dues")
@@ -1954,15 +1960,6 @@ function FR:BuildAutoRanksUI(parent)
         self:ToggleRankConfigDrawer()
     end)
     self.autoRanksConfigBtn = configBtn
-
-    local progLbl = wm:CreateControl("$(parent)_ProgLbl", controlRow, CT_LABEL)
-    progLbl:SetAnchor(LEFT, windowBtn, RIGHT, 4, 0)
-    progLbl:SetAnchor(RIGHT, configBtn, LEFT, -4, 0)
-    progLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
-    progLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    progLbl:SetFont("ZoFontGameSmall")
-    progLbl:SetText("")
-    self.autoRanksProgressLbl = progLbl
 
     -- 4. Table Header Row (Aligned with ZO_ScrollList Contents Area)
     local headerRow = wm:CreateControl("$(parent)_Header", card, CT_BACKDROP)
@@ -2143,19 +2140,33 @@ function FR:BuildAutoRanksUI(parent)
     scrollList:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -10, -34)
     self.autoRanksScrollList = scrollList
 
-    -- 6. Footer Status Bar
+    -- 6. Footer Status Bar (with dedicated 210px progress ribbon relocated out of cramped controlRow)
     local footerY = -8
-    local footerStatLbl = wm:CreateControl("$(parent)_FooterStat", card, CT_LABEL)
-    footerStatLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 12, footerY)
-    footerStatLbl:SetFont("ZoFontGameSmall")
-    footerStatLbl:SetText("Auto-Ranks: Ready  •  Mouse-wheel or drag brass scrollbar")
-    self.autoRanksFooterLbl = footerStatLbl
-
     local pageLbl = wm:CreateControl("$(parent)_PageLbl", card, CT_LABEL)
     pageLbl:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -14, footerY)
     pageLbl:SetFont("ZoFontGameSmall")
     pageLbl:SetText("0 members")
     self.autoRanksPageLbl = pageLbl
+
+    local progLbl = wm:CreateControl("$(parent)_ProgLbl", card, CT_LABEL)
+    progLbl:SetAnchor(RIGHT, pageLbl, LEFT, -14, 0)
+    progLbl:SetDimensions(210, 18)
+    progLbl:SetMaxLineCount(1)
+    progLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+    progLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    progLbl:SetFont("ZoFontGameBold")
+    progLbl:SetColor(0.25, 0.95, 0.85, 1)
+    progLbl:SetText("")
+    self.autoRanksProgressLbl = progLbl
+
+    local footerStatLbl = wm:CreateControl("$(parent)_FooterStat", card, CT_LABEL)
+    footerStatLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 12, footerY)
+    footerStatLbl:SetAnchor(BOTTOMRIGHT, progLbl, BOTTOMLEFT, -12, 0)
+    footerStatLbl:SetMaxLineCount(1)
+    footerStatLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    footerStatLbl:SetFont("ZoFontGameSmall")
+    footerStatLbl:SetText("Auto-Ranks: Ready  •  Mouse-wheel or drag brass scrollbar")
+    self.autoRanksFooterLbl = footerStatLbl
 
     -- 7. Rank Dues Configuration Drawer Modal
     self:BuildRankConfigDrawer(card)
@@ -2306,6 +2317,8 @@ function FR:BuildRankConfigDrawer(parent)
         local rNameLbl = wm:CreateControl("$(parent)_Name", rCtrl, CT_LABEL)
         rNameLbl:SetAnchor(LEFT, rCtrl, LEFT, 10, 0)
         rNameLbl:SetDimensions(150, 22)
+        rNameLbl:SetMaxLineCount(1)
+        rNameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         rNameLbl:SetFont("ZoFontGameBold")
         rNameLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
         rCtrl.nameLbl = rNameLbl
@@ -3854,37 +3867,63 @@ function FR:BuildAutoWelcomeDrawer(parent)
     end)
     self.autoWelcomeAutoSendBtn = autoSendBtn
 
-    -- Subject Field
+    -- Subject Field (aligned to 512px width + live post-token UTF-8 byte counter)
     local subjLbl = wm:CreateControl("$(parent)_SubjLbl", rightCol, CT_LABEL)
     subjLbl:SetAnchor(TOPLEFT, enableBtn, BOTTOMLEFT, 0, 10)
     subjLbl:SetFont("ZoFontGameSmall")
-    subjLbl:SetText("Mail Subject (Max 50 characters):")
+    subjLbl:SetText("Mail Subject (Max 50 bytes):")
 
     local subjBg = wm:CreateControlFromVirtual("$(parent)_SubjBg", rightCol, "ZO_EditBackdrop")
     subjBg:SetAnchor(TOPLEFT, subjLbl, BOTTOMLEFT, 0, 4)
-    subjBg:SetDimensions(440, 24)
+    subjBg:SetDimensions(512, 24)
+
+    local subjGaugeLbl = wm:CreateControl("$(parent)_SubjGauge", rightCol, CT_LABEL)
+    subjGaugeLbl:SetAnchor(BOTTOMRIGHT, subjBg, TOPRIGHT, 0, -2)
+    subjGaugeLbl:SetDimensions(220, 18)
+    subjGaugeLbl:SetMaxLineCount(1)
+    subjGaugeLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+    subjGaugeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    subjGaugeLbl:SetFont("ZoFontGameSmall")
+    subjGaugeLbl:SetText("|c59E08A0 / 50 bytes|r")
+    self.autoWelcomeSubjGaugeLbl = subjGaugeLbl
 
     local subjBox = wm:CreateControlFromVirtual("$(parent)_SubjBox", subjBg, "ZO_DefaultEditForBackdrop")
     subjBox:SetAnchorFill()
     subjBox:SetFont("ZoFontGameSmall")
-    subjBox:SetMaxInputChars(50)
+    subjBox:SetMaxInputChars(80)
+    subjBox:SetHandler("OnTextChanged", function()
+        if self.UpdateAutoWelcomeByteCounters then self:UpdateAutoWelcomeByteCounters() end
+    end)
     self.autoWelcomeSubjBox = subjBox
 
-    -- Body Field
+    -- Body Field (aligned to 512px width + live post-token UTF-8 byte counter)
     local bodyLbl = wm:CreateControl("$(parent)_BodyLbl", rightCol, CT_LABEL)
     bodyLbl:SetAnchor(TOPLEFT, subjBg, BOTTOMLEFT, 0, 10)
     bodyLbl:SetFont("ZoFontGameSmall")
-    bodyLbl:SetText("Mail Body (Max 700 characters):")
+    bodyLbl:SetText("Mail Body (Max 700 bytes post-tokens):")
 
     local bodyBg = wm:CreateControlFromVirtual("$(parent)_BodyBg", rightCol, "ZO_EditBackdrop")
     bodyBg:SetAnchor(TOPLEFT, bodyLbl, BOTTOMLEFT, 0, 4)
-    bodyBg:SetDimensions(440, 175)
+    bodyBg:SetDimensions(512, 175)
+
+    local bodyGaugeLbl = wm:CreateControl("$(parent)_BodyGauge", rightCol, CT_LABEL)
+    bodyGaugeLbl:SetAnchor(BOTTOMRIGHT, bodyBg, TOPRIGHT, 0, -2)
+    bodyGaugeLbl:SetDimensions(240, 18)
+    bodyGaugeLbl:SetMaxLineCount(1)
+    bodyGaugeLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+    bodyGaugeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    bodyGaugeLbl:SetFont("ZoFontGameSmall")
+    bodyGaugeLbl:SetText("|c59E08A0 / 700 bytes|r")
+    self.autoWelcomeBodyGaugeLbl = bodyGaugeLbl
 
     local bodyBox = wm:CreateControlFromVirtual("$(parent)_BodyBox", bodyBg, "ZO_DefaultEditForBackdrop")
     bodyBox:SetAnchorFill()
     bodyBox:SetFont("ZoFontGameSmall")
-    bodyBox:SetMaxInputChars(700)
+    bodyBox:SetMaxInputChars(900)
     bodyBox:SetMultiLine(true)
+    bodyBox:SetHandler("OnTextChanged", function()
+        if self.UpdateAutoWelcomeByteCounters then self:UpdateAutoWelcomeByteCounters() end
+    end)
     self.autoWelcomeBodyBox = bodyBox
 
     -- Token Chips Row
@@ -3920,6 +3959,7 @@ function FR:BuildAutoWelcomeDrawer(parent)
             local cur = bodyBox:GetText() or ""
             bodyBox:SetText(cur .. " " .. t.id)
             bodyBox:TakeFocus()
+            if self.UpdateAutoWelcomeByteCounters then self:UpdateAutoWelcomeByteCounters() end
         end)
         tX = tX + 94
     end
@@ -4049,6 +4089,9 @@ function FR:RefreshAutoWelcomeDrawer()
         local defBody = string.format("Greetings {name},\n\nWelcome to %s! We are thrilled to have you in our trading family.\n\nGuild Kiosk: {kiosk}\nWeekly Raffle Pot: {raffle_pot} gold\nCommunity Discord: {discord}\n\nWarm regards,\n%s Staff", gName, gName)
         self.autoWelcomeBodyBox:SetText((gCfg.message and gCfg.message ~= "") and gCfg.message or defBody)
     end
+    if self.UpdateAutoWelcomeByteCounters then
+        self:UpdateAutoWelcomeByteCounters()
+    end
 
     -- Populate Pending Recruits (Single Guild OR All Redfur Guilds when selectedGuildIndex == 0)
     local recList = {}
@@ -4173,6 +4216,83 @@ function FR:IsMailComposeOccupied()
     return false
 end
 
+function FR:UpdateAutoWelcomeByteCounters()
+    local gId = self.welcomeDrawerGuildId or self:ResolveGuildId(self.selectedGuildIndex or 1)
+    local sampleName = "@RecruitExampleName"
+    if self.autoWelcomeSubjBox and self.autoWelcomeSubjGaugeLbl then
+        local rawS = self.autoWelcomeSubjBox:GetText() or ""
+        local resS = (self.InterpolateWelcomeLetter and self:InterpolateWelcomeLetter(rawS, gId, sampleName)) or rawS
+        local b = #resS
+        local col = (b > 50) and "FF5555" or ((b >= 44) and "FFCC00" or "59E08A")
+        self.autoWelcomeSubjGaugeLbl:SetText(string.format("|c%s%d / 50 bytes|r%s", col, b, (b > 50) and " (trims)" or ""))
+    end
+    if self.autoWelcomeBodyBox and self.autoWelcomeBodyGaugeLbl then
+        local rawB = self.autoWelcomeBodyBox:GetText() or ""
+        local resB = (self.InterpolateWelcomeLetter and self:InterpolateWelcomeLetter(rawB, gId, sampleName)) or rawB
+        local b = #resB
+        local col = (b > 700) and "FF5555" or ((b >= 630) and "FFCC00" or "59E08A")
+        self.autoWelcomeBodyGaugeLbl:SetText(string.format("Post-tokens: |c%s%d / 700 bytes|r%s", col, b, (b > 700) and " (trims)" or ""))
+    end
+end
+
+function FR:EnsureWelcomeDispatchBar()
+    if self.welcomeDispatchBar or not WINDOW_MANAGER then return self.welcomeDispatchBar end
+    local wm = WINDOW_MANAGER
+    local bar = wm:CreateTopLevelWindow("FissalRelay_WelcomeDispatchBar")
+    bar:SetDimensions(430, 40)
+    bar:SetAnchor(BOTTOM, GuiRoot, BOTTOM, 0, -215)
+    bar:SetClampedToScreen(true)
+    bar:SetMouseEnabled(true)
+    bar:SetMovable(true)
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(bar, DT_HIGH, 96)
+    else
+        if bar.SetDrawTier and DT_HIGH then bar:SetDrawTier(DT_HIGH) end
+        if bar.SetDrawLayer and DL_CONTROLS then bar:SetDrawLayer(DL_CONTROLS) end
+        if bar.SetDrawLevel then bar:SetDrawLevel(96) end
+    end
+    bar:SetHidden(true)
+
+    local bg = wm:CreateControl("$(parent)_Bg", bar, CT_BACKDROP)
+    bg:SetAnchorFill()
+    bg:SetCenterColor(0.05, 0.04, 0.07, 0.96)
+    bg:SetEdgeColor(0.0, 0.85, 0.78, 0.95)
+    bg:SetEdgeTexture("", 8, 2, 0)
+
+    local abortBtn = wm:CreateControl("$(parent)_AbortBtn", bar, CT_BUTTON)
+    abortBtn:SetAnchor(RIGHT, bar, RIGHT, -8, 0)
+    abortBtn:SetDimensions(118, 26)
+    abortBtn:SetFont("ZoFontGameBold")
+    abortBtn:SetText("|cFF5555[STOP / ABORT]|r")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(abortBtn, {
+            normalBg = { 0.25, 0.05, 0.05, 0.96 },
+            hoverBg = { 0.40, 0.08, 0.08, 1.00 },
+            normalEdge = { 0.95, 0.25, 0.25, 1.00 },
+            hoverEdge = { 1.00, 0.42, 0.42, 1.00 },
+            normalTextColor = { 1, 0.45, 0.45, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Abort Welcome Dispatch",
+            tooltipText = "Immediately halt active welcome mail dispatching. Remaining recruits stay queued.",
+        })
+    end
+    abortBtn:SetHandler("OnClicked", function()
+        self:AbortWelcomeDispatch()
+    end)
+
+    local lbl = wm:CreateControl("$(parent)_Lbl", bar, CT_LABEL)
+    lbl:SetAnchor(LEFT, bar, LEFT, 12, 0)
+    lbl:SetAnchor(RIGHT, abortBtn, LEFT, -10, 0)
+    lbl:SetMaxLineCount(1)
+    lbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    lbl:SetFont("ZoFontGameBold")
+    lbl:SetText("|c00FFCC✉ Auto-Welcome:|r Dispatching...")
+    bar.lbl = lbl
+
+    self.welcomeDispatchBar = bar
+    return bar
+end
+
 function FR:AbortWelcomeDispatch()
     if self._abortWelcomeDispatchFn then
         self._abortWelcomeDispatchFn()
@@ -4188,6 +4308,7 @@ function FR:AbortWelcomeDispatch()
         end
         if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(false) end
         if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(true) end
+        if self.welcomeDispatchBar then self.welcomeDispatchBar:SetHidden(true) end
     end
 end
 
@@ -4276,6 +4397,21 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
     if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(true) end
     if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(false) end
 
+    -- Eliminate Console + RaffleMailWindow pile-up over mailSend while keeping [STOP / ABORT] unburied!
+    if self.raffleMailWindow and not self.raffleMailWindow:IsHidden() then
+        self.raffleMailWindow:SetHidden(true)
+    end
+    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.ToggleConsole then
+        self:ToggleConsole(false)
+    end
+    local dBar = self:EnsureWelcomeDispatchBar()
+    if dBar then
+        if dBar.lbl then
+            dBar.lbl:SetText(string.format("|c00FFCC✉ Auto-Welcome:|r Opening mail (%d queued)...", #queue))
+        end
+        dBar:SetHidden(false)
+    end
+
     if SCENE_MANAGER and not SCENE_MANAGER:IsShowing("mailSend") then
         SCENE_MANAGER:Show("mailSend")
     end
@@ -4311,6 +4447,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
         EVENT_MANAGER:UnregisterForUpdate(evWaitOpen)
         if self.autoWelcomeDispatchBtn then self.autoWelcomeDispatchBtn:SetHidden(false) end
         if self.autoWelcomeAbortBtn then self.autoWelcomeAbortBtn:SetHidden(true) end
+        if self.welcomeDispatchBar then self.welcomeDispatchBar:SetHidden(true) end
         if chatMsg then
             self.PrintChat(chatMsg)
         end
@@ -4376,8 +4513,12 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
         end
 
         local needsBreather = (sentCount > 0) and (sentCount % BREATHER_EVERY == 0) and (currentIdx < total)
-        if needsBreather and self.autoWelcomeStatusLbl then
-            self.autoWelcomeStatusLbl:SetText(string.format("Breather pause (%d/%d sent)...", sentCount, total))
+        if needsBreather then
+            local bText = string.format("Breather pause (%d/%d sent)...", sentCount, total)
+            if self.autoWelcomeStatusLbl then self.autoWelcomeStatusLbl:SetText(bText) end
+            if self.welcomeDispatchBar and self.welcomeDispatchBar.lbl then
+                self.welcomeDispatchBar.lbl:SetText("|cFFD700✉ Auto-Welcome:|r " .. bText)
+            end
         end
         ScheduleNextStep(currentIdx + 1, needsBreather)
     end)
@@ -4456,9 +4597,13 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
             local subject = self.TruncateUtf8 and self:TruncateUtf8(rawSubject, 50) or string.sub(rawSubject, 1, 50)
             local body = self.TruncateUtf8 and self:TruncateUtf8(rawBody, 700) or string.sub(rawBody, 1, 700)
 
+            local tagPrefix = (isAllGuilds and item.guildShortTag) and ("[" .. item.guildShortTag .. "] ") or ""
+            local sendText = string.format("Sending (%d/%d): %s%s...", idx, total, tagPrefix, item.display)
             if self.autoWelcomeStatusLbl then
-                local tagPrefix = (isAllGuilds and item.guildShortTag) and ("[" .. item.guildShortTag .. "] ") or ""
-                self.autoWelcomeStatusLbl:SetText(string.format("Sending (%d/%d): %s%s...", idx, total, tagPrefix, item.display))
+                self.autoWelcomeStatusLbl:SetText(sendText)
+            end
+            if self.welcomeDispatchBar and self.welcomeDispatchBar.lbl then
+                self.welcomeDispatchBar.lbl:SetText("|c00FFCC✉ Auto-Welcome:|r " .. sendText)
             end
 
             -- CRITICAL GOLD/ITEM/COD SAFETY: Reset full mail compose form before calling SendMail!

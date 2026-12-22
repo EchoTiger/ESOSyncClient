@@ -849,17 +849,13 @@ function FR:BuildAuditorUI(parent)
     scrollList:SetAnchor(TOPLEFT, card, TOPLEFT, 10, headerY + 24)
     scrollList:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -10, -36)
     self.auditScrollList = scrollList
+    self.auditCard = card
+    self.auditScrollTopY = headerY + 24
 
     -- =====================================================================
     -- 5. Bottom Status & Export Bar
     -- =====================================================================
     local footerY = -8
-    local statLbl = wm:CreateControl("$(parent)_StatLbl", card, CT_LABEL)
-    statLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 14, footerY)
-    statLbl:SetFont("ZoFontGameSmall")
-    statLbl:SetText("Roster: -- | Inactive: -- | Shielded: 0")
-    self.auditStatLbl = statLbl
-
     local exportBtn = wm:CreateControl("$(parent)_ExportBtn", card, CT_BUTTON)
     exportBtn:SetAnchor(BOTTOMRIGHT, card, BOTTOMRIGHT, -12, footerY + 2)
     exportBtn:SetDimensions(116, 22)
@@ -885,6 +881,15 @@ function FR:BuildAuditorUI(parent)
     pageLbl:SetFont("ZoFontGameSmall")
     pageLbl:SetText("0 shown")
     self.auditPageLbl = pageLbl
+
+    local statLbl = wm:CreateControl("$(parent)_StatLbl", card, CT_LABEL)
+    statLbl:SetAnchor(BOTTOMLEFT, card, BOTTOMLEFT, 14, footerY)
+    statLbl:SetAnchor(BOTTOMRIGHT, pageLbl, BOTTOMLEFT, -12, 0)
+    statLbl:SetMaxLineCount(1)
+    statLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    statLbl:SetFont("ZoFontGameSmall")
+    statLbl:SetText("Roster: -- | Inactive: -- | Shielded: 0")
+    self.auditStatLbl = statLbl
 
     self:BuildAuditBatchProgressPanel(card)
     self:BuildAuditExclusionsDrawer(card)
@@ -1790,6 +1795,28 @@ end
      SAFE PACED BATCH AUTO-PROCESSOR
 ========================================================================= ]]--
 
+function FR:SetAuditBatchPanelVisible(visible)
+    if self.auditBatchProgressPanel then
+        self.auditBatchProgressPanel:SetHidden(not visible)
+        if visible and self.ApplyPopupDrawOrder then
+            self:ApplyPopupDrawOrder(self.auditBatchProgressPanel, DT_HIGH)
+        end
+    end
+    if self.auditScrollList and self.auditCard then
+        local topY = self.auditScrollTopY or 124
+        local bottomOff = visible and -64 or -36
+        self.auditScrollList:ClearAnchors()
+        self.auditScrollList:SetAnchor(TOPLEFT, self.auditCard, TOPLEFT, 10, topY)
+        self.auditScrollList:SetAnchor(BOTTOMRIGHT, self.auditCard, BOTTOMRIGHT, -10, bottomOff)
+        if ZO_ScrollList_SetHeight then
+            ZO_ScrollList_SetHeight(self.auditScrollList, self.auditScrollList:GetHeight())
+        end
+        if ZO_ScrollList_Commit then
+            ZO_ScrollList_Commit(self.auditScrollList)
+        end
+    end
+end
+
 function FR:BuildAuditBatchProgressPanel(card)
     local wm = WINDOW_MANAGER
     local batchPanel = wm:CreateControl("$(parent)_BatchProgress", card, CT_BACKDROP)
@@ -1801,12 +1828,6 @@ function FR:BuildAuditBatchProgressPanel(card)
     batchPanel:SetEdgeTexture("", 8, 1, 0)
     batchPanel:SetHidden(true)
     self.auditBatchProgressPanel = batchPanel
-
-    local statusLbl = wm:CreateControl("$(parent)_StatusLbl", batchPanel, CT_LABEL)
-    statusLbl:SetAnchor(LEFT, batchPanel, LEFT, 12, 0)
-    statusLbl:SetFont("ZoFontGameBold")
-    statusLbl:SetText("[BATCH] Processing: Initializing...")
-    self.auditBatchStatusLbl = statusLbl
 
     local abortBtn = wm:CreateControl("$(parent)_AbortBtn", batchPanel, CT_BUTTON)
     abortBtn:SetAnchor(RIGHT, batchPanel, RIGHT, -8, 0)
@@ -1827,6 +1848,15 @@ function FR:BuildAuditBatchProgressPanel(card)
         self:AbortAuditBatch()
     end)
     self.auditBatchAbortBtn = abortBtn
+
+    local statusLbl = wm:CreateControl("$(parent)_StatusLbl", batchPanel, CT_LABEL)
+    statusLbl:SetAnchor(LEFT, batchPanel, LEFT, 12, 0)
+    statusLbl:SetAnchor(RIGHT, abortBtn, LEFT, -10, 0)
+    statusLbl:SetMaxLineCount(1)
+    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    statusLbl:SetFont("ZoFontGameBold")
+    statusLbl:SetText("[BATCH] Processing: Initializing...")
+    self.auditBatchStatusLbl = statusLbl
 
     if self.ApplyPopupDrawOrder then
         self:ApplyPopupDrawOrder(batchPanel, DT_HIGH)
@@ -1930,9 +1960,7 @@ function FR:AbortAuditBatch(reason)
     if EVENT_GUILD_MEMBER_REMOVED then
         EVENT_MANAGER:UnregisterForEvent("FissalRelay_AuditBatchRemoveAck", EVENT_GUILD_MEMBER_REMOVED)
     end
-    if self.auditBatchProgressPanel then
-        self.auditBatchProgressPanel:SetHidden(true)
-    end
+    self:SetAuditBatchPanelVisible(false)
     if reason and reason ~= "" then
         self.PrintChat(string.format("|cFF5555Audit Batch ABORTED:|r %s", tostring(reason)))
     else
@@ -1951,12 +1979,7 @@ function FR:ExecuteAuditBatchQueue(guildId, queue, firstMailItem)
     self.auditBatchIndex = 0
     self.auditBatchTotal = #queue
 
-    if self.auditBatchProgressPanel then
-        self.auditBatchProgressPanel:SetHidden(false)
-        if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(self.auditBatchProgressPanel, DT_HIGH)
-        end
-    end
+    self:SetAuditBatchPanelVisible(true)
 
     local SERVER_SPACING_MS = 1850
     local LOCAL_SPACING_MS = 50
@@ -2029,9 +2052,7 @@ function FR:ExecuteAuditBatchQueue(guildId, queue, firstMailItem)
         if self.auditBatchIndex > self.auditBatchTotal then
             self.isAuditBatchRunning = false
             CleanupBatchEvents()
-            if self.auditBatchProgressPanel then
-                self.auditBatchProgressPanel:SetHidden(true)
-            end
+            self:SetAuditBatchPanelVisible(false)
             self.PrintChat(string.format("|c59E08ABatch Processing Complete (%s):|r Executed actions for %d / %d member(s).",
                 lockedGuildName, executedCount, self.auditBatchTotal))
             self:UpdateAuditorUI()
@@ -2266,6 +2287,20 @@ end
 function FR:TriggerInactivityMailHandoff(memberName, daysOffline, targetGuildId)
     local guildId = targetGuildId or self:ResolveGuildId(self.selectedGuildIndex)
     local guildName = GetGuildName(guildId) or "Guild"
+
+    -- Auto-hide Console & suppress RaffleMailWindow while staging an audit warning letter
+    self._auditMailDispatchActive = true
+    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.ToggleConsole then
+        self:ToggleConsole(false)
+    end
+    if self.raffleMailWindow and not self.raffleMailWindow:IsHidden() then
+        self.raffleMailWindow:SetHidden(true)
+    end
+    zo_callLater(function()
+        if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then
+            self._auditMailDispatchActive = false
+        end
+    end, 4000)
 
     if self.StageInactivityWarning then
         self:StageInactivityWarning(memberName, guildName, daysOffline)

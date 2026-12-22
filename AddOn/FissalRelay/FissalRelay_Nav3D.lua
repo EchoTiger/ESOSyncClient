@@ -18,8 +18,8 @@ local TRAIL_SPACING_M = { 2.0, 3.6, 5.4, 7.4, 9.6 }
 local TRAIL_SCALE_M   = { 0.86, 0.78, 0.70, 0.62, 0.54 }
 local ARRIVAL_DIST_M  = 3.5
 
--- Active Wayfinder Mode: "speedrun", "bidtrail", or "zonenav"
-FR.wayfinderMode = FR.wayfinderMode or "speedrun"
+-- Active Unified HUD Mode: "status", "speedrun", "bidtrail", or "zonenav"
+FR.wayfinderMode = FR.wayfinderMode or "status"
 FR.zoneNavTarget = FR.zoneNavTarget or nil
 
 local function CleanEsoStr(str)
@@ -1101,12 +1101,6 @@ function FR:HideWayfinder3DNav()
         if nav.halo then nav.halo:SetHidden(true) end
         nav:SetHidden(true)
     end
-    -- Also hide legacy speedrun 3D window if it was ever instantiated
-    if self._speedrun3dNav then
-        if self._speedrun3dNav.arrow then self._speedrun3dNav.arrow:SetHidden(true) end
-        if self._speedrun3dNav.beacon then self._speedrun3dNav.beacon:SetHidden(true) end
-        self._speedrun3dNav:SetHidden(true)
-    end
 end
 FR.HideSpeedrun3DNav = FR.HideWayfinder3DNav
 
@@ -1155,14 +1149,15 @@ local function GetModeTrailPalette(mode, absRel, isVacant, isArrived)
 end
 
 function FR:UpdateWayfinderGPS()
-    local hud = self.speedrunHud
-    if not self._speedrunHudEnabled or not hud or hud:IsHidden() then
+    local hud = self.hud or self.speedrunHud
+    local mode = self.wayfinderMode or "status"
+    local inCombat = (self._inCombatHudHidden == true) or ((IsUnitInCombat and IsUnitInCombat("player")) == true)
+    if mode == "status" or inCombat or not hud or hud:IsHidden() then
         self._wayfinderGpsLastState = nil
         self:HideWayfinder3DNav()
         return
     end
 
-    local mode = self.wayfinderMode or "speedrun"
     local hub = self:GetActiveWayfinderHub()
     local curZoneId = 0
     if GetUnitRawWorldPosition then
@@ -1267,11 +1262,11 @@ function FR:UpdateWayfinderGPS()
         worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dy, playerHeading)
     end
 
-    -- Soft arrival chime for Zone Nav
+    -- Soft arrival chime for Zone Nav (routed through PlayFissalSound mute discipline)
     if mode == "zonenav" and isArrived and not self._zoneNavArrivedNotified then
         self._zoneNavArrivedNotified = true
-        if PlaySound and SOUNDS and SOUNDS.POSITIVE_CLICK then
-            pcall(PlaySound, SOUNDS.POSITIVE_CLICK)
+        if self.PlayFissalSound then
+            self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
         end
     end
 
@@ -1443,390 +1438,464 @@ local function StyleWayfinderToggleBtn(self, btn, isOn, onColorRgb)
 end
 
 function FR:SetWayfinderMode(mode, forceShow)
-    if mode ~= "speedrun" and mode ~= "bidtrail" and mode ~= "zonenav" then
-        mode = "speedrun"
+    if mode ~= "status" and mode ~= "speedrun" and mode ~= "bidtrail" and mode ~= "zonenav" then
+        mode = "status"
     end
     self.wayfinderMode = mode
-    if forceShow then
-        self:ShowSpeedrunHUD()
-    elseif self.speedrunHud and not self.speedrunHud:IsHidden() then
-        self:UpdateWayfinderHUD()
+    self._speedrunHudEnabled = (mode ~= "status")
+
+    if self.CreateHUD then self:CreateHUD() end
+    local hud = self.hud
+    if not hud then return end
+    if mode ~= "status" then
+        self:BuildUnifiedWayfinderPane(hud)
+    end
+
+    if forceShow and self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.showHud = true
+        self.savedVars.settings.showHudConfigured = true
+        self.savedVars.settings.hudCollapsed = false
+    end
+
+    if self.ApplyHudCollapsedState then
+        self:ApplyHudCollapsedState()
+    end
+    if self.RefreshUnifiedHudFragment then
+        self:RefreshUnifiedHudFragment()
+    end
+
+    if mode == "status" then
+        if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
+        self:HideWayfinder3DNav()
+        if self.UpdateHUD then self:UpdateHUD() end
+    else
+        if mode == "speedrun" and self.EnsureCoopSpeedrunProbe then
+            self:EnsureCoopSpeedrunProbe()
+        end
+        if not hud:IsHidden() then
+            self:UpdateWayfinderHUD()
+            if not self._inCombatHudHidden and self.StartSpeedrunGPSLoop then
+                self:StartSpeedrunGPSLoop()
+            end
+        end
     end
 end
 
-function FR:EnsureWayfinderHudExtensions()
-    local hud = self.speedrunHud
-    if not hud or hud._wayfinderExtended then return end
-    hud._wayfinderExtended = true
+function FR:BuildUnifiedWayfinderPane(hud)
+    hud = hud or self.hud
+    if not hud or not hud.wayfinderPane or hud._wayfinderBuilt then return end
+    hud._wayfinderBuilt = true
 
     local wm = WINDOW_MANAGER
-    -- Generous frame height so stopBox + 2-line Eval/Hint label never overlap the Port / Mark Placed buttons below
-    hud:SetDimensions(474, 284)
+    local pane = hud.wayfinderPane
 
-    -- Reposition header title & add 3 mode pills below header bar
-    if hud.titleLbl then
-        hud.titleLbl:SetText("|cFF9900FISSAL|r |c00FFCCWAYFINDER|r")
-    end
+    local statusLbl = wm:CreateControl("$(parent)_WFStatus", pane, CT_LABEL)
+    statusLbl:SetAnchor(TOPLEFT, pane, TOPLEFT, 10, 2)
+    statusLbl:SetAnchor(TOPRIGHT, pane, TOPRIGHT, -10, 2)
+    statusLbl:SetMaxLineCount(1)
+    statusLbl:SetFont("ZoFontGameSmall")
+    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.statusLbl = statusLbl
 
-    local modeBar = wm:CreateControl("$(parent)_ModeBar", hud, CT_CONTROL)
-    modeBar:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 26)
-    modeBar:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -10, 26)
-    modeBar:SetHeight(22)
-    hud.modeBar = modeBar
+    local coopLbl = wm:CreateControl("$(parent)_WFCoopStatus", pane, CT_LABEL)
+    coopLbl:SetAnchor(TOPLEFT, pane, TOPLEFT, 10, 18)
+    coopLbl:SetAnchor(TOPRIGHT, pane, TOPRIGHT, -10, 18)
+    coopLbl:SetMaxLineCount(1)
+    coopLbl:SetFont("ZoFontGameSmall")
+    coopLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.coopLbl = coopLbl
 
-    local modes = {
-        { id = "speedrun", label = "Flip Speedrun", width = 114, tip = "Reset-night open-spot speedrun checklist & 3D guidance." },
-        { id = "bidtrail", label = "Bid Trail",     width = 98,  tip = "Guided weekly trader bidding trail with auto-port & auto-bid co-pilot." },
-        { id = "zonenav",  label = "Zone Traders",  width = 114, tip = "3D trail to Town, Overland, or Outlaw traders in your current zone." },
-    }
-    hud.modeBtns = {}
-    local prevM = nil
-    for _, m in ipairs(modes) do
-        local mb = wm:CreateControl("$(parent)_Mode_" .. m.id, modeBar, CT_BUTTON)
-        if not prevM then
-            mb:SetAnchor(LEFT, modeBar, LEFT, 0, 0)
-        else
-            mb:SetAnchor(LEFT, prevM, RIGHT, 5, 0)
-        end
-        mb:SetDimensions(m.width, 20)
-        mb:SetFont("ZoFontGameSmall")
-        mb:SetText(m.label)
-        if self.StyleTactileButton then
-            self:StyleTactileButton(mb, {
-                tooltipTitle = m.label,
-                tooltipText = m.tip,
-            })
-        end
-        mb:SetHandler("OnClicked", function()
-            self:SetWayfinderMode(m.id, true)
-        end)
-        hud.modeBtns[m.id] = mb
-        prevM = mb
-    end
+    local stopBox = wm:CreateControl("$(parent)_WFStopBox", pane, CT_BACKDROP)
+    stopBox:SetAnchor(TOPLEFT, pane, TOPLEFT, 10, 36)
+    stopBox:SetAnchor(BOTTOMRIGHT, pane, BOTTOMRIGHT, -10, -68)
+    stopBox:SetCenterColor(0.06, 0.07, 0.10, 0.92)
+    stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
+    stopBox:SetEdgeTexture("", 1, 1, 0)
+    hud.stopBox = stopBox
 
-    -- Quick Zone Traders picker button on far right of mode bar
-    local zPickBtn = wm:CreateControl("$(parent)_ZonePickBtn", modeBar, CT_BUTTON)
-    zPickBtn:SetAnchor(RIGHT, modeBar, RIGHT, 0, 0)
-    zPickBtn:SetDimensions(106, 20)
-    zPickBtn:SetFont("ZoFontGameSmall")
-    zPickBtn:SetText("Pick Zone ▾")
+    local gpsBox = wm:CreateControl("$(parent)_WFGpsBox", stopBox, CT_BACKDROP)
+    gpsBox:SetAnchor(TOPRIGHT, stopBox, TOPRIGHT, -5, 5)
+    gpsBox:SetAnchor(BOTTOMRIGHT, stopBox, BOTTOMRIGHT, -5, -5)
+    gpsBox:SetWidth(72)
+    gpsBox:SetCenterColor(0.03, 0.04, 0.06, 0.85)
+    gpsBox:SetEdgeColor(0.22, 0.28, 0.34, 0.70)
+    gpsBox:SetEdgeTexture("", 1, 1, 0)
+    hud.gpsBox = gpsBox
+
+    local gpsArrow = wm:CreateControl("$(parent)_WFGpsArrow", gpsBox, CT_TEXTURE)
+    gpsArrow:SetAnchor(TOP, gpsBox, TOP, 0, 6)
+    gpsArrow:SetDimensions(32, 32)
+    gpsArrow:SetTexture("EsoUI/Art/MapPins/UI-WorldMapPlayerPip.dds")
+    gpsArrow:SetColor(0.35, 0.38, 0.44, 0.5)
+    hud.gpsArrow = gpsArrow
+
+    local gpsDistLbl = wm:CreateControl("$(parent)_WFGpsDist", gpsBox, CT_LABEL)
+    gpsDistLbl:SetAnchor(TOPLEFT, gpsBox, TOPLEFT, 2, 42)
+    gpsDistLbl:SetAnchor(TOPRIGHT, gpsBox, TOPRIGHT, -2, 42)
+    gpsDistLbl:SetMaxLineCount(1)
+    gpsDistLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    gpsDistLbl:SetFont("ZoFontGameSmall")
+    gpsDistLbl:SetText("--")
+    hud.gpsDistLbl = gpsDistLbl
+
+    local gpsTargetLbl = wm:CreateControl("$(parent)_WFGpsTarget", gpsBox, CT_LABEL)
+    gpsTargetLbl:SetAnchor(TOPLEFT, gpsDistLbl, BOTTOMLEFT, 0, 1)
+    gpsTargetLbl:SetAnchor(TOPRIGHT, gpsDistLbl, BOTTOMRIGHT, 0, 1)
+    gpsTargetLbl:SetMaxLineCount(1)
+    gpsTargetLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+    gpsTargetLbl:SetFont("ZoFontGameSmall")
+    gpsTargetLbl:SetColor(0.75, 0.85, 0.90, 1)
+    gpsTargetLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    gpsTargetLbl:SetText("GPS")
+    hud.gpsTargetLbl = gpsTargetLbl
+
+    local hubTitle = wm:CreateControl("$(parent)_WFHubTitle", stopBox, CT_LABEL)
+    hubTitle:SetAnchor(TOPLEFT, stopBox, TOPLEFT, 7, 5)
+    hubTitle:SetAnchor(TOPRIGHT, gpsBox, TOPLEFT, -6, 0)
+    hubTitle:SetHeight(19)
+    hubTitle:SetMaxLineCount(1)
+    hubTitle:SetFont("ZoFontGameBold")
+    hubTitle:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.hubTitle = hubTitle
+
+    local stallsLbl = wm:CreateControl("$(parent)_WFStalls", stopBox, CT_LABEL)
+    stallsLbl:SetAnchor(TOPLEFT, hubTitle, BOTTOMLEFT, 0, 2)
+    stallsLbl:SetAnchor(TOPRIGHT, hubTitle, BOTTOMRIGHT, 0, 2)
+    stallsLbl:SetHeight(17)
+    stallsLbl:SetMaxLineCount(1)
+    stallsLbl:SetFont("ZoFontGameSmall")
+    stallsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.stallsLbl = stallsLbl
+
+    local routeLbl = wm:CreateControl("$(parent)_WFRoute", stopBox, CT_LABEL)
+    routeLbl:SetAnchor(TOPLEFT, stallsLbl, BOTTOMLEFT, 0, 2)
+    routeLbl:SetAnchor(TOPRIGHT, stallsLbl, BOTTOMRIGHT, 0, 2)
+    routeLbl:SetHeight(17)
+    routeLbl:SetMaxLineCount(1)
+    routeLbl:SetFont("ZoFontGameSmall")
+    routeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.routeLbl = routeLbl
+
+    local hintLbl = wm:CreateControl("$(parent)_WFHint", stopBox, CT_LABEL)
+    hintLbl:SetAnchor(TOPLEFT, routeLbl, BOTTOMLEFT, 0, 3)
+    hintLbl:SetAnchor(BOTTOMRIGHT, gpsBox, BOTTOMLEFT, -6, -4)
+    hintLbl:SetMaxLineCount(2)
+    hintLbl:SetFont("ZoFontGameSmall")
+    hintLbl:SetColor(0.80, 0.85, 0.90, 1)
+    hintLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    hud.hintLbl = hintLbl
+
+    -- Action Row 1 (376px span: 166 + 5 + 104 + 5 + 96)
+    local portBtn = wm:CreateControl("$(parent)_WFPortBtn", pane, CT_BUTTON)
+    portBtn:SetAnchor(BOTTOMLEFT, pane, BOTTOMLEFT, 10, -36)
+    portBtn:SetDimensions(166, 24)
+    portBtn:SetFont("ZoFontGameBold")
+    portBtn:SetText("Port Next Stop")
     if self.StyleTactileButton then
-        self:StyleTactileButton(zPickBtn, {
-            normalBg = { 0.04, 0.14, 0.16, 0.94 },
-            hoverBg = { 0.06, 0.22, 0.26, 1.0 },
-            normalEdge = { 0.0, 0.85, 0.85, 0.88 },
-            hoverEdge = { 0.25, 1.0, 1.0, 1.0 },
-            normalTextColor = { 0.35, 1.0, 0.95, 1 },
+        self:StyleTactileButton(portBtn, {
+            normalBg = { 0.04, 0.16, 0.12, 0.95 },
+            hoverBg = { 0.06, 0.24, 0.18, 1.0 },
+            normalEdge = { 0.15, 0.85, 0.55, 0.90 },
+            hoverEdge = { 0.30, 1.00, 0.70, 1.0 },
+            normalTextColor = { 0.35, 1.0, 0.65, 1 },
             hoverTextColor = { 1, 1, 1, 1 },
-            tooltipTitle = "Current Zone Traders Quick-Nav",
-            tooltipText = "Open the Town / Overland / Outlaw trader picker for your current zone.",
+            tooltipTitle = "Wayfinder Teleport",
+            tooltipText = "Left-click: Port to active stop.\nRight-click: Choose alternate port or pin Preferred Port for this city.",
         })
     end
-    zPickBtn:SetHandler("OnClicked", function(ctrl)
-        self:ShowZoneTradersMenu(ctrl)
+    portBtn:SetHandler("OnClicked", function()
+        local m = self.wayfinderMode or "speedrun"
+        if m == "bidtrail" and self.PortNextBidTrailStop then
+            self:PortNextBidTrailStop()
+        elseif m == "zonenav" then
+            if self.zoneNavTarget and self.ExecuteHubTeleport then
+                self:ExecuteHubTeleport(self.zoneNavTarget)
+            else
+                self:ShowZoneTradersMenu(portBtn)
+            end
+        elseif self.PortNextSpeedrunStop then
+            self:PortNextSpeedrunStop()
+        end
     end)
-    hud.zonePickBtn = zPickBtn
-
-    -- Shift statusLbl, coopLbl, stopBox down with crisp 14px buffer above the bottom action button rows
-    if hud.statusLbl then
-        hud.statusLbl:ClearAnchors()
-        hud.statusLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 52)
-        hud.statusLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 52)
-        hud.statusLbl:SetMaxLineCount(1)
-    end
-    if hud.coopLbl then
-        hud.coopLbl:ClearAnchors()
-        hud.coopLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 68)
-        hud.coopLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 68)
-        hud.coopLbl:SetMaxLineCount(1)
-    end
-    if hud.stopBox then
-        hud.stopBox:ClearAnchors()
-        hud.stopBox:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 88)
-        hud.stopBox:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -78)
-    end
-    if hud.hubTitle and hud.stopBox and hud.gpsBox then
-        -- Anchor TOPRIGHT to gpsBox TOPLEFT (NOT gpsBox LEFT vertical midpoint!) so hubTitle never stretches downward
-        hud.hubTitle:ClearAnchors()
-        hud.hubTitle:SetAnchor(TOPLEFT, hud.stopBox, TOPLEFT, 8, 6)
-        hud.hubTitle:SetAnchor(TOPRIGHT, hud.gpsBox, TOPLEFT, -8, 0)
-        hud.hubTitle:SetHeight(20)
-        hud.hubTitle:SetMaxLineCount(1)
-    end
-    if hud.stallsLbl and hud.hubTitle then
-        hud.stallsLbl:ClearAnchors()
-        hud.stallsLbl:SetAnchor(TOPLEFT, hud.hubTitle, BOTTOMLEFT, 0, 3)
-        hud.stallsLbl:SetAnchor(TOPRIGHT, hud.hubTitle, BOTTOMRIGHT, 0, 3)
-        hud.stallsLbl:SetHeight(18)
-        hud.stallsLbl:SetMaxLineCount(1)
-    end
-    if hud.routeLbl and hud.stallsLbl then
-        hud.routeLbl:ClearAnchors()
-        hud.routeLbl:SetAnchor(TOPLEFT, hud.stallsLbl, BOTTOMLEFT, 0, 3)
-        hud.routeLbl:SetAnchor(TOPRIGHT, hud.stallsLbl, BOTTOMRIGHT, 0, 3)
-        hud.routeLbl:SetHeight(18)
-        hud.routeLbl:SetMaxLineCount(1)
-    end
-    if hud.hintLbl and hud.routeLbl then
-        hud.hintLbl:ClearAnchors()
-        hud.hintLbl:SetAnchor(TOPLEFT, hud.routeLbl, BOTTOMLEFT, 0, 4)
-        hud.hintLbl:SetAnchor(TOPRIGHT, hud.routeLbl, BOTTOMRIGHT, 0, 4)
-        hud.hintLbl:SetHeight(34)
-        hud.hintLbl:SetMaxLineCount(2)
-        hud.hintLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    end
-
-    -- Re-wire action buttons so they dispatch cleanly based on active wayfinderMode
-    if hud.portBtn then
-        hud.portBtn:SetDimensions(190, 26)
-        hud.portBtn:SetHandler("OnClicked", function()
-            local m = self.wayfinderMode or "speedrun"
-            if m == "bidtrail" and self.PortNextBidTrailStop then
-                self:PortNextBidTrailStop()
-            elseif m == "zonenav" then
-                if self.zoneNavTarget and self.ExecuteHubTeleport then
-                    self:ExecuteHubTeleport(self.zoneNavTarget)
-                else
-                    self:ShowZoneTradersMenu(hud.zonePickBtn or hud.portBtn)
+    portBtn:SetHandler("OnMouseUp", function(ctrl, button, upInside)
+        if button == 2 and upInside and ClearMenu and AddMenuItem and ShowMenu then
+            local hub = self:GetActiveWayfinderHub()
+            if not hub then return end
+            ClearMenu()
+            local methods = hub.altMethods or {}
+            for mIdx = 1, #methods do
+                local m = methods[mIdx]
+                local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+                AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                    self:ExecuteHubTeleport(hub, m)
+                end)
+                if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
+                    AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
+                        self:PinPreferredHubPort(hub.hubKey, m, hub.city)
+                    end)
                 end
-            elseif self.PortNextSpeedrunStop then
-                self:PortNextSpeedrunStop()
             end
-        end)
-        hud.portBtn:SetHandler("OnMouseUp", function(ctrl, button, upInside)
-            if button == 2 and upInside and ClearMenu and AddMenuItem and ShowMenu then
-                local hub = self:GetActiveWayfinderHub()
-                if not hub then return end
-                ClearMenu()
-                local methods = hub.altMethods or {}
-                for mIdx = 1, #methods do
-                    local m = methods[mIdx]
-                    local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
-                    AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
-                        self:ExecuteHubTeleport(hub, m)
-                    end)
-                    if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
-                        AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
-                            self:PinPreferredHubPort(hub.hubKey, m, hub.city)
-                        end)
-                    end
-                end
-                if #methods == 0 then
-                    AddMenuItem("|c888888No unlocked teleport available|r", function() end)
-                end
-                if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
-                    AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
-                        self:ClearPreferredHubPort(hub.hubKey, hub.city)
-                    end)
-                end
-                if self.wayfinderMode == "bidtrail" and hub.bidEntry and self.ToggleBidStopPlaced then
-                    AddMenuItem("Mark Bid Stop Placed / Done", function()
-                        self:ToggleBidStopPlaced(hub.bidEntry.key, true)
-                    end)
-                elseif self.wayfinderMode == "zonenav" then
-                    AddMenuItem("Clear Zone Nav Target", function()
-                        self:SetZoneNavTarget(nil)
-                    end)
-                elseif hub.hubKey and self.ToggleHubChecked then
-                    AddMenuItem("Mark " .. (hub.city or "Stop") .. " Checked / Done", function()
-                        self:ToggleHubChecked(hub.hubKey, true)
-                    end)
-                end
-                ShowMenu(ctrl)
+            if #methods == 0 then
+                AddMenuItem("|c888888No unlocked teleport available|r", function() end)
             end
-        end)
-    end
-
-    if hud.checkBtn then
-        hud.checkBtn:SetDimensions(128, 26)
-        hud.checkBtn:SetHandler("OnClicked", function()
-            local m = self.wayfinderMode or "speedrun"
-            if m == "bidtrail" then
-                if self._bidAutoPortPending and self.CancelPendingBidAutoPort then
-                    self:CancelPendingBidAutoPort()
-                    return
-                end
-                local hub = self:GetActiveWayfinderHub()
-                if hub and hub.bidEntry and self.ToggleBidStopPlaced then
+            if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
+                AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
+                    self:ClearPreferredHubPort(hub.hubKey, hub.city)
+                end)
+            end
+            if self.wayfinderMode == "bidtrail" and hub.bidEntry and self.ToggleBidStopPlaced then
+                AddMenuItem("Mark Bid Stop Placed / Done", function()
                     self:ToggleBidStopPlaced(hub.bidEntry.key, true)
-                end
-            elseif m == "zonenav" then
-                self:ShowZoneTradersMenu(hud.checkBtn)
-            else
-                local cur = self:GetDisplaySpeedrunHub()
-                if cur then self:ToggleHubChecked(cur.hubKey, true) end
+                end)
+            elseif self.wayfinderMode == "zonenav" then
+                AddMenuItem("Clear Zone Nav Target", function()
+                    self:SetZoneNavTarget(nil)
+                end)
+            elseif hub.hubKey and self.ToggleHubChecked then
+                AddMenuItem("Mark " .. (hub.city or "Stop") .. " Checked / Done", function()
+                    self:ToggleHubChecked(hub.hubKey, true)
+                end)
             end
-        end)
-    end
+            ShowMenu(ctrl)
+        end
+    end)
+    hud.portBtn = portBtn
 
-    if hud.sweepBtn then
-        hud.sweepBtn:SetDimensions(124, 26)
-        hud.sweepBtn:SetHandler("OnClicked", function()
-            local m = self.wayfinderMode or "speedrun"
-            if m == "bidtrail" then
-                if self.ToggleConsole and self.SelectConsoleTab then
-                    self.bidsSubView = "bidplan"
-                    self:ToggleConsole(true)
-                    self:SelectConsoleTab(4)
-                end
-            elseif m == "zonenav" then
-                self:SetZoneNavTarget(nil)
-            else
-                if self.StartKioskSweep then self:StartKioskSweep() end
+    local checkBtn = wm:CreateControl("$(parent)_WFCheckBtn", pane, CT_BUTTON)
+    checkBtn:SetAnchor(LEFT, portBtn, RIGHT, 5, 0)
+    checkBtn:SetDimensions(104, 24)
+    checkBtn:SetFont("ZoFontGameSmall")
+    checkBtn:SetText("Mark Scouted")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(checkBtn, {
+            normalBg = { 0.14, 0.10, 0.04, 0.92 },
+            hoverBg = { 0.22, 0.16, 0.06, 0.98 },
+            normalEdge = { 0.85, 0.65, 0.15, 0.85 },
+            hoverEdge = { 1.0, 0.85, 0.25, 1.0 },
+            normalTextColor = { 1.0, 0.88, 0.40, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Complete / Skip Stop",
+            tooltipText = "Mark the current stop done/placed, cancel pending auto-port, or pick a Zone Trader.",
+        })
+    end
+    checkBtn:SetHandler("OnClicked", function()
+        local m = self.wayfinderMode or "speedrun"
+        if m == "bidtrail" then
+            if self._bidAutoPortPending and self.CancelPendingBidAutoPort then
+                self:CancelPendingBidAutoPort()
+                return
             end
-        end)
-    end
+            local hub = self:GetActiveWayfinderHub()
+            if hub and hub.bidEntry and self.ToggleBidStopPlaced then
+                self:ToggleBidStopPlaced(hub.bidEntry.key, true)
+            end
+        elseif m == "zonenav" then
+            self:ShowZoneTradersMenu(checkBtn)
+        else
+            local cur = self:GetDisplaySpeedrunHub()
+            if cur then self:ToggleHubChecked(cur.hubKey, true) end
+        end
+    end)
+    hud.checkBtn = checkBtn
 
-    -- Speedrun Mission Mode Pill (Data Recon vs Hire / Claim)
-    local srModeBtn = wm:CreateControl("$(parent)_SrModeBtn", hud, CT_BUTTON)
-    srModeBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
-    srModeBtn:SetDimensions(110, 24)
+    local sweepBtn = wm:CreateControl("$(parent)_WFSweepBtn", pane, CT_BUTTON)
+    sweepBtn:SetAnchor(BOTTOMRIGHT, pane, BOTTOMRIGHT, -10, -36)
+    sweepBtn:SetDimensions(96, 24)
+    sweepBtn:SetFont("ZoFontGameSmall")
+    sweepBtn:SetText("Sweep")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(sweepBtn, {
+            normalBg = { 0.08, 0.08, 0.14, 0.92 },
+            hoverBg = { 0.12, 0.16, 0.24, 0.98 },
+            normalEdge = { 0.30, 0.60, 0.85, 0.80 },
+            hoverEdge = { 0.40, 0.85, 1.00, 1.0 },
+            normalTextColor = { 0.75, 0.90, 1.0, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Action / Sweep",
+            tooltipText = "Start/stop Tamriel Kiosk Sweep (Recon), open Bid Planner (Bid Trail), or clear Zone Nav trail.",
+        })
+    end
+    sweepBtn:SetHandler("OnClicked", function()
+        local m = self.wayfinderMode or "speedrun"
+        if m == "bidtrail" then
+            if self.ToggleConsole and self.SelectConsoleTab then
+                self.bidsSubView = "bidplan"
+                self:ToggleConsole(true)
+                self:SelectConsoleTab(4)
+            end
+        elseif m == "zonenav" then
+            self:SetZoneNavTarget(nil)
+        else
+            if self.StartKioskSweep then self:StartKioskSweep() end
+        end
+    end)
+    hud.sweepBtn = sweepBtn
+
+    -- Action Row 2 (376px span: 4 buttons in Recon or 3 buttons in Bid Trail / Zone Nav)
+    local srModeBtn = wm:CreateControl("$(parent)_WFSrModeBtn", pane, CT_BUTTON)
+    srModeBtn:SetAnchor(BOTTOMLEFT, pane, BOTTOMLEFT, 10, -8)
+    srModeBtn:SetDimensions(90, 22)
     srModeBtn:SetFont("ZoFontGameSmall")
-    srModeBtn:SetText("Mode: Recon")
+    srModeBtn:SetText("Recon")
     if self.StyleTactileButton then
         self:StyleTactileButton(srModeBtn, {
             tooltipTitle = "Speedrun Goal: Data Recon vs Hire Mode",
-            tooltipText = "DATA RECON (default): Logs confirmed empty spots for our database without nagging to bid/skip, guides 3D trail across unscouted stalls, & auto-advances when hub is fully scouted.\n\nHIRE MODE: Pins confirmed open spots to #1, holds 3D beacon on open trader, & pauses auto-port so you can hire.",
+            tooltipText = "DATA RECON: Logs empty spots without nagging and auto-advances when hub is scouted.\nHIRE MODE: Pins open spots to #1 and pauses auto-port so you can hire.",
         })
     end
     srModeBtn:SetHandler("OnClicked", function()
-        if self.ToggleSpeedrunMode then
-            self:ToggleSpeedrunMode()
-        end
+        if self.ToggleSpeedrunMode then self:ToggleSpeedrunMode() end
     end)
     hud.srModeBtn = srModeBtn
 
-    if hud.autoPortBtn then
-        hud.autoPortBtn:SetDimensions(148, 24)
-        hud.autoPortBtn:SetHandler("OnClicked", function()
-            if not self.savedVars.settings then self.savedVars.settings = {} end
-            local m = self.wayfinderMode or "speedrun"
-            if m == "bidtrail" then
-                local nxt = not (self.savedVars.settings.bidTrailAutoPort ~= false)
-                self.savedVars.settings.bidTrailAutoPort = nxt
-                self.PrintChat("Bid Trail Auto-Port Chain: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
-                self:UpdateWayfinderHUD(true)
-            elseif m == "zonenav" then
-                self:ShowZoneTradersMenu(hud.autoPortBtn)
-            else
-                local nxt = not (self.savedVars.settings.speedrunAutoPortOnShrine == true)
-                self.savedVars.settings.speedrunAutoPortOnShrine = nxt
-                self.PrintChat("Speedrun Auto-Port on Wayshrine: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
-                self:UpdateWayfinderHUD(true)
-            end
-        end)
+    local autoPortBtn = wm:CreateControl("$(parent)_WFAutoPortBtn", pane, CT_BUTTON)
+    autoPortBtn:SetAnchor(LEFT, srModeBtn, RIGHT, 4, 0)
+    autoPortBtn:SetDimensions(92, 22)
+    autoPortBtn:SetFont("ZoFontGameSmall")
+    autoPortBtn:SetText("Port: OFF")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(autoPortBtn, {
+            tooltipTitle = "Auto-Port Toggle",
+            tooltipText = "Toggle Wayshrine Auto-Port (Recon), Bid Auto-Port Chain (Bid Trail), or open Zone Picker (Zone Nav).",
+        })
     end
-
-    if hud.coopBtn then
-        if hud.autoPortBtn then
-            hud.coopBtn:ClearAnchors()
-            hud.coopBtn:SetAnchor(LEFT, hud.autoPortBtn, RIGHT, 5, 0)
+    autoPortBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local m = self.wayfinderMode or "speedrun"
+        if m == "bidtrail" then
+            local nxt = not (self.savedVars.settings.bidTrailAutoPort ~= false)
+            self.savedVars.settings.bidTrailAutoPort = nxt
+            self.PrintChat("Bid Trail Auto-Port Chain: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+            self:UpdateWayfinderHUD(true)
+        elseif m == "zonenav" then
+            self:ShowZoneTradersMenu(autoPortBtn)
+        else
+            local nxt = not (self.savedVars.settings.speedrunAutoPortOnShrine == true)
+            self.savedVars.settings.speedrunAutoPortOnShrine = nxt
+            self.PrintChat("Speedrun Auto-Port on Wayshrine: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+            self:UpdateWayfinderHUD(true)
         end
-        hud.coopBtn:SetDimensions(148, 24)
-        hud.coopBtn:SetHandler("OnClicked", function()
-            if not self.savedVars.settings then self.savedVars.settings = {} end
-            local m = self.wayfinderMode or "speedrun"
-            if m == "bidtrail" then
-                local curDry = (self.savedVars.settings.bidTrailDryRun == true)
-                self.savedVars.settings.bidTrailAutoBid = false
-                if curDry then
-                    self.savedVars.settings.bidTrailDryRun = false
-                    self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF — verifies guild & arms 1-click [Bid] button on exact target kiosk).")
-                else
-                    self.savedVars.settings.bidTrailDryRun = true
-                    self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
-                end
-                self:UpdateWayfinderHUD(true)
-                if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
-                    self:UpdateBidsUI()
-                end
-            elseif m == "zonenav" then
-                if self.ToggleConsole and self.SelectConsoleTab then
-                    self.bidsSubView = "bidplan"
-                    self:ToggleConsole(true)
-                    self:SelectConsoleTab(4)
-                end
+    end)
+    hud.autoPortBtn = autoPortBtn
+
+    local coopBtn = wm:CreateControl("$(parent)_WFCoopBtn", pane, CT_BUTTON)
+    coopBtn:SetAnchor(LEFT, autoPortBtn, RIGHT, 4, 0)
+    coopBtn:SetDimensions(90, 22)
+    coopBtn:SetFont("ZoFontGameSmall")
+    coopBtn:SetText("Co-op: ON")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(coopBtn, {
+            tooltipTitle = "Co-op Prober / Execution Mode",
+            tooltipText = "Toggle Co-op Look-Ahead Prober (Recon), Dry-Run vs 1-Click Co-Pilot (Bid Trail), or open Bid Planner (Zone Nav).",
+        })
+    end
+    coopBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local m = self.wayfinderMode or "speedrun"
+        if m == "bidtrail" then
+            local curDry = (self.savedVars.settings.bidTrailDryRun == true)
+            self.savedVars.settings.bidTrailAutoBid = false
+            if curDry then
+                self.savedVars.settings.bidTrailDryRun = false
+                self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF — verifies guild & arms 1-click [Bid] button on exact target kiosk).")
             else
-                local cur = (self.savedVars.settings.speedrunCoopProbe ~= false)
-                local nxt = not cur
-                self.savedVars.settings.speedrunCoopProbe = nxt
-                if nxt then
-                    self:EnsureCoopSpeedrunProbe()
-                elseif self.kioskSweepState and self.kioskSweepState.active and self.kioskSweepState.isSilent and self.StopKioskSweep then
-                    self:StopKioskSweep("paused by Co-op toggle")
-                end
-                self:UpdateWayfinderHUD(true)
+                self.savedVars.settings.bidTrailDryRun = true
+                self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
             end
-        end)
-    end
-
-    if hud.nav3dBtn then
-        hud.nav3dBtn:SetDimensions(148, 24)
-    end
-
-    -- Console shortcut button opens active sub-view matching active Wayfinder mode
-    local consoleBtn = hud:GetNamedChild("_Console")
-    if consoleBtn then
-        consoleBtn:SetDimensions(84, 20)
-        consoleBtn:SetText("[Planner]")
-        consoleBtn:SetHandler("OnClicked", function()
-            if self.ToggleConsole then
+            self:UpdateWayfinderHUD(true)
+            if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+                self:UpdateBidsUI()
+            end
+        elseif m == "zonenav" then
+            if self.ToggleConsole and self.SelectConsoleTab then
+                self.bidsSubView = "bidplan"
                 self:ToggleConsole(true)
-                self.bidsSubView = (self.wayfinderMode == "bidtrail") and "bidplan" or "speedrun"
-                if self.SelectConsoleTab then self:SelectConsoleTab(4) end
+                self:SelectConsoleTab(4)
             end
-        end)
+        else
+            local cur = (self.savedVars.settings.speedrunCoopProbe ~= false)
+            local nxt = not cur
+            self.savedVars.settings.speedrunCoopProbe = nxt
+            if nxt then
+                self:EnsureCoopSpeedrunProbe()
+            elseif self.kioskSweepState and self.kioskSweepState.active and self.kioskSweepState.isSilent and self.StopKioskSweep then
+                self:StopKioskSweep("paused by Co-op toggle")
+            end
+            self:UpdateWayfinderHUD(true)
+        end
+    end)
+    hud.coopBtn = coopBtn
+
+    local nav3dBtn = wm:CreateControl("$(parent)_WFNav3dBtn", pane, CT_BUTTON)
+    nav3dBtn:SetAnchor(BOTTOMRIGHT, pane, BOTTOMRIGHT, -10, -8)
+    nav3dBtn:SetDimensions(92, 22)
+    nav3dBtn:SetFont("ZoFontGameSmall")
+    nav3dBtn:SetText("3D: ON")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(nav3dBtn, {
+            tooltipTitle = "In-World 3D Breadcrumb Trail",
+            tooltipText = "Toggle the glowing 3D chevron trail and overhead trader beacon.",
+        })
+    end
+    nav3dBtn:SetHandler("OnClicked", function()
+        if not self.savedVars.settings then self.savedVars.settings = {} end
+        local cur = (self.savedVars.settings.speedrun3dNav ~= false)
+        self.savedVars.settings.speedrun3dNav = not cur
+        if not self.savedVars.settings.speedrun3dNav then
+            self:HideWayfinder3DNav()
+        else
+            self:UpdateWayfinderGPS()
+        end
+        self:UpdateWayfinderHUD(true)
+    end)
+    hud.nav3dBtn = nav3dBtn
+end
+
+function FR:EnsureWayfinderHudExtensions()
+    if self.CreateHUD then self:CreateHUD() end
+    if self.hud then
+        self:BuildUnifiedWayfinderPane(self.hud)
     end
 end
 
-local _origCreateSpeedrunHUD = FR.CreateSpeedrunHUD
-function FR:CreateSpeedrunHUD()
-    if _origCreateSpeedrunHUD then _origCreateSpeedrunHUD(self) end
-    self:EnsureWayfinderHudExtensions()
-end
-
-local _origUpdateSpeedrunHUD = FR.UpdateSpeedrunHUD
 function FR:UpdateWayfinderHUD(skipCollect)
     self:EnsureWayfinderHudExtensions()
-    if not self.speedrunHud or self.speedrunHud:IsHidden() then return end
+    local hud = self.hud or self.speedrunHud
+    if not hud or hud:IsHidden() then return end
 
-    local hud = self.speedrunHud
-    local mode = self.wayfinderMode or "speedrun"
+    local mode = self.wayfinderMode or "status"
     local settings = (self.savedVars and self.savedVars.settings) or {}
-
-    -- Highlight active mode tab pill
-    if hud.modeBtns then
-        StyleModeTabBtn(self, hud.modeBtns.speedrun, mode == "speedrun", { 0.25, 0.95, 0.55 })
-        StyleModeTabBtn(self, hud.modeBtns.bidtrail, mode == "bidtrail", { 1.00, 0.72, 0.18 })
-        StyleModeTabBtn(self, hud.modeBtns.zonenav,  mode == "zonenav",  { 0.00, 0.90, 0.95 })
+    if self.UpdateUnifiedModeTabStyles then
+        self:UpdateUnifiedModeTabStyles()
     end
 
-    local consoleBtn = hud:GetNamedChild("_Console")
-    if consoleBtn then
-        consoleBtn:SetText((mode == "bidtrail") and "[Planner]" or "[Checklist]")
+    if mode == "status" then
+        if self.UpdateHUD then self:UpdateHUD() end
+        return
     end
 
-    -- Dynamic 4-button bottom row in Speedrun mode vs 3-button bottom row in Bid Trail / Zone Nav
+    -- Dynamic 4-button bottom row in Recon (90+4+92+4+90+4+92=376) vs 3-button in Bid Trail / Zone Nav (122+5+122+5+122=376)
+    local pane = hud.wayfinderPane or hud
     if mode == "speedrun" then
         local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
         if hud.srModeBtn then
             hud.srModeBtn:SetHidden(false)
-            hud.srModeBtn:SetDimensions(110, 24)
-            hud.srModeBtn:SetText(isRecon and "Mode: Recon" or "Mode: Hire")
+            hud.srModeBtn:SetDimensions(90, 22)
+            hud.srModeBtn:SetText(isRecon and "Recon" or "Hire")
             StyleWayfinderToggleBtn(self, hud.srModeBtn, true, isRecon and { 0.15, 0.92, 0.80 } or { 1.00, 0.72, 0.18 })
         end
         if hud.autoPortBtn and hud.srModeBtn then
             hud.autoPortBtn:ClearAnchors()
             hud.autoPortBtn:SetAnchor(LEFT, hud.srModeBtn, RIGHT, 4, 0)
-            hud.autoPortBtn:SetDimensions(110, 24)
+            hud.autoPortBtn:SetDimensions(92, 22)
         end
         if hud.coopBtn and hud.autoPortBtn then
             hud.coopBtn:ClearAnchors()
             hud.coopBtn:SetAnchor(LEFT, hud.autoPortBtn, RIGHT, 4, 0)
-            hud.coopBtn:SetDimensions(110, 24)
+            hud.coopBtn:SetDimensions(90, 22)
         end
         if hud.nav3dBtn then
-            hud.nav3dBtn:SetDimensions(112, 24)
+            hud.nav3dBtn:SetDimensions(92, 22)
         end
     else
         if hud.srModeBtn then
@@ -1834,34 +1903,30 @@ function FR:UpdateWayfinderHUD(skipCollect)
         end
         if hud.autoPortBtn then
             hud.autoPortBtn:ClearAnchors()
-            hud.autoPortBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
-            hud.autoPortBtn:SetDimensions(148, 24)
+            hud.autoPortBtn:SetAnchor(BOTTOMLEFT, pane, BOTTOMLEFT, 10, -8)
+            hud.autoPortBtn:SetDimensions(122, 22)
         end
         if hud.coopBtn and hud.autoPortBtn then
             hud.coopBtn:ClearAnchors()
             hud.coopBtn:SetAnchor(LEFT, hud.autoPortBtn, RIGHT, 5, 0)
-            hud.coopBtn:SetDimensions(148, 24)
+            hud.coopBtn:SetDimensions(122, 22)
         end
         if hud.nav3dBtn then
-            hud.nav3dBtn:SetDimensions(148, 24)
+            hud.nav3dBtn:SetDimensions(122, 22)
         end
     end
 
     -- Always sync 3D Nav toggle button
     if hud.nav3dBtn then
         local on = (settings.speedrun3dNav ~= false)
-        hud.nav3dBtn:SetText(on and "3D Trail: ON" or "3D Trail: OFF")
+        hud.nav3dBtn:SetText((mode == "speedrun") and (on and "3D: ON" or "3D: OFF") or (on and "3D Trail: ON" or "3D Trail: OFF"))
         StyleWayfinderToggleBtn(self, hud.nav3dBtn, on, { 0.95, 0.72, 0.20 })
     end
 
     if mode == "speedrun" then
         if hud.bg then hud.bg:SetEdgeColor(0.85, 0.62, 0.16, 0.95) end
-        if _origUpdateSpeedrunHUD then
-            _origUpdateSpeedrunHUD(self, skipCollect)
-        end
-        if hud.nav3dBtn then
-            local on = (settings.speedrun3dNav ~= false)
-            hud.nav3dBtn:SetText(on and "3D Trail: ON" or "3D Trail: OFF")
+        if self.RenderSpeedrunWayfinderContent then
+            self:RenderSpeedrunWayfinderContent(skipCollect)
         end
         return
     end
@@ -1882,16 +1947,16 @@ function FR:UpdateWayfinderHUD(skipCollect)
     local townCnt = zEntry and #zEntry.townHubs or 0
     local overCnt = zEntry and #zEntry.overlandHubs or 0
     local outCnt  = zEntry and #zEntry.outlawHubs or 0
-    hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d  •  Overland: %d  •  Outlaw: %d",
+    hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d • Over: %d • Outlaw: %d",
         zName, townCnt, overCnt, outCnt))
-    hud.coopLbl:SetText("|c88AACCQuick-Nav:|r Select Town, Overland, or Outlaw trader to lock glowing 3D trail")
+    hud.coopLbl:SetText("|c88AACCQuick-Nav:|r Select Town, Overland, or Outlaw trader for 3D trail")
 
     local tgt = self.zoneNavTarget
     if not tgt then
         hud.stopBox:SetEdgeColor(0.15, 0.45, 0.52, 0.80)
         hud.hubTitle:SetText("|c00FFCCNo Zone Trader Selected|r")
-        hud.stallsLbl:SetText("Click |cFFFFFFPick Zone ▾|r above to pick a trader in " .. zName .. ".")
-        hud.routeLbl:SetText("Supports Town clusters, Overland outposts, and Outlaw Refuges.")
+        hud.stallsLbl:SetText("Click |cFFFFFFPick Trader|r below to pick a trader in " .. zName .. ".")
+        hud.routeLbl:SetText("Supports Town clusters, Overland outposts & Outlaw Refuges.")
         hud.hintLbl:SetText("3D trail starts immediately with optional 1-click Port Closer.")
         hud.portBtn:SetEnabled(true)
         hud.portBtn:SetText("Pick Zone Trader")
@@ -1912,17 +1977,17 @@ function FR:UpdateWayfinderHUD(skipCollect)
     hud.hubTitle:SetText(string.format("%s |cFFFFFF%s|r", catTag, tgt.trader or tgt.city or "?"))
 
     local ownerTxt = tgt.trader and self:LookupTraderCurrentOwner(tgt.trader) or string.format("%d stalls in %s", tgt.totalStalls or 1, tgt.city or "?")
-    hud.stallsLbl:SetText(string.format("Hub: |cFFD700%s|r (%s)  |  %s", tgt.city or "?", tgt.zoneDisplay or tgt.zone or "?", ownerTxt))
+    hud.stallsLbl:SetText(string.format("Hub: |cFFD700%s|r (%s) | %s", tgt.city or "?", tgt.zoneDisplay or tgt.zone or "?", ownerTxt))
 
     local tp = tgt.teleport or {}
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
-    hud.routeLbl:SetText(string.format("Port Closer: %s%s", tp.label or "Walk/Ride", costTag))
+    hud.routeLbl:SetText(string.format("Port: %s%s", tp.label or "Walk/Ride", costTag))
     hud.hintLbl:SetText(tp.hint or (tgt.isOutlaw and "Follow 3D trail to Refuge entrance, then to trader inside" or "Follow glowing 3D chevrons straight to stall"))
 
     local canPort = (tp.kind ~= nil and tp.kind ~= "locked")
     hud.portBtn:SetEnabled(canPort)
-    hud.portBtn:SetText(canPort and string.format("Port -> %s", TruncateLabel(tgt.city or "Hub", 14)) or "Walk / Ride")
-    hud.checkBtn:SetText("Change Trader")
+    hud.portBtn:SetText(canPort and string.format("Port -> %s", TruncateLabel(tgt.city or "Hub", 12)) or "Walk / Ride")
+    hud.checkBtn:SetText("Pick Trader")
     hud.sweepBtn:SetText("Clear Trail")
     hud.autoPortBtn:SetText("Zone Picker")
     StyleWayfinderToggleBtn(self, hud.autoPortBtn, true, { 0.0, 0.88, 0.92 })

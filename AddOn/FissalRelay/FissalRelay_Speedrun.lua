@@ -2353,14 +2353,14 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
                 "|c59E08A★ EMPTY KIOSK LOGGED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r%s — confirmed post-flip vacancy saved! (Sweeps will track who claims it)",
                 resolved.trader or "?", resolved.city or "?", resolved.zone or "?", priorNote
             ))
-            if PlaySound and SOUNDS and SOUNDS.POSITIVE_CLICK then
-                pcall(PlaySound, SOUNDS.POSITIVE_CLICK)
+            if self.PlayFissalSound then
+                self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
             end
         else
             self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r — HIRE NOW!",
                 resolved.trader or "?", resolved.city or "?", resolved.zone or "?"))
-            if PlaySound and SOUNDS and SOUNDS.LEVEL_UP then
-                pcall(PlaySound, SOUNDS.LEVEL_UP)
+            if self.PlayFissalSound then
+                self:PlayFissalSound(SOUNDS and SOUNDS.LEVEL_UP)
             end
         end
     end
@@ -2951,256 +2951,42 @@ function FR:ResolveSpeedrunGpsTarget(hub)
     return { inZone = true, noCoords = true, label = "Scan Map/Zone" }
 end
 
-function FR:CreateSpeedrun3DNav()
-    if self._speedrun3dNav or not WINDOW_MANAGER then return end
-    local ok, container = pcall(function()
-        local root = WINDOW_MANAGER:CreateTopLevelWindow("FissalRelay_Speedrun3DNav")
-        root:SetDimensions(1, 1)
-        root:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 0, 0)
-        root:SetMouseEnabled(false)
-        root:SetHidden(true)
-
-        local arrow = WINDOW_MANAGER:CreateControl("$(parent)_Arrow", root, CT_TEXTURE)
-        arrow:Create3DRenderSpace()
-        arrow:SetTexture("EsoUI/Art/MapPins/UI-WorldMapPlayerPip.dds")
-        arrow:Set3DLocalDimensions(0.95, 0.95)
-        arrow:Set3DRenderSpaceUsesDepthBuffer(false)
-        arrow:SetHidden(true)
-
-        local beacon = WINDOW_MANAGER:CreateControl("$(parent)_Beacon", root, CT_TEXTURE)
-        beacon:Create3DRenderSpace()
-        beacon:SetTexture("EsoUI/Art/Compass/compass_waypoint.dds")
-        beacon:Set3DLocalDimensions(1.15, 1.15)
-        beacon:Set3DRenderSpaceUsesDepthBuffer(false)
-        beacon:SetHidden(true)
-
-        root.arrow = arrow
-        root.beacon = beacon
-        if ZO_SimpleSceneFragment then
-            local frag = ZO_SimpleSceneFragment:New(root)
-            self._speedrun3dFragment = frag
-            if HUD_SCENE then HUD_SCENE:AddFragment(frag) end
-            if HUD_UI_SCENE then HUD_UI_SCENE:AddFragment(frag) end
-        end
-        return root
-    end)
-    if ok then
-        self._speedrun3dNav = container
-    end
-end
-
-function FR:HideSpeedrun3DNav()
-    local nav = self._speedrun3dNav
-    if not nav then return end
-    if nav.arrow then nav.arrow:SetHidden(true) end
-    if nav.beacon then nav.beacon:SetHidden(true) end
-    nav:SetHidden(true)
-end
-
 local function TruncateGpsLabel(str, maxLen)
     str = tostring(str or "")
     if #str <= maxLen then return str end
     return str:sub(1, math.max(1, maxLen - 2)) .. ".."
 end
 
-function FR:UpdateSpeedrunGPS()
-    local hud = self.speedrunHud
-    if not self._speedrunHudEnabled or not hud or hud:IsHidden() then
-        self._speedrunGpsLastState = nil
-        self:HideSpeedrun3DNav()
-        return
-    end
-
-    local hub = self:GetDisplaySpeedrunHub()
-    local curZoneId = 0
-    if GetUnitRawWorldPosition then
-        curZoneId = GetUnitRawWorldPosition("player") or 0
-    elseif GetUnitWorldPosition then
-        curZoneId = GetUnitWorldPosition("player") or 0
-    end
-    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
-    local nx, ny = 0, 0
-    if GetMapPlayerPosition then
-        nx, ny = GetMapPlayerPosition("player")
-    end
-    nx = tonumber(nx) or 0
-    ny = tonumber(ny) or 0
-    local playerHeading = GetPlayerCameraHeading and GetPlayerCameraHeading() or 0
-    local isMapShowing = (SCENE_MANAGER and SCENE_MANAGER.IsShowing and (SCENE_MANAGER:IsShowing("worldMap") or SCENE_MANAGER:IsShowing("gamepad_worldMap"))) == true
-    local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
-    local isDead = (IsUnitDead and IsUnitDead("player")) == true
-    local targetKey = hub and ((hub.hubKey or "") .. "|" .. (hub.city or "")) or "__none__"
-
-    local prev = self._speedrunGpsLastState
-    if prev
-        and prev.hubKey == targetKey
-        and prev.zoneId == curZoneId
-        and prev.mapId == curMapId
-        and prev.isMapShowing == isMapShowing
-        and prev.use3d == use3d
-        and prev.isDead == isDead
-    then
-        local dHeading = math.abs(playerHeading - prev.heading)
-        if dHeading > math.pi then
-            dHeading = math.abs(dHeading - (2 * math.pi))
-        end
-        if math.abs(nx - prev.nx) < 0.00005
-            and math.abs(ny - prev.ny) < 0.00005
-            and dHeading < 0.005
-        then
-            return
-        end
-    end
-    self._speedrunGpsLastState = {
-        hubKey = targetKey,
-        zoneId = curZoneId,
-        mapId = curMapId,
-        nx = nx,
-        ny = ny,
-        heading = playerHeading,
-        isMapShowing = isMapShowing,
-        use3d = use3d,
-        isDead = isDead,
-    }
-
-    local target = self:ResolveSpeedrunGpsTarget(hub)
-
-    if not hub or not target or not target.inZone or target.noCoords then
-        if hud.gpsArrow then
-            hud.gpsArrow:SetTextureRotation(0, 0.5, 0.5)
-            hud.gpsArrow:SetColor(0.35, 0.38, 0.44, 0.45)
-        end
-        if hud.gpsDistLbl then
-            hud.gpsDistLbl:SetText((target and target.noCoords) and "NO COORD" or "--")
-        end
-        if hud.gpsTargetLbl then
-            hud.gpsTargetLbl:SetText((not hub and "Complete") or (target and target.inZone and "Walk/Map" or "Off-Zone"))
-        end
-        self:HideSpeedrun3DNav()
-        return
-    end
-
-    local worldAngle, relAngle = 0, 0
-    local distText = "--"
-    local r, g, b = 1.0, 0.82, 0.20
-
-    if target.mode == "3d" then
-        local dx = (target.pwx or 0) - (target.wx or 0)
-        local dz = (target.pwz or 0) - (target.wz or 0)
-        local dy = (target.wy or 0) - (target.pwy or 0)
-        local distM = ((dx * dx + dz * dz) ^ 0.5) / 100
-        local vertM = math.floor(math.abs(dy) / 100 + 0.5)
-        local vertTag = ""
-        if vertM >= 2 then
-            vertTag = (dy > 0) and string.format(" ^%dm", vertM) or string.format(" v%dm", vertM)
-        end
-        distText = string.format("%dm%s", math.floor(distM + 0.5), vertTag)
-        worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dz, playerHeading)
-    else
-        local dx = (target.px or 0) - (target.tx or 0)
-        local dy = (target.py or 0) - (target.ty or 0)
-        local distPct = ((dx * dx + dy * dy) ^ 0.5) * 100
-        distText = string.format("%.1f%%", distPct)
-        worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dy, playerHeading)
-    end
-
-    local absRel = math.abs(relAngle)
-    if absRel < 0.35 then
-        r, g, b = 0.25, 1.0, 0.55
-    elseif absRel > 1.85 then
-        r, g, b = 1.0, 0.40, 0.25
-    end
-    if target.isVacant then
-        r, g, b = 0.30, 1.0, 0.55
-    end
-
-    if hud.gpsArrow then
-        hud.gpsArrow:SetTextureRotation(-relAngle, 0.5, 0.5)
-        hud.gpsArrow:SetColor(r, g, b, 1.0)
-    end
-    if hud.gpsDistLbl then
-        hud.gpsDistLbl:SetText(distText)
-        hud.gpsDistLbl:SetColor(r, g, b, 1.0)
-    end
-    if hud.gpsTargetLbl then
-        local prefix = target.isRefugeDoor and "> " or ""
-        hud.gpsTargetLbl:SetText(prefix .. TruncateGpsLabel(target.label, 11))
-    end
-
-    local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
-    if not use3d or isMapShowing or (IsUnitDead and IsUnitDead("player")) or not WorldPositionToGuiRender3DPosition then
-        self:HideSpeedrun3DNav()
-        return
-    end
-
-    self:CreateSpeedrun3DNav()
-    local nav = self._speedrun3dNav
-    if not nav then return end
-
-    local _, pwx, pwy, pwz = 0, 0, 0, 0
-    if GetUnitRawWorldPosition then
-        _, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
-    elseif GetUnitWorldPosition then
-        _, pwx, pwy, pwz = GetUnitWorldPosition("player")
-    end
-    local pX, pY, pZ = WorldPositionToGuiRender3DPosition(pwx or 0, pwy or 0, pwz or 0)
-    if pX and pY and pZ then
-        nav:SetHidden(false)
-        if nav.arrow then
-            nav.arrow:Set3DRenderSpaceOrigin(
-                pX - math.sin(worldAngle) * 2.4,
-                pY + 0.35,
-                pZ - math.cos(worldAngle) * 2.4
-            )
-            nav.arrow:Set3DRenderSpaceOrientation(-math.pi * 0.42, worldAngle, 0)
-            nav.arrow:SetColor(r, g, b, 0.90)
-            nav.arrow:SetHidden(false)
-        end
-        if nav.beacon then
-            if target.mode == "3d" and (((pwx - target.wx)^2 + (pwz - target.wz)^2)^0.5 / 100) > 3 then
-                local tX, tY, tZ = WorldPositionToGuiRender3DPosition(target.wx, target.wy or pwy, target.wz)
-                if tX and tY and tZ then
-                    nav.beacon:Set3DRenderSpaceOrigin(tX, tY + 2.8, tZ)
-                    nav.beacon:Set3DRenderSpaceOrientation(0, playerHeading, 0)
-                    if target.isVacant then
-                        nav.beacon:SetColor(0.25, 1.0, 0.55, 0.95)
-                    else
-                        nav.beacon:SetColor(1.0, 0.85, 0.25, 0.90)
-                    end
-                    nav.beacon:SetHidden(false)
-                else
-                    nav.beacon:SetHidden(true)
-                end
-            else
-                nav.beacon:SetHidden(true)
-            end
-        end
-    else
-        self:HideSpeedrun3DNav()
-    end
-end
-
 function FR:StartSpeedrunGPSLoop()
-    self._speedrunGpsLastState = nil
     self._wayfinderGpsLastState = nil
     self._speedrunZoneMatchCache = nil
     EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
+    if (self.wayfinderMode or "status") == "status" then return end
+    if self._inCombatHudHidden or (IsUnitInCombat and IsUnitInCombat("player")) then
+        if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
+        return
+    end
     EVENT_MANAGER:RegisterForUpdate("FissalRelay_SpeedrunGPS", 50, function()
-        self:UpdateSpeedrunGPS()
+        if self.UpdateWayfinderGPS then
+            self:UpdateWayfinderGPS()
+        end
     end)
-    self:UpdateSpeedrunGPS()
+    if self.UpdateWayfinderGPS then
+        self:UpdateWayfinderGPS()
+    end
 end
 
 function FR:StopSpeedrunGPSLoop()
-    self._speedrunGpsLastState = nil
     self._wayfinderGpsLastState = nil
     self._speedrunZoneMatchCache = nil
     EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
-    self:HideSpeedrun3DNav()
+    if self.HideWayfinder3DNav then
+        self:HideWayfinder3DNav()
+    end
 end
 
 --[[ =========================================================================
-     FLOATING FLIP SPEEDRUN HUD (Draggable In-Game Sprint Companion)
+     UNIFIED HUD SPEEDRUN CONTENT RENDERER & LIFECYCLE ADAPTERS
 ========================================================================= ]]--
 
 local function StyleHudToggleButton(self, btn, isOn, onColorRgb)
@@ -3227,359 +3013,12 @@ local function StyleHudToggleButton(self, btn, isOn, onColorRgb)
 end
 
 function FR:CreateSpeedrunHUD()
-    if self.speedrunHud then return end
-    if not self.savedVars or not self.savedVars.settings then return end
-
-    local wm = WINDOW_MANAGER
-    local hud = wm:CreateTopLevelWindow("FissalRelay_SpeedrunHUD")
-    hud:SetDimensions(436, 232)
-    hud:SetClampedToScreen(true)
-    hud:SetMouseEnabled(true)
-    hud:SetMovable(true)
-    if hud.SetDrawTier and DT_HIGH then hud:SetDrawTier(DT_HIGH) end
-    if hud.SetDrawLayer and DL_OVERLAY then hud:SetDrawLayer(DL_OVERLAY) end
-    hud:SetHidden(true)
-
-    local pos = self.savedVars.settings.speedrunHudPos
-    hud:ClearAnchors()
-    if pos and pos.x and pos.y and (pos.x ~= 0 or pos.y ~= 0) then
-        hud:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, pos.x, pos.y)
-    else
-        hud:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 48, 120)
+    if self.CreateHUD then
+        self:CreateHUD()
     end
-    hud:SetHandler("OnMoveStop", function(ctrl)
-        self.savedVars.settings.speedrunHudPos = { x = ctrl:GetLeft(), y = ctrl:GetTop() }
-    end)
-
-    local bg = wm:CreateControl("$(parent)_Bg", hud, CT_BACKDROP)
-    bg:SetAnchorFill()
-    bg:SetCenterColor(0.04, 0.04, 0.06, 0.92)
-    bg:SetEdgeColor(0.85, 0.62, 0.16, 0.95)
-    bg:SetEdgeTexture("", 8, 1, 0)
-    hud.bg = bg
-
-    local munge = wm:CreateControl("$(parent)_Munge", hud, CT_TEXTURE)
-    munge:SetAnchorFill()
-    munge:SetTexture("EsoUI/Art/Performance/StatusMeterMunge.dds")
-    munge:SetAlpha(0.50)
-
-    local hdr = wm:CreateControl("$(parent)_Title", hud, CT_LABEL)
-    hdr:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 7)
-    hdr:SetFont("ZoFontGameBold")
-    hdr:SetText("|cFF9900FLIP SPEEDRUN|r |c00FFCCRALLY|r")
-    hud.titleLbl = hdr
-
-    local closeBtn = wm:CreateControl("$(parent)_Close", hud, CT_BUTTON)
-    closeBtn:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -8, 6)
-    closeBtn:SetDimensions(20, 20)
-    closeBtn:SetFont("ZoFontGameBold")
-    closeBtn:SetNormalFontColor(0.7, 0.7, 0.7, 1)
-    closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-    closeBtn:SetText("×")
-    closeBtn:SetHandler("OnClicked", function()
-        self:ToggleSpeedrunHUD(false)
-    end)
-
-    local consoleBtn = wm:CreateControl("$(parent)_Console", hud, CT_BUTTON)
-    consoleBtn:SetAnchor(RIGHT, closeBtn, LEFT, -6, 0)
-    consoleBtn:SetDimensions(74, 20)
-    consoleBtn:SetFont("ZoFontGameSmall")
-    consoleBtn:SetNormalFontColor(0, 1, 0.85, 1)
-    consoleBtn:SetMouseOverFontColor(1, 0.9, 0.4, 1)
-    consoleBtn:SetText("[Checklist]")
-    consoleBtn:SetHandler("OnClicked", function()
-        if self.ToggleConsole then
-            self:ToggleConsole(true)
-            self.bidsSubView = "speedrun"
-            self:SelectConsoleTab(4)
-        end
-    end)
-
-    local statusLbl = wm:CreateControl("$(parent)_Status", hud, CT_LABEL)
-    statusLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 27)
-    statusLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 27)
-    statusLbl:SetFont("ZoFontGameSmall")
-    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.statusLbl = statusLbl
-
-    local coopLbl = wm:CreateControl("$(parent)_CoopStatus", hud, CT_LABEL)
-    coopLbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 43)
-    coopLbl:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 43)
-    coopLbl:SetFont("ZoFontGameSmall")
-    coopLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.coopLbl = coopLbl
-
-    local stopBox = wm:CreateControl("$(parent)_StopBox", hud, CT_BACKDROP)
-    stopBox:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 62)
-    stopBox:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -70)
-    stopBox:SetCenterColor(0.06, 0.07, 0.10, 0.92)
-    stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
-    stopBox:SetEdgeTexture("", 1, 1, 0)
-    hud.stopBox = stopBox
-
-    local gpsBox = wm:CreateControl("$(parent)_GpsBox", stopBox, CT_BACKDROP)
-    gpsBox:SetAnchor(TOPRIGHT, stopBox, TOPRIGHT, -6, 6)
-    gpsBox:SetAnchor(BOTTOMRIGHT, stopBox, BOTTOMRIGHT, -6, -6)
-    gpsBox:SetWidth(76)
-    gpsBox:SetCenterColor(0.03, 0.04, 0.06, 0.85)
-    gpsBox:SetEdgeColor(0.22, 0.28, 0.34, 0.70)
-    gpsBox:SetEdgeTexture("", 1, 1, 0)
-    hud.gpsBox = gpsBox
-
-    local gpsArrow = wm:CreateControl("$(parent)_GpsArrow", gpsBox, CT_TEXTURE)
-    gpsArrow:SetAnchor(TOP, gpsBox, TOP, 0, 6)
-    gpsArrow:SetDimensions(34, 34)
-    gpsArrow:SetTexture("EsoUI/Art/MapPins/UI-WorldMapPlayerPip.dds")
-    gpsArrow:SetColor(0.35, 0.38, 0.44, 0.5)
-    hud.gpsArrow = gpsArrow
-
-    local gpsDistLbl = wm:CreateControl("$(parent)_GpsDist", gpsBox, CT_LABEL)
-    gpsDistLbl:SetAnchor(TOPLEFT, gpsBox, TOPLEFT, 2, 44)
-    gpsDistLbl:SetAnchor(TOPRIGHT, gpsBox, TOPRIGHT, -2, 44)
-    gpsDistLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
-    gpsDistLbl:SetFont("ZoFontGameSmall")
-    gpsDistLbl:SetText("--")
-    hud.gpsDistLbl = gpsDistLbl
-
-    local gpsTargetLbl = wm:CreateControl("$(parent)_GpsTarget", gpsBox, CT_LABEL)
-    gpsTargetLbl:SetAnchor(TOPLEFT, gpsDistLbl, BOTTOMLEFT, 0, 1)
-    gpsTargetLbl:SetAnchor(TOPRIGHT, gpsDistLbl, BOTTOMRIGHT, 0, 1)
-    gpsTargetLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
-    gpsTargetLbl:SetFont("ZoFontGameSmall")
-    gpsTargetLbl:SetColor(0.75, 0.85, 0.90, 1)
-    gpsTargetLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    gpsTargetLbl:SetText("GPS")
-    hud.gpsTargetLbl = gpsTargetLbl
-
-    local hubTitle = wm:CreateControl("$(parent)_HubTitle", stopBox, CT_LABEL)
-    hubTitle:SetAnchor(TOPLEFT, stopBox, TOPLEFT, 8, 6)
-    hubTitle:SetAnchor(TOPRIGHT, gpsBox, TOPLEFT, -8, 0)
-    hubTitle:SetHeight(20)
-    hubTitle:SetMaxLineCount(1)
-    hubTitle:SetFont("ZoFontGameBold")
-    hubTitle:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.hubTitle = hubTitle
-
-    local stallsLbl = wm:CreateControl("$(parent)_Stalls", stopBox, CT_LABEL)
-    stallsLbl:SetAnchor(TOPLEFT, hubTitle, BOTTOMLEFT, 0, 3)
-    stallsLbl:SetAnchor(TOPRIGHT, hubTitle, BOTTOMRIGHT, 0, 3)
-    stallsLbl:SetFont("ZoFontGameSmall")
-    stallsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.stallsLbl = stallsLbl
-
-    local routeLbl = wm:CreateControl("$(parent)_Route", stopBox, CT_LABEL)
-    routeLbl:SetAnchor(TOPLEFT, stallsLbl, BOTTOMLEFT, 0, 3)
-    routeLbl:SetAnchor(TOPRIGHT, stallsLbl, BOTTOMRIGHT, 0, 3)
-    routeLbl:SetFont("ZoFontGameSmall")
-    routeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.routeLbl = routeLbl
-
-    local hintLbl = wm:CreateControl("$(parent)_Hint", stopBox, CT_LABEL)
-    hintLbl:SetAnchor(TOPLEFT, routeLbl, BOTTOMLEFT, 0, 3)
-    hintLbl:SetAnchor(BOTTOMRIGHT, gpsBox, BOTTOMLEFT, -8, -4)
-    hintLbl:SetFont("ZoFontGameSmall")
-    hintLbl:SetColor(0.80, 0.85, 0.90, 1)
-    hintLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    hud.hintLbl = hintLbl
-
-    -- Action Row 1 (Port, Check/Skip, Sweep)
-    local portBtn = wm:CreateControl("$(parent)_PortBtn", hud, CT_BUTTON)
-    portBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -38)
-    portBtn:SetDimensions(174, 26)
-    portBtn:SetFont("ZoFontGameBold")
-    portBtn:SetText("Port Next Stop")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(portBtn, {
-            normalBg = { 0.04, 0.16, 0.12, 0.95 },
-            hoverBg = { 0.06, 0.24, 0.18, 1.0 },
-            normalEdge = { 0.15, 0.85, 0.55, 0.90 },
-            hoverEdge = { 0.30, 1.00, 0.70, 1.0 },
-            normalTextColor = { 0.35, 1.0, 0.65, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-            tooltipTitle = "Speedrun Teleport",
-            tooltipText = function()
-                local hub, isTarget = self:GetDisplaySpeedrunHub()
-                if not hub then return "No candidate stops remaining in current filter." end
-                if isTarget and self._speedrunArrivedHubKey == hub.hubKey then
-                    local nextAfter = self:GetNextSpeedrunHubAfter(hub.hubKey)
-                    if nextAfter then
-                        return string.format("Left-click: Mark %s done & port to %s\nRight-click: Choose alternate route / re-port", hub.city or "stop", nextAfter.city or "next")
-                    end
-                    return string.format("Left-click: Mark %s done (final stop)\nRight-click: Re-port / choose alternate route", hub.city or "stop")
-                end
-                local tp = hub.teleport or {}
-                local costStr = (tp.cost and tp.cost > 0) and (ZO_LocalizeDecimalNumber(tp.cost) .. "g") or "Free (0g)"
-                return string.format("Left-click: Port to %s via %s [%s]\nRight-click: Choose alternate route", hub.city or "?", tp.label or "None", costStr)
-            end,
-        })
+    if self.hud and self.BuildUnifiedWayfinderPane then
+        self:BuildUnifiedWayfinderPane(self.hud)
     end
-    portBtn:SetHandler("OnClicked", function()
-        self:PortNextSpeedrunStop()
-    end)
-    portBtn:SetHandler("OnMouseUp", function(ctrl, button, upInside)
-        if button == 2 and upInside and ClearMenu and AddMenuItem and ShowMenu then
-            local hub = self:GetDisplaySpeedrunHub()
-            if not hub then return end
-            ClearMenu()
-            local methods = hub.altMethods or {}
-            for mIdx = 1, #methods do
-                local m = methods[mIdx]
-                local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
-                AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
-                    self:ExecuteHubTeleport(hub, m)
-                end)
-                if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
-                    AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
-                        self:PinPreferredHubPort(hub.hubKey, m, hub.city)
-                    end)
-                end
-            end
-            if #methods == 0 then
-                AddMenuItem("|c888888No unlocked teleport available|r", function() end)
-            end
-            if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
-                AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
-                    self:ClearPreferredHubPort(hub.hubKey, hub.city)
-                end)
-            end
-            AddMenuItem("Mark " .. (hub.city or "Stop") .. " Checked / Done", function()
-                self:ToggleHubChecked(hub.hubKey, true)
-            end)
-            ShowMenu(ctrl)
-        end
-    end)
-    hud.portBtn = portBtn
-
-    local checkBtn = wm:CreateControl("$(parent)_CheckBtn", hud, CT_BUTTON)
-    checkBtn:SetAnchor(LEFT, portBtn, RIGHT, 6, 0)
-    checkBtn:SetDimensions(118, 26)
-    checkBtn:SetFont("ZoFontGameSmall")
-    checkBtn:SetText("Checked / Skip")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(checkBtn, {
-            normalBg = { 0.14, 0.10, 0.04, 0.92 },
-            hoverBg = { 0.22, 0.16, 0.06, 0.98 },
-            normalEdge = { 0.85, 0.65, 0.15, 0.85 },
-            hoverEdge = { 1.0, 0.85, 0.25, 1.0 },
-            normalTextColor = { 1.0, 0.88, 0.40, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-            tooltipTitle = "Check Off / Skip Stop",
-            tooltipText = "Mark the currently displayed hub as checked off for this trade week and advance to the next stop.",
-        })
-    end
-    checkBtn:SetHandler("OnClicked", function()
-        local cur = self:GetDisplaySpeedrunHub()
-        if cur then
-            self:ToggleHubChecked(cur.hubKey, true)
-        end
-    end)
-    hud.checkBtn = checkBtn
-
-    local sweepBtn = wm:CreateControl("$(parent)_SweepBtn", hud, CT_BUTTON)
-    sweepBtn:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -38)
-    sweepBtn:SetDimensions(112, 26)
-    sweepBtn:SetFont("ZoFontGameSmall")
-    sweepBtn:SetText("Sweep")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(sweepBtn, {
-            normalBg = { 0.08, 0.08, 0.14, 0.92 },
-            hoverBg = { 0.12, 0.16, 0.24, 0.98 },
-            normalEdge = { 0.30, 0.60, 0.85, 0.80 },
-            hoverEdge = { 0.40, 0.85, 1.00, 1.0 },
-            normalTextColor = { 0.75, 0.90, 1.0, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-            tooltipTitle = "Tamriel Kiosk Sweep",
-            tooltipText = "Start or stop the Guild Finder & Guild ID Probe sweep to eliminate owned stalls.",
-        })
-    end
-    sweepBtn:SetHandler("OnClicked", function()
-        if self.StartKioskSweep then self:StartKioskSweep() end
-    end)
-    hud.sweepBtn = sweepBtn
-
-    -- Toggle Row 2 (Auto-Port at Wayshrines, Co-op Prober, 3D In-World Guidance)
-    local autoPortBtn = wm:CreateControl("$(parent)_AutoPortBtn", hud, CT_BUTTON)
-    autoPortBtn:SetAnchor(BOTTOMLEFT, hud, BOTTOMLEFT, 10, -8)
-    autoPortBtn:SetDimensions(136, 24)
-    autoPortBtn:SetFont("ZoFontGameSmall")
-    autoPortBtn:SetText("Auto-Port: OFF")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(autoPortBtn, {
-            tooltipTitle = "Auto-Port on Wayshrine Open",
-            tooltipText = "When ON, walking up to any Wayshrine automatically recalls to your next Speedrun stop (pauses if a Vacant stall is flagged).",
-        })
-    end
-    autoPortBtn:SetHandler("OnClicked", function()
-        if not self.savedVars.settings then self.savedVars.settings = {} end
-        local nxt = not (self.savedVars.settings.speedrunAutoPortOnShrine == true)
-        self.savedVars.settings.speedrunAutoPortOnShrine = nxt
-        self:PrintChat("Speedrun Auto-Port on Wayshrine: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
-        self:UpdateSpeedrunHUD(true)
-    end)
-    hud.autoPortBtn = autoPortBtn
-
-    local coopBtn = wm:CreateControl("$(parent)_CoopBtn", hud, CT_BUTTON)
-    coopBtn:SetAnchor(LEFT, autoPortBtn, RIGHT, 4, 0)
-    coopBtn:SetDimensions(136, 24)
-    coopBtn:SetFont("ZoFontGameSmall")
-    coopBtn:SetText("Co-op: ON")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(coopBtn, {
-            tooltipTitle = "Co-op Look-Ahead Prober",
-            tooltipText = "Continuously probes Outlaws Refuges & #6+ downstream stops in the background to shrink your checklist while you run!",
-        })
-    end
-    coopBtn:SetHandler("OnClicked", function()
-        if not self.savedVars.settings then self.savedVars.settings = {} end
-        local cur = (self.savedVars.settings.speedrunCoopProbe ~= false)
-        local nxt = not cur
-        self.savedVars.settings.speedrunCoopProbe = nxt
-        if nxt then
-            self:EnsureCoopSpeedrunProbe()
-        elseif self.kioskSweepState and self.kioskSweepState.active and self.kioskSweepState.isSilent and self.StopKioskSweep then
-            self:StopKioskSweep("paused by Co-op toggle")
-        end
-        self:UpdateSpeedrunHUD(true)
-    end)
-    hud.coopBtn = coopBtn
-
-    local nav3dBtn = wm:CreateControl("$(parent)_Nav3dBtn", hud, CT_BUTTON)
-    nav3dBtn:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, -10, -8)
-    nav3dBtn:SetDimensions(136, 24)
-    nav3dBtn:SetFont("ZoFontGameSmall")
-    nav3dBtn:SetText("3D Nav: ON")
-    if self.StyleTactileButton then
-        self:StyleTactileButton(nav3dBtn, {
-            tooltipTitle = "In-World 3D Navigation Arrow",
-            tooltipText = "Projects a floating 3D direction arrow in front of your character and marks learned stall locations.",
-        })
-    end
-    nav3dBtn:SetHandler("OnClicked", function()
-        if not self.savedVars.settings then self.savedVars.settings = {} end
-        local cur = (self.savedVars.settings.speedrun3dNav ~= false)
-        self.savedVars.settings.speedrun3dNav = not cur
-        if not self.savedVars.settings.speedrun3dNav then
-            self:HideSpeedrun3DNav()
-        else
-            self:UpdateSpeedrunGPS()
-        end
-        self:UpdateSpeedrunHUD(true)
-    end)
-    hud.nav3dBtn = nav3dBtn
-
-    self.speedrunHud = hud
-    if ZO_SimpleSceneFragment then
-        self.speedrunHudFragment = ZO_SimpleSceneFragment:New(hud)
-    elseif ZO_HUDFadeSceneFragment then
-        self.speedrunHudFragment = ZO_HUDFadeSceneFragment:New(hud)
-    end
-    hud:SetHandler("OnEffectivelyShown", function()
-        self:UpdateSpeedrunHUD()
-        self:StartSpeedrunGPSLoop()
-    end)
-    hud:SetHandler("OnEffectivelyHidden", function()
-        self:StopSpeedrunGPSLoop()
-    end)
 end
 
 function FR:UpdateSpeedrunHudSweepButton()
@@ -3621,9 +3060,10 @@ function FR:UpdateSpeedrunHudSweepButton()
     end
 end
 
-function FR:UpdateSpeedrunHUD(skipCollect)
+function FR:RenderSpeedrunWayfinderContent(skipCollect)
     if not self.speedrunHud or self.speedrunHud:IsHidden() then return end
     local hud = self.speedrunHud
+    if not hud.statusLbl then return end
     if not skipCollect then
         self:CollectSpeedrunData()
     end
@@ -3632,7 +3072,7 @@ function FR:UpdateSpeedrunHUD(skipCollect)
     local settings = (self.savedVars and self.savedVars.settings) or {}
     if hud.autoPortBtn then
         local on = (settings.speedrunAutoPortOnShrine == true)
-        hud.autoPortBtn:SetText(on and "Auto-Port: ON" or "Auto-Port: OFF")
+        hud.autoPortBtn:SetText(on and "Port: ON" or "Port: OFF")
         StyleHudToggleButton(self, hud.autoPortBtn, on, { 0.25, 0.92, 0.55 })
     end
     if hud.coopBtn then
@@ -3642,7 +3082,7 @@ function FR:UpdateSpeedrunHUD(skipCollect)
     end
     if hud.nav3dBtn then
         local on = (settings.speedrun3dNav ~= false)
-        hud.nav3dBtn:SetText(on and "3D Nav: ON" or "3D Nav: OFF")
+        hud.nav3dBtn:SetText(on and "3D: ON" or "3D: OFF")
         StyleHudToggleButton(self, hud.nav3dBtn, on, { 0.95, 0.72, 0.20 })
     end
 
@@ -3752,103 +3192,85 @@ function FR:UpdateSpeedrunHUD(skipCollect)
         hud.portBtn:SetText(tp.kind == "locked" and "Port Locked" or string.format("Port -> %s", hub.city or "Stop"))
         if hud.checkBtn then hud.checkBtn:SetText(isReconMode and "Mark Scouted" or "Checked / Skip") end
     end
-    self:UpdateSpeedrunGPS()
-end
-
-local function AttachSpeedrunHudScenes(fragment)
-    -- Keep Speedrun/Wayfinder HUD attached ONLY to HUD_SCENE & HUD_UI_SCENE (detached from WORLD_MAP_SCENE)
-    -- so worldMap -> hud fast-travel scene transitions never strand the fragment hidden!
-    SafeAddSpeedrunFragment(HUD_SCENE, fragment)
-    SafeAddSpeedrunFragment(HUD_UI_SCENE, fragment)
-    SafeRemoveSpeedrunFragment(WORLD_MAP_SCENE, fragment)
-    SafeRemoveSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
-end
-
-local function DetachSpeedrunHudScenes(fragment)
-    SafeRemoveSpeedrunFragment(HUD_SCENE, fragment)
-    SafeRemoveSpeedrunFragment(HUD_UI_SCENE, fragment)
-    SafeRemoveSpeedrunFragment(WORLD_MAP_SCENE, fragment)
-    SafeRemoveSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
-end
-
-local function IsInSpeedrunHudVisibleScene()
-    if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing then return true end
-    return SCENE_MANAGER:IsShowing("hud")
-        or SCENE_MANAGER:IsShowing("hudui")
+    if self.UpdateWayfinderGPS then
+        self:UpdateWayfinderGPS()
+    end
 end
 
 function FR:RestoreSpeedrunHudVisibility()
-    if not self._speedrunHudEnabled then return end
-    self:CreateSpeedrunHUD()
-    if not self.speedrunHud then return end
-    AttachSpeedrunHudScenes(self.speedrunHudFragment)
-    if IsInSpeedrunHudVisibleScene() then
-        local wasHidden = self.speedrunHud:IsHidden()
-        self.speedrunHud:SetHidden(false)
-        if not wasHidden then
-            if self.UpdateWayfinderHUD then
-                self:UpdateWayfinderHUD()
-            elseif self.UpdateSpeedrunHUD then
-                self:UpdateSpeedrunHUD()
-            end
+    if not self.savedVars or not self.savedVars.settings or not self.savedVars.settings.showHud then return end
+    if self.CreateHUD then self:CreateHUD() end
+    if self.RefreshUnifiedHudFragment then
+        self:RefreshUnifiedHudFragment()
+    end
+    if self.hud and not self.hud:IsHidden() then
+        local mode = self.wayfinderMode or "status"
+        if mode == "status" then
+            if self.UpdateHUD then self:UpdateHUD() end
+        else
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD() end
             self:StartSpeedrunGPSLoop()
         end
     end
 end
 
 function FR:ShowSpeedrunHUD()
-    self:CreateSpeedrunHUD()
-    if not self.speedrunHud then return end
+    if self.CreateHUD then self:CreateHUD() end
+    if not self.hud then return end
+    if not self.wayfinderMode or self.wayfinderMode == "status" then
+        self.wayfinderMode = "speedrun"
+    end
     self._speedrunHudEnabled = true
-    AttachSpeedrunHudScenes(self.speedrunHudFragment)
-    self:EnsureCoopSpeedrunProbe()
-    -- Never call raw SetHidden(true) here during a worldMap -> hud fast-travel transition gap;
-    -- let HUD_SCENE/HUD_UI_SCENE fragment lifecycle restore visibility cleanly when hud resumes.
-    if IsInSpeedrunHudVisibleScene() then
-        local wasHidden = self.speedrunHud:IsHidden()
-        self.speedrunHud:SetHidden(false)
-        if not wasHidden then
-            if self.UpdateWayfinderHUD then
-                self:UpdateWayfinderHUD()
-            else
-                self:UpdateSpeedrunHUD()
-            end
-            self:StartSpeedrunGPSLoop()
+    if self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.showHud = true
+        self.savedVars.settings.showHudConfigured = true
+        self.savedVars.settings.hudCollapsed = false
+    end
+    if self.BuildUnifiedWayfinderPane then
+        self:BuildUnifiedWayfinderPane(self.hud)
+    end
+    if self.ApplyHudCollapsedState then
+        self:ApplyHudCollapsedState()
+    end
+    if self.RefreshUnifiedHudFragment then
+        self:RefreshUnifiedHudFragment()
+    end
+    if self.wayfinderMode == "speedrun" then
+        self:EnsureCoopSpeedrunProbe()
+    end
+    if self.hud and not self.hud:IsHidden() then
+        if self.UpdateWayfinderHUD then
+            self:UpdateWayfinderHUD()
+        else
+            self:RenderSpeedrunWayfinderContent()
         end
+        self:StartSpeedrunGPSLoop()
     end
 end
 
 function FR:ToggleSpeedrunHUD(forceState)
-    self:CreateSpeedrunHUD()
-    if not self.speedrunHud then return end
-    local isActive = (self._speedrunHudEnabled == true) or (not self.speedrunHud:IsHidden())
-    local show = (forceState ~= nil) and (forceState == true) or (not isActive)
-    self._speedrunHudEnabled = show
+    if self.CreateHUD then self:CreateHUD() end
+    if not self.hud then return end
+    local isWayfinderActive = (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHud == true)
+        and (self.wayfinderMode ~= nil and self.wayfinderMode ~= "status")
+        and (not self.hud:IsHidden())
+    local show = (forceState ~= nil) and (forceState == true) or (not isWayfinderActive)
     if show then
-        AttachSpeedrunHudScenes(self.speedrunHudFragment)
         -- Enable cursor mode when toggled via keybind while in world camera mode so buttons are clickable
         if forceState == nil and SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
             if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing or SCENE_MANAGER:IsShowing("hud") then
                 SetGameCameraUIMode(true)
             end
         end
-        self:EnsureCoopSpeedrunProbe()
-        if IsInSpeedrunHudVisibleScene() then
-            local wasHidden = self.speedrunHud:IsHidden()
-            self.speedrunHud:SetHidden(false)
-            if not wasHidden then
-                if self.UpdateWayfinderHUD then
-                    self:UpdateWayfinderHUD()
-                else
-                    self:UpdateSpeedrunHUD()
-                end
-                self:StartSpeedrunGPSLoop()
-            end
-        end
+        self:ShowSpeedrunHUD()
     else
-        DetachSpeedrunHudScenes(self.speedrunHudFragment)
+        self._speedrunHudEnabled = false
         self:StopSpeedrunGPSLoop()
-        self.speedrunHud:SetHidden(true)
+        if self.ToggleHUD then
+            self:ToggleHUD(false)
+        elseif self.hud then
+            self.hud:SetHidden(true)
+        end
     end
 end
 
@@ -3872,14 +3294,14 @@ function FR:InitializeSpeedrunEngine()
                 self:ClearTeleportInFlightLock()
             end
             self._speedrunMapPinCache = nil
-            self:HideSpeedrun3DNav()
+            if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
         end)
     end
     if CALLBACK_MANAGER and CALLBACK_MANAGER.RegisterCallback then
         CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function()
             self._speedrunMapPinCache = nil
-            if self._speedrunHudEnabled then
-                self:UpdateSpeedrunGPS()
+            if self._speedrunHudEnabled and self.UpdateWayfinderGPS then
+                self:UpdateWayfinderGPS()
             end
         end)
     end

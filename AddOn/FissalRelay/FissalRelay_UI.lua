@@ -87,8 +87,96 @@ local function GetLibHistoireSyncStatus()
 end
 
 --[[ =========================================================================
-     FLOATING STATUS METER HUD (Inspired by Clock & ESO Status Meters)
+     UNIFIED COLLAPSIBLE MULTI-MODE HUD (Status | Recon | Bid Trail | Zone Nav)
 ========================================================================= ]]--
+
+local UNIFIED_HUD_WIDTH = 396
+local UNIFIED_HUD_COLLAPSED_H = 34
+local UNIFIED_HUD_EXPANDED_H = 274
+
+local function StyleUnifiedModeTab(self, btn, active, rgb)
+    if not btn or not self.UpdateTactileTheme then return end
+    if active then
+        self:UpdateTactileTheme(btn, {
+            normalBg = { rgb[1] * 0.20, rgb[2] * 0.20, rgb[3] * 0.20, 0.96 },
+            hoverBg = { rgb[1] * 0.28, rgb[2] * 0.28, rgb[3] * 0.28, 1.0 },
+            normalEdge = { rgb[1], rgb[2], rgb[3], 1.0 },
+            hoverEdge = { 1, 1, 1, 1 },
+            normalTextColor = { math.min(1, rgb[1] + 0.25), math.min(1, rgb[2] + 0.25), math.min(1, rgb[3] + 0.25), 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+        })
+    else
+        self:UpdateTactileTheme(btn, {
+            normalBg = { 0.06, 0.06, 0.09, 0.85 },
+            hoverBg = { 0.12, 0.13, 0.18, 0.95 },
+            normalEdge = { 0.28, 0.28, 0.34, 0.65 },
+            hoverEdge = { rgb[1], rgb[2], rgb[3], 0.85 },
+            normalTextColor = { 0.65, 0.68, 0.72, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+        })
+    end
+end
+FR.StyleUnifiedModeTab = StyleUnifiedModeTab
+
+function FR:ShouldShowUnifiedHud()
+    if not self.savedVars or not self.savedVars.settings then return false end
+    if not self.savedVars.settings.showHud then return false end
+    if self._inCombatHudHidden == true then return false end
+    if IsUnitInCombat and IsUnitInCombat("player") then return false end
+    if self.consoleWindow and not self.consoleWindow:IsHidden() then return false end
+    return true
+end
+
+function FR:RefreshUnifiedHudFragment()
+    if not self.hud or not self.hudFragment then return end
+    local wantEnabled = (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHud == true)
+    if wantEnabled then
+        SafeAddFragment(HUD_SCENE, self.hudFragment)
+        SafeAddFragment(HUD_UI_SCENE, self.hudFragment)
+        SafeRemoveFragment(WORLD_MAP_SCENE, self.hudFragment)
+        SafeRemoveFragment(GAMEPAD_WORLD_MAP_SCENE, self.hudFragment)
+    else
+        SafeRemoveFragment(HUD_SCENE, self.hudFragment)
+        SafeRemoveFragment(HUD_UI_SCENE, self.hudFragment)
+        SafeRemoveFragment(WORLD_MAP_SCENE, self.hudFragment)
+        SafeRemoveFragment(GAMEPAD_WORLD_MAP_SCENE, self.hudFragment)
+    end
+
+    if self.hudFragment.Refresh then
+        pcall(function() self.hudFragment:Refresh() end)
+    end
+
+    local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
+        or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
+    if not wantEnabled or not self:ShouldShowUnifiedHud() then
+        self.hud:SetHidden(true)
+        if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
+    elseif inHudScene then
+        self.hud:SetHidden(false)
+    end
+end
+
+function FR:UpdateUnifiedModeTabStyles()
+    local hud = self.hud
+    if not hud or not hud.modeBtns then return end
+    local mode = self.wayfinderMode or "status"
+    StyleUnifiedModeTab(self, hud.modeBtns.status,   mode == "status",   { 0.95, 0.68, 0.16 })
+    StyleUnifiedModeTab(self, hud.modeBtns.speedrun, mode == "speedrun", { 0.25, 0.95, 0.55 })
+    StyleUnifiedModeTab(self, hud.modeBtns.bidtrail, mode == "bidtrail", { 1.00, 0.72, 0.18 })
+    StyleUnifiedModeTab(self, hud.modeBtns.zonenav,  mode == "zonenav",  { 0.00, 0.90, 0.95 })
+    if hud.bg and mode == "status" then
+        hud.bg:SetEdgeColor(0.75, 0.50, 0.10, 0.95)
+    end
+    if self.hudElements and self.hudElements.consoleBtn then
+        if mode == "bidtrail" then
+            self.hudElements.consoleBtn:SetText("[Planner]")
+        elseif mode == "speedrun" then
+            self.hudElements.consoleBtn:SetText("[Recon]")
+        else
+            self.hudElements.consoleBtn:SetText("[Console]")
+        end
+    end
+end
 
 function FR:CreateHUD()
     if self.hud then return end
@@ -96,12 +184,15 @@ function FR:CreateHUD()
 
     local wm = WINDOW_MANAGER
 
-    -- 1. Main TopLevelWindow (draggable, mouse-interactive, clamped)
+    -- 1. Single Unified TopLevelWindow (396px wide, DL_CONTROLS so InformationTooltip always renders above)
     local hud = wm:CreateTopLevelWindow("FissalRelay_HUD")
-    hud:SetDimensions(380, 244)
+    hud:SetDimensions(UNIFIED_HUD_WIDTH, UNIFIED_HUD_EXPANDED_H)
     hud:SetClampedToScreen(true)
     hud:SetMouseEnabled(true)
     hud:SetMovable(true)
+    if hud.SetDrawTier and DT_MEDIUM then hud:SetDrawTier(DT_MEDIUM) end
+    if hud.SetDrawLayer and DL_CONTROLS then hud:SetDrawLayer(DL_CONTROLS) end
+    if hud.SetDrawLevel then hud:SetDrawLevel(20) end
 
     -- Anchor / Position restoration
     local pos = self.savedVars.settings.hudPos
@@ -122,171 +213,226 @@ function FR:CreateHUD()
     -- 2. Dark Tinted Backdrop
     local backdrop = wm:CreateControl("$(parent)_Backdrop", hud, CT_BACKDROP)
     backdrop:SetAnchorFill()
-    backdrop:SetCenterColor(0.04, 0.04, 0.06, 0.85)
-    backdrop:SetEdgeColor(0.75, 0.50, 0.10, 0.95)  -- H1: stronger amber edge for bright env contrast
+    backdrop:SetCenterColor(0.04, 0.04, 0.06, 0.90)
+    backdrop:SetEdgeColor(0.75, 0.50, 0.10, 0.95)
     backdrop:SetEdgeTexture("", 8, 1, 0)
+    hud.bg = backdrop
 
     -- 3. Clock Addon Status Meter Munge Texture
     local munge = wm:CreateControl("$(parent)_Munge", hud, CT_TEXTURE)
     munge:SetAnchorFill()
     munge:SetTexture("EsoUI/Art/Performance/StatusMeterMunge.dds")
-    munge:SetAlpha(0.65)
+    munge:SetAlpha(0.60)
 
     -- 4. Header Icon
     local icon = wm:CreateControl("$(parent)_Icon", hud, CT_TEXTURE)
-    icon:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 8)
+    icon:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 7)
     icon:SetDimensions(20, 20)
     icon:SetTexture("EsoUI/Art/MainMenu/menuBar_guilds_up.dds")
 
-    -- 5. Header Title
-    local title = wm:CreateControl("$(parent)_Title", hud, CT_LABEL)
-    title:SetAnchor(LEFT, icon, RIGHT, 6, 0)
-    title:SetFont("ZoFontGameBold")
-    title:SetText("|cFF9900FISSAL|r |c00FFCCRELAY|r")
-
-    -- 6. Close Button [×]
+    -- 5. Close Button [×]
     local closeBtn = wm:CreateControl("$(parent)_Close", hud, CT_BUTTON)
-    closeBtn:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -8, 6)
-    closeBtn:SetDimensions(18, 18)
+    closeBtn:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -6, 7)
+    closeBtn:SetDimensions(20, 20)
     closeBtn:SetFont("ZoFontGameBold")
-    closeBtn:SetNormalFontColor(0.6, 0.6, 0.6, 1)
-    closeBtn:SetMouseOverFontColor(1, 0.3, 0.3, 1)
+    closeBtn:SetNormalFontColor(0.65, 0.65, 0.65, 1)
+    closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
     closeBtn:SetText("×")
     closeBtn:SetHandler("OnClicked", function()
         self:ToggleHUD(false)
     end)
     closeBtn:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Hide HUD (type /fissal ui to restore).")
+        SetTooltipText(InformationTooltip, "Hide Unified HUD (type /fissal ui or press Wayfinder keybind to restore).")
     end)
     closeBtn:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
     end)
 
-    -- 6b. Collapse / Expand Micro-Pill Toggle [–] / [+]
+    -- 5b. Collapse / Expand Pill Toggle [▴] / [▾]
     local collapseBtn = wm:CreateControl("$(parent)_Collapse", hud, CT_BUTTON)
-    collapseBtn:SetAnchor(RIGHT, closeBtn, LEFT, -4, 0)
-    collapseBtn:SetDimensions(18, 18)
+    collapseBtn:SetAnchor(RIGHT, closeBtn, LEFT, -3, 0)
+    collapseBtn:SetDimensions(20, 20)
     collapseBtn:SetFont("ZoFontGameBold")
-    collapseBtn:SetNormalFontColor(0.90, 0.72, 0.30, 1)
+    collapseBtn:SetNormalFontColor(0.95, 0.76, 0.32, 1)
     collapseBtn:SetMouseOverFontColor(1, 0.95, 0.65, 1)
-    collapseBtn:SetText("–")
+    collapseBtn:SetText("▴")
     collapseBtn:SetHandler("OnClicked", function()
         self:ToggleHUDCollapsed()
     end)
     collapseBtn:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
         local isCol = self.savedVars and self.savedVars.settings and self.savedVars.settings.hudCollapsed
-        SetTooltipText(InformationTooltip, isCol and "Expand Full Telemetry HUD" or "Collapse into Compact Micro-Pill")
+        SetTooltipText(InformationTooltip, isCol and "Expand Unified Fissal HUD (Status / Recon / Bid Trail / Zone Nav)" or "Collapse into 396×34 Compact Pill")
     end)
     collapseBtn:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
     end)
 
-    -- 7. Prime Console Button [Console]
+    -- 6. Console / Planner Quick Button [Console]
     local consoleBtn = wm:CreateControl("$(parent)_Console", hud, CT_BUTTON)
-    consoleBtn:SetAnchor(RIGHT, collapseBtn, LEFT, -6, 0)
-    consoleBtn:SetDimensions(68, 18)
-    consoleBtn:SetFont("ZoFontGame")
-    consoleBtn:SetNormalFontColor(0, 1, 0.8, 1)
+    consoleBtn:SetAnchor(RIGHT, collapseBtn, LEFT, -4, 0)
+    consoleBtn:SetDimensions(68, 20)
+    consoleBtn:SetFont("ZoFontGameSmall")
+    consoleBtn:SetNormalFontColor(0, 1, 0.85, 1)
     consoleBtn:SetMouseOverFontColor(1, 0.9, 0.4, 1)
     consoleBtn:SetText("[Console]")
     consoleBtn:SetHandler("OnClicked", function()
         if self.ToggleConsole then
-            self:ToggleConsole()
-        elseif self.ToggleConsoleWindow then
-            self:ToggleConsoleWindow()
+            local mode = self.wayfinderMode or "status"
+            if mode == "bidtrail" then
+                self.bidsSubView = "bidplan"
+                self:ToggleConsole(true)
+                if self.SelectConsoleTab then self:SelectConsoleTab(4) end
+            elseif mode == "speedrun" then
+                self.bidsSubView = "speedrun"
+                self:ToggleConsole(true)
+                if self.SelectConsoleTab then self:SelectConsoleTab(4) end
+            else
+                self:ToggleConsole()
+            end
         end
     end)
     consoleBtn:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Fissal Relay Prime Command Console\nClick to open Overview, MotD Studio, Auditor, Kiosk Recon, Bid Planner, and Auto Ranks.")
+        SetTooltipText(InformationTooltip, "Open Fissal Command Console (jumps straight to Bid Planner or Flip Speedrun when in those HUD modes).")
     end)
     consoleBtn:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
     end)
 
-    -- 7a. Current-Zone Traders Quick-Nav Button [Traders] (stays visible in BOTH expanded and collapsed micro-pill modes!)
-    local tradersBtn = wm:CreateControl("$(parent)_ZoneTradersBtn", hud, CT_BUTTON)
-    tradersBtn:SetAnchor(RIGHT, consoleBtn, LEFT, -4, 0)
-    tradersBtn:SetDimensions(66, 18)
-    tradersBtn:SetFont("ZoFontGameSmall")
-    tradersBtn:SetNormalFontColor(1.0, 0.84, 0.25, 1)
-    tradersBtn:SetMouseOverFontColor(0.35, 1.0, 0.92, 1)
-    tradersBtn:SetText("[Traders]")
-    tradersBtn:SetHandler("OnClicked", function(ctrl)
-        if self.ShowZoneTradersMenu then
-            self:ShowZoneTradersMenu(ctrl)
-        end
-    end)
-    tradersBtn:SetHandler("OnMouseEnter", function(ctrl)
-        InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Current-Zone Traders Quick-Nav\nClick to launch 3D trail guidance to Town, Overland, or Outlaw traders in your current zone.")
-    end)
-    tradersBtn:SetHandler("OnMouseExit", function()
-        ClearTooltip(InformationTooltip)
-    end)
+    -- 7. Header Title (visible when expanded)
+    local title = wm:CreateControl("$(parent)_Title", hud, CT_LABEL)
+    title:SetAnchor(LEFT, icon, RIGHT, 6, 0)
+    title:SetAnchor(RIGHT, consoleBtn, LEFT, -6, 0)
+    title:SetMaxLineCount(1)
+    title:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    title:SetFont("ZoFontGameBold")
+    title:SetText("|cFF9900FISSAL|r |c00FFCCRELAY|r")
+    hud.titleLbl = title
 
-    -- 7b. Micro-Pill Summary Label (visible when collapsed)
+    -- 7b. Compact Pill Summary Label (visible when collapsed)
     local pillLbl = wm:CreateControl("$(parent)_PillSummary", hud, CT_LABEL)
     pillLbl:SetAnchor(LEFT, icon, RIGHT, 6, 0)
-    pillLbl:SetAnchor(RIGHT, tradersBtn, LEFT, -4, 0)
-    pillLbl:SetFont("ZoFontGameBold")
+    pillLbl:SetAnchor(RIGHT, consoleBtn, LEFT, -6, 0)
+    pillLbl:SetMaxLineCount(1)
     pillLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    pillLbl:SetText("|cFF9900◈ Fissal|r • |c00FF00● Ready|r")
+    pillLbl:SetFont("ZoFontGameBold")
+    pillLbl:SetText("|cFF9900Fissal|r • |c00FF00● Ready|r")
     pillLbl:SetHidden(true)
     pillLbl:SetMouseEnabled(true)
     pillLbl:SetHandler("OnMouseUp", function(_, button, upInside)
         if upInside and button == MOUSE_BUTTON_INDEX_LEFT then
+            self:ToggleHUDCollapsed(false)
+        elseif upInside and button == MOUSE_BUTTON_INDEX_RIGHT then
             if self.ToggleConsole then self:ToggleConsole() end
         end
     end)
     pillLbl:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Left-click to open Fissal Command Console • Click [+] to expand HUD.")
+        SetTooltipText(InformationTooltip, "Left-click to expand HUD • Right-click to open Fissal Command Console.")
     end)
     pillLbl:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
-    -- 8. Header Divider Line
+    -- 8. Unified 4-Mode Tab Strip: [Status] | [Recon] | [Bid Trail] | [Zone Nav]
+    local modeBar = wm:CreateControl("$(parent)_ModeBar", hud, CT_CONTROL)
+    modeBar:SetAnchor(TOPLEFT, hud, TOPLEFT, 10, 32)
+    modeBar:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -10, 32)
+    modeBar:SetHeight(22)
+    hud.modeBar = modeBar
+
+    local modeSpecs = {
+        { id = "status",   label = "Status",    width = 82, tip = "Live sales ingest, LibHistoire link status, kiosk coverage, and bump telemetry." },
+        { id = "speedrun", label = "Recon",     width = 86, tip = "Reset-night Data Recon / Hire Mode speedrun checklist & 3D trail guidance." },
+        { id = "bidtrail", label = "Bid Trail", width = 96, tip = "Guided weekly trader bidding route with auto-port & 1-Click Co-Pilot." },
+        { id = "zonenav",  label = "Zone Nav",  width = 96, tip = "3D breadcrumb trail to Town, Overland, or Outlaw traders in your current zone." },
+    }
+    hud.modeBtns = {}
+    local prevTab = nil
+    for _, ms in ipairs(modeSpecs) do
+        local mb = wm:CreateControl("$(parent)_Mode_" .. ms.id, modeBar, CT_BUTTON)
+        if not prevTab then
+            mb:SetAnchor(LEFT, modeBar, LEFT, 0, 0)
+        else
+            mb:SetAnchor(LEFT, prevTab, RIGHT, 5, 0)
+        end
+        mb:SetDimensions(ms.width, 20)
+        mb:SetFont("ZoFontGameSmall")
+        mb:SetText(ms.label)
+        if self.StyleTactileButton then
+            self:StyleTactileButton(mb, {
+                tooltipTitle = ms.label,
+                tooltipText = ms.tip,
+            })
+        end
+        mb:SetHandler("OnClicked", function(ctrl)
+            if self.SetWayfinderMode then
+                self:SetWayfinderMode(ms.id, true)
+            else
+                self.wayfinderMode = ms.id
+                self:ApplyHudCollapsedState()
+                self:UpdateHUD()
+            end
+            if ms.id == "zonenav" and not self.zoneNavTarget and self.ShowZoneTradersMenu then
+                self:ShowZoneTradersMenu(ctrl)
+            end
+        end)
+        hud.modeBtns[ms.id] = mb
+        prevTab = mb
+    end
+
+    -- 8b. Header Divider Line below Mode Tabs
     local divider = wm:CreateControl("$(parent)_Div1", hud, CT_TEXTURE)
-    divider:SetAnchor(TOPLEFT, hud, TOPLEFT, 8, 31)
-    divider:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -8, 31)
+    divider:SetAnchor(TOPLEFT, hud, TOPLEFT, 8, 56)
+    divider:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -8, 56)
     divider:SetHeight(1)
     divider:SetColor(0.8, 0.5, 0.1, 0.4)
+    hud.divider = divider
 
-    self.hudExpandedControls = { title, consoleBtn, divider }
+    -- 9. Dual Content Panes (Status Telemetry Pane vs Wayfinder Navigation Pane)
+    local statusPane = wm:CreateControl("$(parent)_StatusPane", hud, CT_CONTROL)
+    statusPane:SetAnchor(TOPLEFT, hud, TOPLEFT, 0, 58)
+    statusPane:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, 0, 0)
+    hud.statusPane = statusPane
 
-    -- 9. Telemetry Meter Rows (Enlarged with ZoFontGame & ZoFontGameBold)
+    local wayfinderPane = wm:CreateControl("$(parent)_WayfinderPane", hud, CT_CONTROL)
+    wayfinderPane:SetAnchor(TOPLEFT, hud, TOPLEFT, 0, 58)
+    wayfinderPane:SetAnchor(BOTTOMRIGHT, hud, BOTTOMRIGHT, 0, 0)
+    wayfinderPane:SetHidden(true)
+    hud.wayfinderPane = wayfinderPane
+
+    self.hudExpandedControls = { title, modeBar, divider }
+
+    -- 9b. Telemetry Meter Rows inside statusPane (1-line guarded)
     local function CreateMeterRow(name, labelText, yOffset)
-        local lbl = wm:CreateControl("$(parent)_" .. name .. "_Lbl", hud, CT_LABEL)
-        lbl:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, yOffset)
+        local lbl = wm:CreateControl("$(parent)_" .. name .. "_Lbl", statusPane, CT_LABEL)
+        lbl:SetAnchor(TOPLEFT, statusPane, TOPLEFT, 12, yOffset)
+        lbl:SetMaxLineCount(1)
         lbl:SetFont("ZoFontGame")
         lbl:SetColor(0.75, 0.75, 0.75, 1)
         lbl:SetText(labelText)
 
-        local val = wm:CreateControl("$(parent)_" .. name .. "_Val", hud, CT_LABEL)
-        val:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, yOffset)
+        local val = wm:CreateControl("$(parent)_" .. name .. "_Val", statusPane, CT_LABEL)
+        val:SetAnchor(TOPRIGHT, statusPane, TOPRIGHT, -12, yOffset)
+        val:SetWidth(246)
+        val:SetMaxLineCount(1)
         val:SetFont("ZoFontGameBold")
         val:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
         val:SetText("--")
-        val:SetWidth(235)
         val:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
 
-        table.insert(self.hudExpandedControls, lbl)
-        table.insert(self.hudExpandedControls, val)
         return lbl, val
     end
 
-    local _salesLbl,  _salesVal  = CreateMeterRow("Sales",   "Sales Ingest:",     36)
-    local _syncLbl,   _syncVal   = CreateMeterRow("Sync",    "History Sync:",     59)
-    local _kiosksLbl, _kiosksVal = CreateMeterRow("Kiosks",  "Kiosks & Bids:",    82)
-    local _rosterLbl, _rosterVal = CreateMeterRow("Rosters", "Roster & Dues:",    105)
-    local _readyLbl,  _readyVal  = CreateMeterRow("Ready",   "Upload Status:",    128)
+    local _salesLbl,  _salesVal  = CreateMeterRow("Sales",   "Sales Ingest:",     6)
+    local _syncLbl,   _syncVal   = CreateMeterRow("Sync",    "History Sync:",     28)
+    local _kiosksLbl, _kiosksVal = CreateMeterRow("Kiosks",  "Kiosks & Bids:",    50)
+    local _rosterLbl, _rosterVal = CreateMeterRow("Rosters", "Roster & Dues:",    72)
+    local _readyLbl,  _readyVal  = CreateMeterRow("Ready",   "Upload Status:",    94)
 
     self.hudElements = {
         title       = title,
         consoleBtn  = consoleBtn,
-        tradersBtn  = tradersBtn,
         collapseBtn = collapseBtn,
         pillLbl     = pillLbl,
         salesVal    = _salesVal,
@@ -405,7 +551,7 @@ function FR:CreateHUD()
     end
 
     -- 10. Last Bump Meter Row (6th telemetry row)
-    local _bumpLbl, _bumpVal = CreateMeterRow("Bump", "Last Bump:", 151)
+    local _bumpLbl, _bumpVal = CreateMeterRow("Bump", "Last Bump:", 116)
     self.hudElements.bumpVal = _bumpVal
 
     local bumpLbl = _bumpLbl
@@ -473,7 +619,7 @@ function FR:CreateHUD()
     end
 
     -- 10b. Kiosk Sweep Meter Row (7th telemetry row)
-    local _sweepLbl, _sweepVal = CreateMeterRow("Sweep", "Kiosk Sweep:", 174)
+    local _sweepLbl, _sweepVal = CreateMeterRow("Sweep", "Kiosk Sweep:", 138)
     self.hudElements.sweepVal = _sweepVal
 
     local function ShowKioskSweepTooltip(ctrl)
@@ -580,10 +726,10 @@ function FR:CreateHUD()
         end
     end
 
-    -- 10c. Kiosk Coverage / Sweep Visual Progress Bar (4px burnished-brass bar)
-    local sweepProgTrack = wm:CreateControl("$(parent)_SweepProgTrack", hud, CT_BACKDROP)
-    sweepProgTrack:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 196)
-    sweepProgTrack:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 196)
+    -- 10c. Kiosk Coverage / Sweep Visual Progress Bar (4px burnished-brass bar inside statusPane)
+    local sweepProgTrack = wm:CreateControl("$(parent)_SweepProgTrack", statusPane, CT_BACKDROP)
+    sweepProgTrack:SetAnchor(TOPLEFT, statusPane, TOPLEFT, 12, 162)
+    sweepProgTrack:SetAnchor(TOPRIGHT, statusPane, TOPRIGHT, -12, 162)
     sweepProgTrack:SetHeight(4)
     sweepProgTrack:SetCenterColor(0.08, 0.08, 0.12, 0.90)
     sweepProgTrack:SetEdgeColor(0.45, 0.32, 0.10, 0.65)
@@ -596,28 +742,39 @@ function FR:CreateHUD()
 
     self.hudElements.sweepProgTrack = sweepProgTrack
     self.hudElements.sweepProgFill  = sweepProgFill
-    table.insert(self.hudExpandedControls, sweepProgTrack)
 
     -- 11. Bottom Divider Line
-    local divider2 = wm:CreateControl("$(parent)_Div2", hud, CT_TEXTURE)
-    divider2:SetAnchor(TOPLEFT, hud, TOPLEFT, 8, 204)
-    divider2:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -8, 204)
+    local divider2 = wm:CreateControl("$(parent)_Div2", statusPane, CT_TEXTURE)
+    divider2:SetAnchor(TOPLEFT, statusPane, TOPLEFT, 8, 174)
+    divider2:SetAnchor(TOPRIGHT, statusPane, TOPRIGHT, -8, 174)
     divider2:SetHeight(1)
     divider2:SetColor(0.3, 0.3, 0.35, 0.4)
-    table.insert(self.hudExpandedControls, divider2)
 
-    -- 12. Footer Heartbeat & Status Indicator
-    local footer = wm:CreateControl("$(parent)_Footer", hud, CT_LABEL)
-    footer:SetAnchor(TOPLEFT, hud, TOPLEFT, 12, 211)
-    footer:SetAnchor(TOPRIGHT, hud, TOPRIGHT, -12, 211)
+    -- 12. Footer Heartbeat & Status Indicator (1-line guarded)
+    local footer = wm:CreateControl("$(parent)_Footer", statusPane, CT_LABEL)
+    footer:SetAnchor(TOPLEFT, statusPane, TOPLEFT, 12, 182)
+    footer:SetAnchor(TOPRIGHT, statusPane, TOPRIGHT, -12, 182)
+    footer:SetMaxLineCount(1)
+    footer:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     footer:SetFont("ZoFontGameSmall")
     footer:SetText("|c00FF00●|r Courier Ready • LibHistoire: Auto • /fissal")
     self.hudElements.footer = footer
-    table.insert(self.hudExpandedControls, footer)
 
-    -- 12. Scene Fragment Setup (Fades during menus / loading screens)
+    -- 12b. Single Unified Reference + Scene Fragment strictly on HUD_SCENE & HUD_UI_SCENE
     self.hud = hud
+    self.speedrunHud = hud
+    self.wayfinderMode = self.wayfinderMode or "status"
+    if self.BuildUnifiedWayfinderPane then
+        self:BuildUnifiedWayfinderPane(hud)
+    end
+
     self.hudFragment = ZO_HUDFadeSceneFragment:New(hud)
+    if self.hudFragment.SetConditional then
+        self.hudFragment:SetConditional(function()
+            return self:ShouldShowUnifiedHud()
+        end)
+    end
+    self.speedrunHudFragment = self.hudFragment
 
     -- Default HUD visibility: auto-show for Redfur officers, stay hidden for regular members unless manually toggled
     if not self.savedVars.settings.showHudConfigured then
@@ -626,16 +783,48 @@ function FR:CreateHUD()
     end
 
     self:ApplyHudCollapsedState()
+    self:RefreshUnifiedHudFragment()
 
-    if self.savedVars.settings.showHud then
-        SafeAddFragment(HUD_SCENE, self.hudFragment)
-        SafeAddFragment(HUD_UI_SCENE, self.hudFragment)
-        local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
-            or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
-        hud:SetHidden(not inHudScene)
-    else
-        hud:SetHidden(true)
+    -- Combat Auto-Hide: hide Unified HUD + all 7 3D Wayfinder markers during combat, restore on combat exit
+    if not self._unifiedCombatHookRegistered and EVENT_PLAYER_COMBAT_STATE then
+        self._unifiedCombatHookRegistered = true
+        EVENT_MANAGER:RegisterForEvent("FissalRelay_UnifiedHudCombat", EVENT_PLAYER_COMBAT_STATE, function(_, inCombat)
+            self._inCombatHudHidden = (inCombat == true)
+            if inCombat then
+                if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
+                if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
+                self:RefreshUnifiedHudFragment()
+            else
+                self:RefreshUnifiedHudFragment()
+                local mode = self.wayfinderMode or "status"
+                if self.hud and not self.hud:IsHidden() then
+                    if mode == "status" then
+                        self:UpdateHUD()
+                    else
+                        if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+                        if self.StartSpeedrunGPSLoop then self:StartSpeedrunGPSLoop() end
+                    end
+                end
+            end
+        end)
     end
+
+    hud:SetHandler("OnEffectivelyShown", function()
+        local mode = self.wayfinderMode or "status"
+        if mode == "status" then
+            self:UpdateHUD()
+            if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
+        else
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD() end
+            if not self._inCombatHudHidden and self.StartSpeedrunGPSLoop then
+                self:StartSpeedrunGPSLoop()
+            end
+        end
+    end)
+    hud:SetHandler("OnEffectivelyHidden", function()
+        if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
+        if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
+    end)
 
     -- 13. Event-Driven Refresh (1.0s when dirty/sweeping/syncing, 15.0s when idle)
     local lastTick = 0
@@ -643,16 +832,16 @@ function FR:CreateHUD()
         local isActiveWork = FR._hudDirty
             or (FR.kioskSweepState and FR.kioskSweepState.active)
             or FR._hudHasPendingSync
-        local interval
-        if isActiveWork then
-            interval = (IsUnitInCombat and IsUnitInCombat("player")) and 3.0 or 1.0
-        else
-            interval = 15.0
-        end
+        local interval = isActiveWork and 1.0 or 15.0
         if currentTime - lastTick >= interval then
             lastTick = currentTime
             FR._hudDirty = false
-            FR:UpdateHUD()
+            local mode = FR.wayfinderMode or "status"
+            if mode == "status" or (FR.savedVars and FR.savedVars.settings and FR.savedVars.settings.hudCollapsed) then
+                FR:UpdateHUD()
+            elseif FR.UpdateWayfinderHUD then
+                FR:UpdateWayfinderHUD(true)
+            end
         end
     end)
 
@@ -662,24 +851,26 @@ end
 function FR:ApplyHudCollapsedState()
     if not self.hud or not self.hudElements then return end
     local collapsed = (self.savedVars and self.savedVars.settings and self.savedVars.settings.hudCollapsed) == true
+    local mode = self.wayfinderMode or "status"
+    local isStatus = (mode == "status")
+
     for _, ctrl in ipairs(self.hudExpandedControls or {}) do
         ctrl:SetHidden(collapsed)
+    end
+    if self.hud.statusPane then
+        self.hud.statusPane:SetHidden(collapsed or (not isStatus))
+    end
+    if self.hud.wayfinderPane then
+        self.hud.wayfinderPane:SetHidden(collapsed or isStatus)
     end
     if self.hudElements.pillLbl then
         self.hudElements.pillLbl:SetHidden(not collapsed)
     end
     if self.hudElements.collapseBtn then
-        self.hudElements.collapseBtn:SetText(collapsed and "+" or "–")
+        self.hudElements.collapseBtn:SetText(collapsed and "▾" or "▴")
     end
-    if self.hudElements.tradersBtn then
-        self.hudElements.tradersBtn:ClearAnchors()
-        if collapsed and self.hudElements.collapseBtn then
-            self.hudElements.tradersBtn:SetAnchor(RIGHT, self.hudElements.collapseBtn, LEFT, -4, 0)
-        elseif self.hudElements.consoleBtn then
-            self.hudElements.tradersBtn:SetAnchor(RIGHT, self.hudElements.consoleBtn, LEFT, -4, 0)
-        end
-    end
-    self.hud:SetDimensions(collapsed and 356 or 380, collapsed and 32 or 248)
+    self.hud:SetDimensions(UNIFIED_HUD_WIDTH, collapsed and UNIFIED_HUD_COLLAPSED_H or UNIFIED_HUD_EXPANDED_H)
+    self:UpdateUnifiedModeTabStyles()
 end
 
 function FR:ToggleHUDCollapsed(collapsed)
@@ -689,7 +880,11 @@ function FR:ToggleHUDCollapsed(collapsed)
     end
     self.savedVars.settings.hudCollapsed = collapsed
     self:ApplyHudCollapsedState()
-    self:UpdateHUD()
+    if (self.wayfinderMode or "status") == "status" or collapsed then
+        self:UpdateHUD()
+    elseif self.UpdateWayfinderHUD then
+        self:UpdateWayfinderHUD(true)
+    end
 end
 
 function FR:UpdateHUD()
@@ -747,20 +942,34 @@ function FR:UpdateHUD()
     self.hudElements.kiosksVal:SetText(string.format("|c00FF00%d|r owned • |c00FFCC%d/%d|r wk • |cFFD700%d|r bids",
         ownedCount, weekKiosks, totalDir, bidCount))
 
-    -- Update Collapsed Micro-Pill Summary if present
+    -- Update Collapsed Micro-Pill Summary if present (reflects active HUD mode cleanly)
     if self.hudElements.pillLbl then
-        local linkPill
-        if kt and kt.active then
-            linkPill = "|cFFD700⟳ Sweeping|r"
-        elseif pendingEvents > 0 or requesting > 0 then
-            linkPill = string.format("|cFFCC00⟳ %d/%d|r", linked, totalCats)
-        elseif linked > 0 and linked == totalCats then
-            linkPill = "|c00FF00● Linked|r"
+        local mode = self.wayfinderMode or "status"
+        if mode == "bidtrail" then
+            local bStats = self.bidTrailStats or { placed = 0, total = 0 }
+            self.hudElements.pillLbl:SetText(string.format("|cFFD700Bid Trail|r • |c59E08A%d/%d|r Placed",
+                bStats.placed or 0, bStats.total or 0))
+        elseif mode == "speedrun" then
+            local srStats = self.speedrunStats or {}
+            self.hudElements.pillLbl:SetText(string.format("|c59E08ARecon|r • |c00FFCC%d/%d|r • |cFFD700%d|r Stops",
+                srStats.verifiedWeekCount or weekKiosks, totalDir, srStats.hubCount or 0))
+        elseif mode == "zonenav" then
+            local tgtName = (self.zoneNavTarget and (self.zoneNavTarget.trader or self.zoneNavTarget.city)) or "Pick Trader"
+            self.hudElements.pillLbl:SetText(string.format("|c00FFCCZone Nav|r • |cFFFFFF%s|r", tgtName))
         else
-            linkPill = string.format("|c00FFCC● %d/%d|r", linked, totalCats)
+            local linkPill
+            if kt and kt.active then
+                linkPill = "|cFFD700⟳ Sweeping|r"
+            elseif pendingEvents > 0 or requesting > 0 then
+                linkPill = string.format("|cFFCC00⟳ %d/%d|r", linked, totalCats)
+            elseif linked > 0 and linked == totalCats then
+                linkPill = "|c00FF00● Linked|r"
+            else
+                linkPill = string.format("|c00FFCC● %d/%d|r", linked, totalCats)
+            end
+            self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r • %s • |c00FFCC%d/%d|r",
+                linkPill, weekKiosks, totalDir))
         end
-        self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r • %s • |c00FFCC%d/%d|r Kiosks",
-            linkPill, weekKiosks, totalDir))
     end
 
     -- 3b. Last Bump Time & Impact Telemetry
@@ -895,23 +1104,23 @@ function FR:ToggleHUD(show)
 
     if self.hud then
         if show then
-            SafeAddFragment(HUD_SCENE, self.hudFragment)
-            SafeAddFragment(HUD_UI_SCENE, self.hudFragment)
-            local inHudScene = (not SCENE_MANAGER or not SCENE_MANAGER.IsShowing)
-                or SCENE_MANAGER:IsShowing("hud") or SCENE_MANAGER:IsShowing("hudui")
-            if inHudScene then
-                self.hud:SetHidden(false)
-                self:UpdateHUD()
-            else
-                -- Do not force visible on top of Settings / Game Menu; fragment will reveal on return to HUD
-                self.hud:SetHidden(true)
+            self._speedrunHudEnabled = ((self.wayfinderMode or "status") ~= "status")
+            self:ApplyHudCollapsedState()
+            self:RefreshUnifiedHudFragment()
+            if not self.hud:IsHidden() then
+                if (self.wayfinderMode or "status") == "status" then
+                    self:UpdateHUD()
+                elseif self.UpdateWayfinderHUD then
+                    self:UpdateWayfinderHUD()
+                end
             end
-            self.PrintChat("Status HUD |c00FF00shown|r. Drag anywhere to reposition.")
+            self.PrintChat("Unified Fissal HUD |c00FF00shown|r. Drag anywhere to reposition.")
         else
-            SafeRemoveFragment(HUD_SCENE, self.hudFragment)
-            SafeRemoveFragment(HUD_UI_SCENE, self.hudFragment)
-            self.hud:SetHidden(true)
-            self.PrintChat("Status HUD |cFF5555hidden|r. (Type /fissal ui to restore)")
+            self._speedrunHudEnabled = false
+            if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
+            if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
+            self:RefreshUnifiedHudFragment()
+            self.PrintChat("Unified Fissal HUD |cFF5555hidden|r. (Type /fissal ui to restore)")
         end
     end
 end
@@ -929,7 +1138,8 @@ function FR:ResetHUDPosition()
             x = self.hud:GetLeft(),
             y = self.hud:GetTop(),
         }
-        self.PrintChat("Status HUD position reset to top right.")
+        self.savedVars.settings.speedrunHudPos = { x = 0, y = 0 }
+        self.PrintChat("Unified HUD position reset to top right.")
         self:UpdateHUD()
     end
 end
@@ -957,15 +1167,15 @@ function FR:CreateBumperUI()
     -- Initially hidden so it doesn't pop up on login/world entry
     bumper:SetHidden(true)
 
-    -- Anchor: Default to left of Guild Store (ZO_TradingHouse)
+    -- Anchor: Default cleanly to outer-left edge of ZO_TradingHouse (never covering prices, gold, or keybind strip)
     local pos = self.savedVars.settings.bumperPos
     bumper:ClearAnchors()
     if pos and pos.x and pos.y and (pos.x ~= 0 or pos.y ~= 0) then
         bumper:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, pos.x, pos.y)
     elseif ZO_TradingHouse then
-        bumper:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -15, 60)
+        bumper:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -16, 48)
     else
-        bumper:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 80, 120)
+        bumper:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 120)
     end
 
     bumper:SetHandler("OnMoveStop", function(control)
@@ -1026,6 +1236,9 @@ function FR:CreateBumperUI()
     -- 8. Subtitle
     local subtitle = wm:CreateControl("$(parent)_Subtitle", bumper, CT_LABEL)
     subtitle:SetAnchor(TOPLEFT, bumper, TOPLEFT, 12, 34)
+    subtitle:SetAnchor(TOPRIGHT, bumper, TOPRIGHT, -12, 34)
+    subtitle:SetMaxLineCount(1)
+    subtitle:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     subtitle:SetFont("ZoFontGameSmall")
     subtitle:SetColor(0.8, 0.8, 0.8, 1)
     subtitle:SetText("Select guilds to bump to TamrielTradeCentre:")
@@ -1056,6 +1269,7 @@ function FR:CreateBumperUI()
         local nameLbl = wm:CreateControl("$(parent)_Name", row, CT_LABEL)
         nameLbl:SetAnchor(LEFT, checkBtn, RIGHT, 6, 0)
         nameLbl:SetAnchor(RIGHT, kioskBadge, LEFT, -6, 0)
+        nameLbl:SetMaxLineCount(1)
         nameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         nameLbl:SetFont("ZoFontGame")
         nameLbl:SetText("--")
@@ -1097,6 +1311,8 @@ function FR:CreateBumperUI()
     statusLbl:SetAnchor(TOPLEFT, bumper, TOPLEFT, 12, 173)
     statusLbl:SetAnchor(TOPRIGHT, bumper, TOPRIGHT, -12, 173)
     statusLbl:SetHeight(17)
+    statusLbl:SetMaxLineCount(1)
+    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     statusLbl:SetFont("ZoFontGameSmall")
     statusLbl:SetText("Ready to bump.")
     self.bumperStatusText = statusLbl
@@ -1304,31 +1520,43 @@ function FR:CreateBumperUI()
     end)
     self.bumperReloadBtn = nil  -- no longer a standalone button (H7)
 
-    -- 18. Guild Store Scene Integration (Only visible when store opens, or toggled)
+    -- 18. Guild Store Scene Fragment Integration (ZO_HUDFadeSceneFragment strictly on TRADING_HOUSE_SCENE)
     if self.ApplyPopupDrawOrder then
         self:ApplyPopupDrawOrder(bumper, DT_HIGH, 75)
     end
     self.bumperWindow = bumper
 
+    if ZO_HUDFadeSceneFragment then
+        self.bumperFragment = ZO_HUDFadeSceneFragment:New(bumper)
+        if self.bumperFragment.SetConditional then
+            self.bumperFragment:SetConditional(function()
+                if self._bumperManualPreview == true then return true end
+                return self.savedVars and self.savedVars.settings
+                    and self.savedVars.settings.showBumper == true
+                    and TamrielTradeCentre ~= nil
+            end)
+        end
+    end
+
     if TRADING_HOUSE_SCENE then
+        if self.bumperFragment then
+            SafeAddFragment(TRADING_HOUSE_SCENE, self.bumperFragment)
+        end
         TRADING_HOUSE_SCENE:RegisterCallback("StateChange", function(oldState, newState)
             if newState == SCENE_SHOWING then
-                if self.savedVars.settings.showBumper and TamrielTradeCentre ~= nil then
+                if self._bumperManualPreview or (self.savedVars.settings.showBumper and TamrielTradeCentre ~= nil) then
                     local curPos = self.savedVars.settings.bumperPos
                     if not (curPos and (curPos.x ~= 0 or curPos.y ~= 0)) and ZO_TradingHouse then
                         self.bumperWindow:ClearAnchors()
-                        self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -15, 60)
+                        self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -16, 48)
                     end
-                    self.bumperWindow:SetHidden(false)
                     if self.ApplyPopupDrawOrder then
                         self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, 75)
-                    end
-                    if self.bumperWindow.BringWindowToTop then
-                        self.bumperWindow:BringWindowToTop()
                     end
                     self:UpdateBumperUI()
                 end
             elseif newState == SCENE_HIDING or newState == SCENE_HIDDEN then
+                self._bumperManualPreview = false
                 if self.isBumping or self.isWaitingForLibHistoireReload then
                     self:CancelBump("Guild Store closed")
                 end
@@ -1496,6 +1724,10 @@ function FR:ToggleBumperUI(show)
         show = self.bumperWindow:IsHidden()
     end
 
+    self._bumperManualPreview = (show == true)
+    if self.bumperFragment and self.bumperFragment.Refresh then
+        pcall(function() self.bumperFragment:Refresh() end)
+    end
     self.bumperWindow:SetHidden(not show)
     if show then
         if self.ApplyPopupDrawOrder then
@@ -1517,12 +1749,12 @@ function FR:ResetBumperPosition()
     if self.bumperWindow then
         self.bumperWindow:ClearAnchors()
         if ZO_TradingHouse then
-            self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -15, 60)
+            self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -16, 48)
         else
-            self.bumperWindow:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 80, 120)
+            self.bumperWindow:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 120)
         end
         self.savedVars.settings.bumperPos = { x = 0, y = 0 }
-        self.PrintChat("Bumper position reset to default (docked to Guild Store).")
+        self.PrintChat("Bumper position reset to default (outer-left of Guild Store).")
     end
 end
 

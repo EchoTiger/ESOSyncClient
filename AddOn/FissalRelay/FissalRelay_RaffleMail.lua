@@ -421,7 +421,8 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     end
 
     local currentMotD = GetGuildMotD(guildId) or ""
-    local MAX_CHARS = MAX_GUILD_MOTD_LENGTH or 2048
+    local MAX_MOTD_BYTES = 1024
+    local MAX_CHARS = math.min(MAX_GUILD_MOTD_LENGTH or MAX_MOTD_BYTES, MAX_MOTD_BYTES)
     local resolved = verifiedResolved
 
     if not (skipConfirm and type(resolved) == "string" and resolved ~= "") then
@@ -452,24 +453,48 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
         end
         resolved = resVal
 
-        -- Auto-balance unclosed color tags (stripping escaped || pipes first)
-        local unescaped = string.gsub(resolved, "||", "")
-        local _, colorStarts = string.gsub(unescaped, "|c", "")
-        local _, colorEnds = string.gsub(unescaped, "|r", "")
-        if colorStarts > colorEnds then
-            local trailing = #string.match(resolved, "|*$")
+        -- Auto-balance non-nested ESO color tags (at most 1 trailing |r)
+        if self.BalanceEsoColorTags then
+            resolved = self.BalanceEsoColorTags(resolved)
+        else
+            local inColor = false
+            local i, len = 1, #resolved
+            while i <= len do
+                if string.sub(resolved, i, i) == "|" then
+                    local nxt = string.sub(resolved, i + 1, i + 1)
+                    if nxt == "|" then
+                        i = i + 2
+                    elseif (nxt == "c" or nxt == "C") and string.match(string.sub(resolved, i + 2, i + 7), "^%x%x%x%x%x%x$") then
+                        inColor = true
+                        i = i + 8
+                    elseif nxt == "r" or nxt == "R" then
+                        inColor = false
+                        i = i + 2
+                    else
+                        i = i + 1
+                    end
+                else
+                    i = i + 1
+                end
+            end
+            local trailing = #(string.match(resolved, "|*$") or "")
             if trailing % 2 == 1 then
                 resolved = string.sub(resolved, 1, -2)
             end
-            resolved = resolved .. string.rep("|r", colorStarts - colorEnds)
+            if inColor then
+                resolved = resolved .. "|r"
+            end
         end
     end
 
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
     local byteCount = #resolved
 
-    if charCount > MAX_CHARS or byteCount > MAX_CHARS then
-        resolved = self:TruncateUtf8(resolved, MAX_CHARS)
+    if charCount > MAX_CHARS or byteCount > MAX_MOTD_BYTES then
+        resolved = self:TruncateUtf8(resolved, MAX_MOTD_BYTES)
+        if self.BalanceEsoColorTags then
+            resolved = self.BalanceEsoColorTags(resolved)
+        end
         charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
         byteCount = #resolved
     end
@@ -515,7 +540,9 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     end
 
     SetGuildMotD(guildId, resolved)
-    PlaySound(SOUNDS.GUILD_ROSTER_ADDED or SOUNDS.NOTE_SAVED)
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and (SOUNDS.GUILD_ROSTER_ADDED or SOUNDS.NOTE_SAVED))
+    end
     self.PrintChat(string.format("✓ |c59E08AMotD updated for %s!|r (%d chars, %d bytes)", guildName, charCount, byteCount))
     if self.raffleMailStatusLabel then
         self.raffleMailStatusLabel:SetText(string.format("|c59E08AMotD updated for %s!|r", guildName))
@@ -668,7 +695,7 @@ function FR:ResetMailComposeForm()
     self._lastQueuedMailCOD = 0
 end
 
-function FR:AutoFillRaffleMail(guildKey, winner, weekData)
+function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
     if not winner or not winner.name or not winner.prize then return end
     if not IsRaffleGuildSafe(guildKey) then
         self.PrintChat("|cFF5555[Error]|r Raffle payouts are only enabled for Redfur Trading Post and Redfur Dealers.")
@@ -679,10 +706,29 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData)
         return
     end
 
+    -- Verify ESO's native mailSend scene is open BEFORE clearing or queuing gold attachments
+    if SCENE_MANAGER and not SCENE_MANAGER:IsShowing("mailSend") then
+        local retries = tonumber(_retryCount) or 0
+        if retries < 1 then
+            SCENE_MANAGER:Show("mailSend")
+            zo_callLater(function()
+                self:AutoFillRaffleMail(guildKey, winner, weekData, retries + 1)
+            end, 180)
+            return
+        else
+            self.PrintChat("|cFF5555[Blocked]|r Mail Send window could not be opened — open ESO Mail first before staging prize gold.")
+            if self.raffleMailStatusLabel then
+                self.raffleMailStatusLabel:SetText("|cFF5555Blocked:|r Open ESO Mail Send tab first")
+            end
+            if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
+            return
+        end
+    end
+
     local prize = math.floor(tonumber(winner.prize) or 0)
     if prize <= 0 then
         self.PrintChat("|cFF5555[Error]|r Invalid raffle prize amount (must be > 0g). Aborting auto-fill.")
-        PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
         return
     end
 
@@ -712,7 +758,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData)
                 ZO_CommaDelimitNumber(prize), ZO_CommaDelimitNumber(carriedGold)
             ))
         end
-        PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
         return
     end
 
@@ -780,7 +826,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData)
         if self.raffleMailStatusLabel then
             self.raffleMailStatusLabel:SetText("|cFF5555Gold verification failed — mail cleared!|r")
         end
-        PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
         return
     end
 
@@ -809,7 +855,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData)
     end
 
     if self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMail and self.savedVars.settings.raffleMail.soundEffects then
-        PlaySound(SOUNDS.LOCKPICKING_UNLOCKED)
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED) end
     end
 
     self.PrintChat(string.format(
@@ -907,7 +953,9 @@ local function OnMailSendSuccess()
         ))
     end
 
-    PlaySound(SOUNDS.MAIL_SENT)
+    if FR.PlayFissalSound then
+        FR:PlayFissalSound(SOUNDS and SOUNDS.MAIL_SENT)
+    end
 end
 
 local function OnMailSendFailed()
@@ -929,6 +977,13 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
         self.PrintChat("|cFFCC00[Mail Notice]|r Switch out of Gamepad UI mode before staging inactivity warning mail.")
         return
     end
+    self._auditMailDispatchActive = true
+    if self.consoleWindow and not self.consoleWindow:IsHidden() and self.ToggleConsole then
+        self:ToggleConsole(false)
+    end
+    if self.raffleMailWindow and not self.raffleMailWindow:IsHidden() then
+        self.raffleMailWindow:SetHidden(true)
+    end
     self.stagedRaffleWinner = nil
     self._lastOutgoingMailTo = memberName
     self._lastQueuedMailGold = 0
@@ -939,6 +994,12 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
     if SCENE_MANAGER and not SCENE_MANAGER:IsShowing("mailSend") then
         SCENE_MANAGER:Show("mailSend")
     end
+
+    zo_callLater(function()
+        if not SCENE_MANAGER or not SCENE_MANAGER:IsShowing("mailSend") then
+            self._auditMailDispatchActive = false
+        end
+    end, 4000)
 
     zo_callLater(function()
         if IsInGamepadPreferredMode and IsInGamepadPreferredMode() then return end
@@ -984,16 +1045,17 @@ function FR:CreateRaffleMailUI()
     self.currentRaffleGuild = "post"
     self:EnsureRaffleState()
 
-    -- 1. Main TopLevelWindow
+    -- 1. Main TopLevelWindow (DL_CONTROLS so InformationTooltip always renders above)
     local win = wm:CreateTopLevelWindow("FissalRelay_RaffleMailWindow")
     win:SetDimensions(520, 500)
     win:SetClampedToScreen(true)
     win:SetMouseEnabled(true)
     win:SetMovable(true)
-    win:SetDrawLayer(DL_OVERLAY)
+    win:SetDrawLayer(DL_CONTROLS)
     win:SetDrawTier(DT_HIGH)
     win:SetDrawLevel(80)
     win:SetHidden(true)
+    if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
 
     -- Anchor restoration or default docking next to ZO_MailSend
     local pos = self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMailPos
@@ -1140,6 +1202,9 @@ function FR:CreateRaffleMailUI()
 
     local sumWeekLbl = wm:CreateControl("$(parent)_Week", summaryBanner, CT_LABEL)
     sumWeekLbl:SetAnchor(LEFT, prevWeekBtn, RIGHT, 6, 0)
+    sumWeekLbl:SetWidth(148)
+    sumWeekLbl:SetMaxLineCount(1)
+    sumWeekLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     sumWeekLbl:SetFont("ZoFontGameBold")
     sumWeekLbl:SetText("|c00FFCCWeek:|r |cFFFFFF--|r")
 
@@ -1152,8 +1217,18 @@ function FR:CreateRaffleMailUI()
     nextWeekBtn:SetMouseOverFontColor(1, 0.9, 0.4, 1)
     nextWeekBtn:SetDisabledFontColor(0.35, 0.35, 0.35, 1)
 
+    -- Mode toggle button: Official Discord vs Local Addon Roll (created before sumSyncLbl so sumSyncLbl right-bounds cleanly)
+    local sourceBtn = wm:CreateControl("$(parent)_SourceBtn", summaryBanner, CT_BUTTON)
+    sourceBtn:SetAnchor(TOPRIGHT, summaryBanner, TOPRIGHT, -8, 8)
+    sourceBtn:SetDimensions(116, 22)
+    sourceBtn:SetFont("ZoFontGameSmall")
+    sourceBtn:SetText("[Official Ledger]")
+
     local sumSyncLbl = wm:CreateControl("$(parent)_SyncBadge", summaryBanner, CT_LABEL)
-    sumSyncLbl:SetAnchor(LEFT, nextWeekBtn, RIGHT, 8, 0)
+    sumSyncLbl:SetAnchor(LEFT, nextWeekBtn, RIGHT, 6, 0)
+    sumSyncLbl:SetAnchor(RIGHT, sourceBtn, LEFT, -6, 0)
+    sumSyncLbl:SetMaxLineCount(1)
+    sumSyncLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     sumSyncLbl:SetFont("ZoFontGameSmall")
     sumSyncLbl:SetText("|c59E08A[SYNCED ✓]|r")
     sumSyncLbl:SetMouseEnabled(true)
@@ -1184,13 +1259,6 @@ function FR:CreateRaffleMailUI()
         SetTooltipText(InformationTooltip, "Step forward toward current live raffle week.")
     end)
     nextWeekBtn:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
-
-    -- Mode toggle button: Official Discord vs Local Addon Roll
-    local sourceBtn = wm:CreateControl("$(parent)_SourceBtn", summaryBanner, CT_BUTTON)
-    sourceBtn:SetAnchor(TOPRIGHT, summaryBanner, TOPRIGHT, -8, 8)
-    sourceBtn:SetDimensions(116, 22)
-    sourceBtn:SetFont("ZoFontGameSmall")
-    sourceBtn:SetText("[Official Ledger]")
 
     local sourceBtnBg = wm:CreateControl("$(parent)_Bg", sourceBtn, CT_BACKDROP)
     sourceBtnBg:SetAnchorFill()
@@ -1234,6 +1302,7 @@ function FR:CreateRaffleMailUI()
     local sumPotLbl = wm:CreateControl("$(parent)_Pot", summaryBanner, CT_LABEL)
     sumPotLbl:SetAnchor(TOPLEFT, summaryBanner, TOPLEFT, 8, 38)
     sumPotLbl:SetWidth(190)
+    sumPotLbl:SetMaxLineCount(1)
     sumPotLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     sumPotLbl:SetFont("ZoFontGameSmall")
     sumPotLbl:SetText("Pot: --")
@@ -1268,6 +1337,7 @@ function FR:CreateRaffleMailUI()
     local sumTicketsLbl = wm:CreateControl("$(parent)_Tickets", summaryBanner, CT_LABEL)
     sumTicketsLbl:SetAnchor(RIGHT, updateMotdBtn, LEFT, -10, 0)
     sumTicketsLbl:SetWidth(172)
+    sumTicketsLbl:SetMaxLineCount(1)
     sumTicketsLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
     sumTicketsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     sumTicketsLbl:SetFont("ZoFontGameSmall")
@@ -1382,6 +1452,8 @@ function FR:CreateRaffleMailUI()
     local statusLbl = wm:CreateControl("$(parent)_StatusText", win, CT_LABEL)
     statusLbl:SetAnchor(BOTTOMLEFT, win, BOTTOMLEFT, 12, -18)
     statusLbl:SetAnchor(BOTTOMRIGHT, win, BOTTOMRIGHT, -110, -18)
+    statusLbl:SetMaxLineCount(1)
+    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     statusLbl:SetFont("ZoFontGameSmall")
     statusLbl:SetColor(0.8, 0.8, 0.8, 1)
     statusLbl:SetText("|c59E08A● Ready|r |c888888• Auto-attaches prize gold & logs payouts to ledger|r")
@@ -1419,6 +1491,10 @@ function FR:CreateRaffleMailUI()
     local mailScene = SCENE_MANAGER:GetScene("mailSend")
     if mailScene then
         local function ShouldAutoShowRaffleMail()
+            -- Suppress RaffleMail auto-pop whenever Auto-Welcome batch or Auditor Warn Mail dispatch is active!
+            if self._welcomeDispatchInFlight == true or self._auditMailDispatchActive == true then
+                return false
+            end
             local isRedfurOfficer = (self.IsPlayerRedfurOfficer and self:IsPlayerRedfurOfficer()) or false
             if not isRedfurOfficer then
                 return false
@@ -1455,6 +1531,7 @@ function FR:CreateRaffleMailUI()
                     win:SetHidden(true)
                 end
             elseif newState == SCENE_HIDING then
+                self._auditMailDispatchActive = false
                 win:SetHidden(true)
             end
         end)
@@ -1632,7 +1709,7 @@ function FR:RefreshRaffleMailUI()
                             })
                         else
                             self.PrintChat(string.format("|cFF5555[Blocked]|r %s is already marked [PAID]. Toggle status to PENDING first to re-fill.", tostring(w.name or "")))
-                            PlaySound(SOUNDS.GENERAL_ALERT_ERROR)
+                            if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
                         end
                         return
                     end
@@ -1649,12 +1726,17 @@ function FR:ToggleRaffleMailUI(show)
     if not self.raffleMailWindow then
         self:CreateRaffleMailUI()
     end
+    if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
     if show == nil then
         self.raffleMailWindow:SetHidden(not self.raffleMailWindow:IsHidden())
     else
         self.raffleMailWindow:SetHidden(not show)
     end
     if not self.raffleMailWindow:IsHidden() then
+        -- Never stack RaffleMailWindow directly over FissalRelay_Console
+        if self.consoleWindow and not self.consoleWindow:IsHidden() and self.ToggleConsole then
+            self:ToggleConsole(false)
+        end
         if self.ApplyPopupDrawOrder then
             self:ApplyPopupDrawOrder(self.raffleMailWindow, DT_HIGH, 80)
         end

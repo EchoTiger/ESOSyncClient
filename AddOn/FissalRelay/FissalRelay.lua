@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "1.10.0"
+FR.version = "2.0.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -134,9 +134,12 @@ local function PrintChat(msg)
 end
 FR.PrintChat = PrintChat
 
-local function PlayFissalSound()
+local function PlayFissalSound(arg1, arg2)
     if FR.savedVars and FR.savedVars.settings and FR.savedVars.settings.soundEffects == true then
-        PlaySound(SOUNDS.LOCKPICKING_UNLOCKED)
+        local soundId = (arg1 == FR or type(arg1) == "table") and arg2 or arg1
+        if PlaySound then
+            pcall(PlaySound, soundId or SOUNDS.LOCKPICKING_UNLOCKED)
+        end
     end
 end
 FR.PlayFissalSound = PlayFissalSound
@@ -785,7 +788,11 @@ function FR:AddKioskBid(event, guildId)
         status = "Pending",
     }
 
-    if self.savedVars.settings.chatAnnouncements then
+    -- Suppress historical LibHistoire backfill chat/sound spam; announce only live recent bids
+    local nowTs = GetTimeStamp()
+    local isLiveBid = (nowTs - (tonumber(eventTime) or 0)) <= 180
+        and self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY)
+    if isLiveBid and self.savedVars.settings.chatAnnouncements then
         PrintChat(string.format("Kiosk Bid Logged: %s bid %s gold on %s for %s",
             ColorText(bidder, "FFFFFF"),
             ColorText(ZO_LocalizeDecimalNumber(amount), "FFD700"),

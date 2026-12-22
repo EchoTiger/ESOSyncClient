@@ -117,8 +117,27 @@ local function EnsureEscCloseHook()
                 if FR.confirmModal.onCancel then FR.confirmModal.onCancel() end
                 return true
             end
+            if FR.bidImportModal and not FR.bidImportModal:IsHidden() then
+                FR.bidImportModal:SetHidden(true)
+                return true
+            end
             if FR.motdPushModal and not FR.motdPushModal:IsHidden() then
                 FR.motdPushModal:SetHidden(true)
+                return true
+            end
+            if FR.raffleMailWindow and not FR.raffleMailWindow:IsHidden() then
+                FR.raffleMailWindow:SetHidden(true)
+                return true
+            end
+            if FR.bumperWindow and not FR.bumperWindow:IsHidden() then
+                FR._bumperManualPreview = false
+                if FR.isBumping and FR.CancelBump then
+                    FR:CancelBump()
+                end
+                FR.bumperWindow:SetHidden(true)
+                if FR.bumperFragment and FR.bumperFragment.Refresh then
+                    FR.bumperFragment:Refresh()
+                end
                 return true
             end
             if FR.consoleWindow and not FR.consoleWindow:IsHidden() then
@@ -128,6 +147,10 @@ local function EnsureEscCloseHook()
             return false
         end)
     end
+end
+
+function FR:EnsureEscCloseHook()
+    EnsureEscCloseHook()
 end
 
 function FR:ShowConfirmModal(opts)
@@ -530,6 +553,34 @@ function FR:CreateConsoleUI()
 
     EnsureEscCloseHook()
 
+    -- Auto-hide FissalRelay_Console whenever ESO opens a full-screen / conflicting native scene
+    if not self._consoleSceneHooksRegistered and SCENE_MANAGER and SCENE_MANAGER.GetScene then
+        self._consoleSceneHooksRegistered = true
+        local hideOnScenes = {
+            "worldMap",
+            "gamepad_worldMap",
+            "inventory",
+            "mailSend",
+            "mailInbox",
+            "tradinghouse",
+            "gameMenuInGame",
+            "loreReaderInteraction",
+            "cutscene",
+        }
+        for _, sceneName in ipairs(hideOnScenes) do
+            local sc = SCENE_MANAGER:GetScene(sceneName)
+            if sc and sc.RegisterCallback then
+                sc:RegisterCallback("StateChange", function(_, newState)
+                    if (newState == SCENE_SHOWING or newState == SCENE_SHOWN)
+                        and self.consoleWindow and not self.consoleWindow:IsHidden()
+                    then
+                        self:ToggleConsole(false)
+                    end
+                end)
+            end
+        end
+    end
+
     -- 2. Midnight Obsidian Backdrop with Burnished Brass Edge
     local backdrop = wm:CreateControl("$(parent)_Backdrop", console, CT_BACKDROP)
     backdrop:SetAnchorFill()
@@ -566,10 +617,11 @@ function FR:CreateConsoleUI()
     title:SetAnchor(LEFT, icon, RIGHT, 8, 0)
     title:SetAnchor(RIGHT, closeBtn, LEFT, -8, 0)
     title:SetHeight(22)
+    title:SetMaxLineCount(1)
     title:SetVerticalAlignment(TEXT_ALIGN_CENTER)
     title:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     title:SetFont("ZoFontGameBold")
-    title:SetText(string.format("|cFF9900FISSAL RELAY PRIME|r  |c00FFCCCOMMAND CONSOLE|r  |c888888v%s|r", self.version or "1.9.5"))
+    title:SetText(string.format("|cFF9900FISSAL RELAY PRIME|r  |c00FFCCCOMMAND CONSOLE|r  |c888888v%s|r", self.version or "2.0.0"))
 
     -- 7. Top Divider Line
     local topDiv = wm:CreateControl("$(parent)_DivTop", console, CT_TEXTURE)
@@ -681,14 +733,7 @@ function FR:CreateConsoleUI()
     botDiv:SetHeight(1)
     botDiv:SetColor(0.8, 0.5, 0.1, 0.4)
 
-    -- 13. Footer Status Bar
-    local statusLbl = wm:CreateControl("$(parent)_StatusLbl", console, CT_LABEL)
-    statusLbl:SetAnchor(BOTTOMLEFT, console, BOTTOMLEFT, 14, -10)
-    statusLbl:SetFont("ZoFontGameSmall")
-    statusLbl:SetText("|c59E08A[ON] Connected|r | LibHistoire Aligned | Sales: 0")
-    self.consoleStatusLbl = statusLbl
-
-    -- 14. Footer Quick Action Buttons
+    -- 14. Footer Quick Action Buttons (built before status label so statusLbl bounds cleanly against syncBtn)
     local syncBtn = wm:CreateControl("$(parent)_SyncBtn", console, CT_BUTTON)
     syncBtn:SetAnchor(BOTTOMRIGHT, console, BOTTOMRIGHT, -190, -6)
     syncBtn:SetDimensions(85, 24)
@@ -713,6 +758,16 @@ function FR:CreateConsoleUI()
         self.PrintChat("Relay synchronization completed across all guild channels.")
     end)
 
+    -- 13. Footer Status Bar (bounded right-anchor before syncBtn + single-line ellipsis)
+    local statusLbl = wm:CreateControl("$(parent)_StatusLbl", console, CT_LABEL)
+    statusLbl:SetAnchor(BOTTOMLEFT, console, BOTTOMLEFT, 14, -10)
+    statusLbl:SetAnchor(BOTTOMRIGHT, syncBtn, BOTTOMLEFT, -12, -4)
+    statusLbl:SetMaxLineCount(1)
+    statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    statusLbl:SetFont("ZoFontGameSmall")
+    statusLbl:SetText("|c59E08A[ON] Connected|r | LibHistoire Aligned | Sales: 0")
+    self.consoleStatusLbl = statusLbl
+
     local mailBtn = wm:CreateControl("$(parent)_MailBtn", console, CT_BUTTON)
     mailBtn:SetAnchor(BOTTOMRIGHT, console, BOTTOMRIGHT, -98, -6)
     mailBtn:SetDimensions(85, 24)
@@ -729,6 +784,7 @@ function FR:CreateConsoleUI()
         tooltipText = "Dock Fissal's Mail Assistant window to automate raffle payouts, inactivity warnings, and welcome letters.",
     })
     mailBtn:SetHandler("OnClicked", function()
+        self:ToggleConsole(false)
         if self.ToggleRaffleMailUI then
             self:ToggleRaffleMailUI(true)
         end
@@ -805,6 +861,7 @@ function FR:BuildOverviewTab(parent)
     gNameLbl:SetAnchor(TOPLEFT, card1, TOPLEFT, 10, 32)
     gNameLbl:SetAnchor(TOPRIGHT, card1, TOPRIGHT, -10, 32)
     gNameLbl:SetFont("ZoFontGameMedium")
+    gNameLbl:SetMaxLineCount(1)
     gNameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gNameLbl:SetText("Guild: --")
     self.overviewGuildNameLbl = gNameLbl
@@ -813,6 +870,8 @@ function FR:BuildOverviewTab(parent)
     gMembersLbl:SetAnchor(TOPLEFT, card1, TOPLEFT, 10, 56)
     gMembersLbl:SetAnchor(TOPRIGHT, card1, TOPRIGHT, -10, 56)
     gMembersLbl:SetFont("ZoFontGame")
+    gMembersLbl:SetMaxLineCount(1)
+    gMembersLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gMembersLbl:SetText("Members: -- (Online: --)")
     self.overviewMembersLbl = gMembersLbl
 
@@ -820,6 +879,7 @@ function FR:BuildOverviewTab(parent)
     gKioskLbl:SetAnchor(TOPLEFT, card1, TOPLEFT, 10, 80)
     gKioskLbl:SetAnchor(TOPRIGHT, card1, TOPRIGHT, -10, 80)
     gKioskLbl:SetFont("ZoFontGame")
+    gKioskLbl:SetMaxLineCount(1)
     gKioskLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gKioskLbl:SetText("Kiosk: Scanning...")
     self.overviewKioskLbl = gKioskLbl
@@ -828,6 +888,7 @@ function FR:BuildOverviewTab(parent)
     gPermsLbl:SetAnchor(TOPLEFT, card1, TOPLEFT, 10, 106)
     gPermsLbl:SetAnchor(TOPRIGHT, card1, TOPRIGHT, -10, 106)
     gPermsLbl:SetFont("ZoFontGameSmall")
+    gPermsLbl:SetMaxLineCount(1)
     gPermsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gPermsLbl:SetText("Staff Permissions: Checking...")
     self.overviewPermsLbl = gPermsLbl
@@ -846,9 +907,17 @@ function FR:BuildOverviewTab(parent)
         hoverTextColor = { 0.4, 1, 0.9, 1 },
         tooltipTitle = "Snapshot Member Roster",
         tooltipText = function()
-            local gIdx = self.selectedGuildIndex or 1
-            local gId = GetGuildId(gIdx)
-            local lastSnap = self.GetLastSnapshotTime and self:GetLastSnapshotTime(gId) or 0
+            local gIdx = (self.selectedGuildIndex ~= nil) and self.selectedGuildIndex or 1
+            local lastSnap = 0
+            if gIdx == 0 and self.GetRedfurGuilds then
+                for _, g in ipairs(self:GetRedfurGuilds() or {}) do
+                    local ts = (self.GetLastSnapshotTime and self:GetLastSnapshotTime(g.guildId)) or 0
+                    if ts > lastSnap then lastSnap = ts end
+                end
+            else
+                local gId = GetGuildId(gIdx > 0 and gIdx or 1)
+                lastSnap = (self.GetLastSnapshotTime and self:GetLastSnapshotTime(gId)) or 0
+            end
             local agoStr = "Never taken"
             if lastSnap > 0 then
                 local ago = GetTimeStamp() - lastSnap
@@ -938,6 +1007,7 @@ function FR:BuildOverviewTab(parent)
     recordsLbl:SetAnchor(TOPLEFT, card2, TOPLEFT, 10, 106)
     recordsLbl:SetAnchor(TOPRIGHT, card2, TOPRIGHT, -10, 106)
     recordsLbl:SetFont("ZoFontGameSmall")
+    recordsLbl:SetMaxLineCount(1)
     recordsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     recordsLbl:SetText("Stored Sales: 0 | Bank Deposits: 0")
     self.overviewRecordsLbl = recordsLbl
@@ -976,13 +1046,42 @@ function FR:BuildOverviewTab(parent)
         normalTextColor = { 0.75, 0.75, 0.75, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
         tooltipTitle = "Realign Interface Windows",
-        tooltipText = "Reset all Fissal Relay window positions (Console, HUD, Raffle Mail) back to their default screen anchors.",
+        tooltipText = "Reset all Fissal Relay window positions (Console, Unified HUD, Raffle Mail, TTC Bumper, Bid Modals) back to their default screen anchors.",
     })
     resetPosBtn:SetHandler("OnClicked", function()
         if self.ResetHUDPosition then self:ResetHUDPosition() end
-        self.savedVars.settings.consolePos = { x = 0, y = 0 }
-        self.consoleWindow:ClearAnchors()
-        self.consoleWindow:SetAnchor(CENTER, GuiRoot, CENTER, 0, -10)
+        if self.savedVars and self.savedVars.settings then
+            self.savedVars.settings.consolePos = { x = 0, y = 0 }
+            self.savedVars.settings.raffleMailPos = { x = 0, y = 0 }
+            self.savedVars.settings.bumperPos = { x = 0, y = 0 }
+        end
+        if self.consoleWindow then
+            self.consoleWindow:ClearAnchors()
+            self.consoleWindow:SetAnchor(CENTER, GuiRoot, CENTER, 0, -10)
+        end
+        if self.raffleMailWindow then
+            self.raffleMailWindow:ClearAnchors()
+            if ZO_MailSend then
+                self.raffleMailWindow:SetAnchor(TOPRIGHT, ZO_MailSend, TOPLEFT, -12, 0)
+            else
+                self.raffleMailWindow:SetAnchor(CENTER, GuiRoot, CENTER, -200, 0)
+            end
+        end
+        if self.bumperWindow then
+            self.bumperWindow:ClearAnchors()
+            if ZO_TradingHouse then
+                self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -16, 48)
+            else
+                self.bumperWindow:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 120)
+            end
+        end
+        if self.bidImportModal then
+            self.bidImportModal:ClearAnchors()
+            self.bidImportModal:SetAnchor(CENTER, GuiRoot, CENTER, 0, -20)
+        end
+        if self.AnchorBidCopilotBanner then
+            self:AnchorBidCopilotBanner(self._inKioskBidWindow == true)
+        end
         self.PrintChat("All Fissal interface positions realigned to default.")
     end)
 
@@ -1019,7 +1118,9 @@ function FR:BuildOverviewTab(parent)
 
     local myTicketsLbl = wm:CreateControl("$(parent)_MyTickets", card3, CT_LABEL)
     myTicketsLbl:SetAnchor(TOPLEFT, card3, TOPLEFT, 10, 62)
-    myTicketsLbl:SetDimensions(550, 22)
+    myTicketsLbl:SetAnchor(TOPRIGHT, card3, TOPRIGHT, -10, 62)
+    myTicketsLbl:SetHeight(22)
+    myTicketsLbl:SetMaxLineCount(1)
     myTicketsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     myTicketsLbl:SetFont("ZoFontGameBold")
     myTicketsLbl:SetText("• Your Entry: |c888888Checking personal ticket ledger...|r")
@@ -1027,7 +1128,9 @@ function FR:BuildOverviewTab(parent)
 
     local prizesLbl = wm:CreateControl("$(parent)_Prizes", card3, CT_LABEL)
     prizesLbl:SetAnchor(TOPLEFT, card3, TOPLEFT, 10, 88)
-    prizesLbl:SetDimensions(550, 22)
+    prizesLbl:SetAnchor(TOPRIGHT, card3, TOPRIGHT, -10, 88)
+    prizesLbl:SetHeight(22)
+    prizesLbl:SetMaxLineCount(1)
     prizesLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     prizesLbl:SetFont("ZoFontGame")
     prizesLbl:SetText("Prizes: 1st: -- | 2nd: -- | 3rd: -- | Guild: --")
@@ -1056,6 +1159,7 @@ function FR:BuildOverviewTab(parent)
         tooltipText = "Open the dedicated Raffle Mail window to distribute prizes with zero-blue-border automated gold attachment.",
     })
     openRaffleBtn:SetHandler("OnClicked", function()
+        self:ToggleConsole(false)
         if self.ToggleRaffleMailUI then
             self:ToggleRaffleMailUI(true)
         end
@@ -1816,6 +1920,9 @@ function FR:ToggleConsole(show)
 
     -- Reveal window BEFORE refreshing the active tab so IsHidden() guards pass cleanly
     self.consoleWindow:SetHidden(not show)
+    if self.RefreshUnifiedHudFragment then
+        self:RefreshUnifiedHudFragment()
+    end
 
     if show then
         -- Suppress standalone legacy MotD window to prevent overlapping dialogs
@@ -1828,7 +1935,7 @@ function FR:ToggleConsole(show)
             self._consoleOpenedUIMode = true
         end
         -- Sync guild switcher buttons without redundant tab refresh, then refresh the active tab once
-        self:SelectConsoleGuild(self.selectedGuildIndex or 1, true)
+        self:SelectConsoleGuild((self.selectedGuildIndex ~= nil) and self.selectedGuildIndex or 1, true)
         self:SelectConsoleTab(self.activeConsoleTab or 1)
         self:UpdateConsoleStatus()
     else

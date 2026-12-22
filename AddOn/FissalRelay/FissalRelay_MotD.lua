@@ -17,7 +17,8 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
-local MAX_MOTD_CHARS = MAX_GUILD_MOTD_LENGTH or 2048
+local MAX_MOTD_BYTES = 1024
+local MAX_MOTD_CHARS = math.min(MAX_GUILD_MOTD_LENGTH or MAX_MOTD_BYTES, MAX_MOTD_BYTES)
 
 -- Lightweight fallback only if canonical FR:TruncateUtf8 (defined in FissalRelay.lua) is unavailable
 if not FR.TruncateUtf8 then
@@ -67,20 +68,42 @@ local function GetRaffleSplitsSafe(guildKeyOrId)
     return nil
 end
 
+-- ESO color tags (|cRRGGBB) do NOT nest: each new |c replaces the active color and a single |r resets it.
+-- Walk the string sequentially (skipping escaped || pipes) so we emit at most ONE trailing |r.
 local function BalanceColorTags(str)
     if not str or str == "" then return "" end
-    local unescaped = string.gsub(str, "||", "")
-    local _, colorStarts = string.gsub(unescaped, "|c", "")
-    local _, colorEnds = string.gsub(unescaped, "|r", "")
-    if colorStarts > colorEnds then
-        local trailing = #string.match(str, "|*$")
-        if trailing % 2 == 1 then
-            str = string.sub(str, 1, -2)
+    local inColor = false
+    local i = 1
+    local len = #str
+    while i <= len do
+        if string.sub(str, i, i) == "|" then
+            local nxt = string.sub(str, i + 1, i + 1)
+            if nxt == "|" then
+                i = i + 2
+            elseif (nxt == "c" or nxt == "C") and string.match(string.sub(str, i + 2, i + 7), "^%x%x%x%x%x%x$") then
+                inColor = true
+                i = i + 8
+            elseif nxt == "r" or nxt == "R" then
+                inColor = false
+                i = i + 2
+            else
+                i = i + 1
+            end
+        else
+            i = i + 1
         end
-        str = str .. string.rep("|r", colorStarts - colorEnds)
+    end
+    local trailing = #(string.match(str, "|*$") or "")
+    if trailing % 2 == 1 then
+        str = string.sub(str, 1, -2)
+    end
+    if inColor then
+        str = str .. "|r"
     end
     return str
 end
+
+FR.BalanceEsoColorTags = BalanceColorTags
 
 local function GetRaffleDataForCycle(gKey, cycle)
     if not gKey or not IsRaffleGuildSafe(gKey) or not FR.GetRaffleData then
@@ -764,12 +787,15 @@ function FR:BuildMotDStudio(parent)
 
     self.motdStudioEditBox = editbox
 
-    -- 5. Character & Byte Gauge Bar (Dedicated Full-Width Status Line)
+    -- 5. Character & Byte Gauge Bar (Dedicated Full-Width Single-Line Status)
     local gaugeLbl = wm:CreateControl("$(parent)_GaugeLbl", card, CT_LABEL)
     gaugeLbl:SetAnchor(TOPLEFT, editBg, BOTTOMLEFT, 4, 4)
     gaugeLbl:SetAnchor(TOPRIGHT, editBg, BOTTOMRIGHT, -4, 4)
+    gaugeLbl:SetHeight(20)
+    gaugeLbl:SetMaxLineCount(1)
+    gaugeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gaugeLbl:SetFont("ZoFontGameBold")
-    gaugeLbl:SetText(string.format("Length: 0 / %d characters (0 bytes)", MAX_MOTD_CHARS))
+    gaugeLbl:SetText(string.format("Length: 0 / %d characters (0 / %d bytes)", MAX_MOTD_CHARS, MAX_MOTD_BYTES))
     self.motdStudioGaugeLbl = gaugeLbl
 
     -- 5b. Active Ledger & Token Telemetry Ribbon (Single Bounded Line with Tooltip)
@@ -1317,7 +1343,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         modal:SetClampedToScreen(true)
         modal:SetMouseEnabled(true)
         modal:SetMovable(true)
-        modal:SetDrawLayer(DL_OVERLAY)
+        modal:SetDrawLayer(DL_CONTROLS)
         modal:SetDrawTier(DT_HIGH)
         modal:SetDrawLevel(100)
 
@@ -1507,8 +1533,8 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId, verifiedResolved,
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
     local byteCount = #resolved
 
-    if charCount > MAX_MOTD_CHARS or byteCount > MAX_MOTD_CHARS then
-        self.PrintChat(string.format("|cFF5555Error:|r MotD exceeds the limit (%d chars, %d bytes, max %d). Please shorten before pushing.", charCount, byteCount, MAX_MOTD_CHARS))
+    if charCount > MAX_MOTD_CHARS or byteCount > MAX_MOTD_BYTES then
+        self.PrintChat(string.format("|cFF5555Error:|r MotD exceeds ESO's %d-byte limit (%d chars, %d bytes). Please shorten before pushing.", MAX_MOTD_BYTES, charCount, byteCount))
         return
     end
 
@@ -1529,7 +1555,9 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId, verifiedResolved,
     SetGuildMotD(guildId, resolved)
     self.motdLoadedGuildId = guildId
     self.PrintChat(string.format("|c59E08ASuccess:|r Pushed updated MotD to %s! (%d chars, %d bytes)", guildName, charCount, byteCount))
-    PlaySound(SOUNDS.GUILD_ROSTER_ADDED or SOUNDS.NOTE_SAVED)
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and (SOUNDS.GUILD_ROSTER_ADDED or SOUNDS.NOTE_SAVED))
+    end
 end
 
 function FR:UpdateMotDUI(forceServerPull)

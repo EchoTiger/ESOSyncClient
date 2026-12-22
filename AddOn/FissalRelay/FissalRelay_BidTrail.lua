@@ -1191,18 +1191,64 @@ function FR:FindMatchingUnplacedBidsForTrader(rawNpcName, includeCapped)
     return matches, canon
 end
 
+function FR:AnchorBidCopilotBanner(isBidWindowOpen)
+    local ban = self.bidCopilotBanner
+    if not ban then return end
+    ban:ClearAnchors()
+    if isBidWindowOpen then
+        local dlg = ZO_GuildKioskBidDialog or (GUILD_KIOSK_BID_WINDOW and GUILD_KIOSK_BID_WINDOW.control)
+        if dlg and dlg.GetTop then
+            local top = dlg:GetTop() or 0
+            local banH = ban:GetHeight() or 94
+            if top >= (banH + 24) then
+                ban:SetAnchor(BOTTOM, dlg, TOP, 0, -12)
+            else
+                ban:SetAnchor(TOP, dlg, BOTTOM, 0, 12)
+            end
+            return
+        end
+    end
+    -- Unobtrusive lower-center placement: never covers ESO's top-center compass or right-side NPC chatter
+    ban:SetAnchor(BOTTOM, GuiRoot, BOTTOM, 0, -225)
+end
+
+local function SyncBidBannerSubLayout(ban, compactMode)
+    if not ban then return end
+    if compactMode then
+        ban:SetDimensions(520, 36)
+        if ban.detailLbl then ban.detailLbl:SetHidden(true) end
+        if ban.subLbl then ban.subLbl:SetHidden(true) end
+        if ban.actionBtn then ban.actionBtn:SetHidden(true) end
+        return
+    end
+    ban:SetDimensions(520, 94)
+    if ban.detailLbl then ban.detailLbl:SetHidden(false) end
+    if ban.subLbl then
+        ban.subLbl:SetHidden(false)
+        ban.subLbl:ClearAnchors()
+        ban.subLbl:SetAnchor(TOPLEFT, ban, TOPLEFT, 12, 48)
+        local rightPad = (ban.actionBtn and not ban.actionBtn:IsHidden()) and -196 or -12
+        ban.subLbl:SetAnchor(TOPRIGHT, ban, TOPRIGHT, rightPad, 48)
+    end
+end
+
 function FR:CreateBidCopilotBanner()
     if self.bidCopilotBanner or not WINDOW_MANAGER then return end
     local wm = WINDOW_MANAGER
 
     local ban = wm:CreateTopLevelWindow("FissalRelay_BidCopilotBanner")
     ban:SetDimensions(520, 94)
-    ban:SetAnchor(TOP, GuiRoot, TOP, 0, 74)
+    ban:SetAnchor(BOTTOM, GuiRoot, BOTTOM, 0, -225)
     ban:SetClampedToScreen(true)
     ban:SetMouseEnabled(true)
     ban:SetMovable(true)
-    if ban.SetDrawTier and DT_HIGH then ban:SetDrawTier(DT_HIGH) end
-    if ban.SetDrawLayer and DL_OVERLAY then ban:SetDrawLayer(DL_OVERLAY) end
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(ban, DT_HIGH, 90)
+    else
+        if ban.SetDrawTier and DT_HIGH then ban:SetDrawTier(DT_HIGH) end
+        if ban.SetDrawLayer and DL_CONTROLS then ban:SetDrawLayer(DL_CONTROLS) end
+        if ban.SetDrawLevel then ban:SetDrawLevel(90) end
+    end
     ban:SetHidden(true)
 
     local bg = wm:CreateControl("$(parent)_Bg", ban, CT_BACKDROP)
@@ -1216,6 +1262,7 @@ function FR:CreateBidCopilotBanner()
     titleLbl:SetAnchor(TOPLEFT, ban, TOPLEFT, 12, 8)
     titleLbl:SetAnchor(TOPRIGHT, ban, TOPRIGHT, -32, 8)
     titleLbl:SetFont("ZoFontGameBold")
+    titleLbl:SetMaxLineCount(1)
     titleLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ban.titleLbl = titleLbl
 
@@ -1234,13 +1281,15 @@ function FR:CreateBidCopilotBanner()
     detailLbl:SetAnchor(TOPLEFT, ban, TOPLEFT, 12, 30)
     detailLbl:SetAnchor(TOPRIGHT, ban, TOPRIGHT, -12, 30)
     detailLbl:SetFont("ZoFontGameSmall")
+    detailLbl:SetMaxLineCount(1)
     detailLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ban.detailLbl = detailLbl
 
     local subLbl = wm:CreateControl("$(parent)_Sub", ban, CT_LABEL)
     subLbl:SetAnchor(TOPLEFT, ban, TOPLEFT, 12, 48)
-    subLbl:SetAnchor(TOPRIGHT, ban, TOPRIGHT, -196, 48)
+    subLbl:SetAnchor(TOPRIGHT, ban, TOPRIGHT, -12, 48)
     subLbl:SetFont("ZoFontGameSmall")
+    subLbl:SetMaxLineCount(2)
     subLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ban.subLbl = subLbl
 
@@ -1292,10 +1341,8 @@ function FR:CompleteBidStopAndAdvance(stop, isSimulated)
         auto = (not isSimulated),
     })
 
-    if PlaySound and SOUNDS and SOUNDS.LEVEL_UP then
-        pcall(PlaySound, SOUNDS.LEVEL_UP)
-    elseif self.PlayFissalSound then
-        self.PlayFissalSound()
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and SOUNDS.LEVEL_UP)
     end
 
     local tag = isSimulated and "|c00FFCC[DRY-RUN ✓]|r" or "|c59E08A[BID PLACED ✓]|r"
@@ -1474,6 +1521,12 @@ function FR:TryPrefillNativeBidDialog(stop)
 end
 
 function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
+    -- Never float Bid Co-Pilot during casual Guild Store shopping
+    if not isBidWindowOpen and SCENE_MANAGER and SCENE_MANAGER:IsShowing("tradinghouse") then
+        self:HideBidCopilotBanner()
+        return
+    end
+
     local bt = self:EnsureBidTrailState()
     if not bt or #bt.entries == 0 then
         self:HideBidCopilotBanner()
@@ -1572,6 +1625,8 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.actionBtn:SetHidden(true)
         end
 
+        SyncBidBannerSubLayout(ban, false)
+        self:AnchorBidCopilotBanner(isBidWindowOpen)
         ban:SetHidden(false)
     elseif #cappedMatches > 0 then
         local cStop = cappedMatches[1]
@@ -1583,18 +1638,28 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             cStop.guildName, cStop.guildMaxBids or 10))
         ban.subLbl:SetText("|cFFAA66Move to next non-capped guild stop via Wayfinder HUD.|r")
         ban.actionBtn:SetHidden(true)
+        SyncBidBannerSubLayout(ban, false)
+        self:AnchorBidCopilotBanner(isBidWindowOpen)
         ban:SetHidden(false)
-    elseif self._bidNavigatorActive or self.wayfinderMode == "bidtrail" then
-        -- Wrong trader safety guard!
+    elseif self._bidNavigatorActive == true or (isBidWindowOpen and self.wayfinderMode == "bidtrail") then
+        -- Wrong trader safety guard: compact 1-line unobtrusive bar during NPC chatter, full guard inside bid dialog
         local nextStop = self:GetDisplayBidTrailHub()
         if nextStop and canonNpc ~= "" then
             ban._activeStop = nil
             ban.bg:SetEdgeColor(1.0, 0.30, 0.22, 1.0)
-            ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r Talking to |cFFFFFF%s|r", canonNpc))
-            ban.detailLbl:SetText(string.format("Planned target is |cFFD700%s|r (%s) for |c00FFCC%s|r (%sg)",
-                nextStop.trader, nextStop.city, nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
-            ban.subLbl:SetText("|cFF9988Co-Pilot is locked on non-matching kiosks to protect your guild bank.|r")
-            ban.actionBtn:SetHidden(true)
+            if not isBidWindowOpen then
+                ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r %s  •  Target: |cFFD700%s|r (%s, %s)",
+                    canonNpc, nextStop.trader, nextStop.city, nextStop.guildShort))
+                SyncBidBannerSubLayout(ban, true)
+            else
+                ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r Talking to |cFFFFFF%s|r", canonNpc))
+                ban.detailLbl:SetText(string.format("Planned target is |cFFD700%s|r (%s) for |c00FFCC%s|r (%sg)",
+                    nextStop.trader, nextStop.city, nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
+                ban.subLbl:SetText("|cFF9988Co-Pilot is locked on non-matching kiosks to protect your guild bank.|r")
+                ban.actionBtn:SetHidden(true)
+                SyncBidBannerSubLayout(ban, false)
+            end
+            self:AnchorBidCopilotBanner(isBidWindowOpen)
             ban:SetHidden(false)
         else
             self:HideBidCopilotBanner()
@@ -1707,8 +1772,13 @@ function FR:ShowBidPlanImportModal()
         modal:SetClampedToScreen(true)
         modal:SetMouseEnabled(true)
         modal:SetMovable(true)
-        if modal.SetDrawTier and DT_HIGH then modal:SetDrawTier(DT_HIGH) end
-        if modal.SetDrawLayer and DL_OVERLAY then modal:SetDrawLayer(DL_OVERLAY) end
+        if self.ApplyPopupDrawOrder then
+            self:ApplyPopupDrawOrder(modal, DT_HIGH, 95)
+        else
+            if modal.SetDrawTier and DT_HIGH then modal:SetDrawTier(DT_HIGH) end
+            if modal.SetDrawLayer and DL_CONTROLS then modal:SetDrawLayer(DL_CONTROLS) end
+            if modal.SetDrawLevel then modal:SetDrawLevel(95) end
+        end
         modal:SetHidden(true)
 
         local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
@@ -1828,6 +1898,7 @@ function FR:ShowBidPlanImportModal()
         self.bidImportModal = modal
     end
 
+    if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
     self.bidImportModal:SetHidden(false)
     if self.bidImportModal.editBox then
         self.bidImportModal.editBox:TakeFocus()
@@ -1943,6 +2014,15 @@ function FR:InitializeBidTrailEngine()
                     self.PrintChat(string.format("|cFF5555Guild Kiosk Bid Failed (%s):|r %s on %s was not confirmed.",
                         reasonText, targetStop.guildName or "Guild", targetStop.trader or "?"))
                 end
+            end
+        end)
+    end
+
+    -- Immediately hide Bid Co-Pilot Banner if player opens Guild Store shopping
+    if TRADING_HOUSE_SCENE and TRADING_HOUSE_SCENE.RegisterCallback then
+        TRADING_HOUSE_SCENE:RegisterCallback("StateChange", function(_, newState)
+            if newState == SCENE_SHOWING or newState == SCENE_SHOWN then
+                self:HideBidCopilotBanner()
             end
         end)
     end

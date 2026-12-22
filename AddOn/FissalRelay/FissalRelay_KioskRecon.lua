@@ -1561,7 +1561,7 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
         end
     end
 
-    if isNewlyClaimedVacancy and postFlipClaimRec and (not self.savedVars.settings or self.savedVars.settings.announceKioskRecon ~= false) then
+    if not silent and isNewlyClaimedVacancy and postFlipClaimRec and (not self.savedVars.settings or self.savedVars.settings.announceKioskRecon ~= false) then
         local displacedNote = (postFlipClaimRec.displacedFromTrader and postFlipClaimRec.displacedFromTrader ~= "")
             and string.format(" (displaced from %s, %s)", postFlipClaimRec.displacedFromTrader, postFlipClaimRec.displacedFromCity or "?")
             or ""
@@ -1576,13 +1576,16 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
             displacedNote
         ))
     elseif not silent and isChangedOrPromoted and self.savedVars.settings and self.savedVars.settings.announceKioskRecon then
-        local badgeColor = (guildName == "Vacant") and "FFD700" or "00FF00"
-        self.PrintChat(string.format("Kiosk Recon [%s]: %s in %s (%s) -> %s",
-            baseSourceTag,
-            self.ColorText(resolved.trader, "FFFFFF"),
-            self.ColorText(resolved.city, "00FFCC"),
-            resolved.zone,
-            self.ColorText(guildName, badgeColor)))
+        -- Avoid double-printing newly discovered Vacant stalls (OnSpeedrunReconUpdated already prints once!)
+        if not (guildName == "Vacant" and self.OnSpeedrunReconUpdated ~= nil) then
+            local badgeColor = (guildName == "Vacant") and "FFD700" or "00FF00"
+            self.PrintChat(string.format("Kiosk Recon [%s]: %s in %s (%s) -> %s",
+                baseSourceTag,
+                self.ColorText(resolved.trader, "FFFFFF"),
+                self.ColorText(resolved.city, "00FFCC"),
+                resolved.zone,
+                self.ColorText(guildName, badgeColor)))
+        end
     end
 
     if isChangedOrPromoted and self.MarkSavedVarsDirty then
@@ -3229,26 +3232,35 @@ function FR:InitializeKioskReconEngine()
     end
 
     -- 3. Register Passive Reticle & Chatter / Bidding Window Events
+    -- Quiet-mode discipline: during normal gameplay, drive-by reticle scans record silently (zero non-vacant chat spam;
+    -- newly discovered Vacant stalls still announce once via OnSpeedrunReconUpdated). Only print non-vacant reticle recon
+    -- when the Speedrun/Recon HUD is actively shown!
+    local function IsPassiveReconSilent()
+        local isReconHudActive = (self.wayfinderMode == "speedrun")
+            and self.hud and not self.hud:IsHidden() and not self._hudCollapsed
+        return not isReconHudActive
+    end
     if EVENT_RETICLE_TARGET_CHANGED then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ReticleKiosk", EVENT_RETICLE_TARGET_CHANGED, function()
-            self:InspectUnitKiosk("reticleover", "Reticle Recon", false)
+            self:InspectUnitKiosk("reticleover", "Reticle Recon", IsPassiveReconSilent())
         end)
     end
     if EVENT_GUILD_NAME_AVAILABLE then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_GuildNameAvail", EVENT_GUILD_NAME_AVAILABLE, function(eventCode, guildId, guildName)
             self:ResolvePendingReticleKiosk(guildId, guildName)
-            self:InspectUnitKiosk("reticleover", "Reticle Recon", false)
-            self:InspectUnitKiosk("interact", "Interact Recon", false)
+            local isQuiet = IsPassiveReconSilent()
+            self:InspectUnitKiosk("reticleover", "Reticle Recon", isQuiet)
+            self:InspectUnitKiosk("interact", "Interact Recon", isQuiet)
         end)
     end
     if EVENT_GUILD_ID_CHANGED then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_GuildIdChanged", EVENT_GUILD_ID_CHANGED, function()
-            self:InspectUnitKiosk("reticleover", "Reticle Recon", false)
+            self:InspectUnitKiosk("reticleover", "Reticle Recon", IsPassiveReconSilent())
         end)
     end
     if EVENT_CHATTER_BEGIN then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ChatterKiosk", EVENT_CHATTER_BEGIN, function()
-            self:InspectUnitKiosk("interact", "Chatter Recon", false)
+            self:InspectUnitKiosk("interact", "Chatter Recon", IsPassiveReconSilent())
         end)
     end
     if EVENT_GUILD_KIOSK_CONSIDER_BID_START then
