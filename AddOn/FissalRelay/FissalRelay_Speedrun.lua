@@ -1523,6 +1523,9 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
     end
 
     if self.PlayFissalSound then self.PlayFissalSound() end
+    if self.NotifyNavTeleportStarted then
+        self:NotifyNavTeleportStarted(hub.hubKey, method)
+    end
     self.speedrunTargetHubKey = hub.hubKey
     self._speedrunPortPendingHubKey = hub.hubKey
     self._speedrunArrivedHubKey = nil

@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "2.0.0";
-        public const int LatestAddonVersionCode = 20000;
+        public const string LatestAddonVersion = "2.1.0";
+        public const int LatestAddonVersionCode = 21000;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -62,6 +62,7 @@ namespace RedfurSync
             "FissalRelay_KioskRecon.lua",
             "FissalRelay_KioskCoords3D.lua",
             "FissalRelay_Speedrun.lua",
+            "FissalRelay_NavCorridors.lua",
             "FissalRelay_Nav3D.lua",
             "FissalRelay_BidTrail.lua",
             "FissalRelay_Bids.lua",
@@ -1463,10 +1464,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.0.0|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.1.0|r
 ## Author: Echo & Fissal
-## Version: 2.0.0
-## AddOnVersion: 20000
+## Version: 2.1.0
+## AddOnVersion: 21000
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold
@@ -1483,6 +1484,7 @@ FissalRelay_Audit.lua
 FissalRelay_KioskRecon.lua
 FissalRelay_KioskCoords3D.lua
 FissalRelay_Speedrun.lua
+FissalRelay_NavCorridors.lua
 FissalRelay_Nav3D.lua
 FissalRelay_BidTrail.lua
 FissalRelay_Bids.lua

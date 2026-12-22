@@ -121,6 +121,10 @@ local function EnsureEscCloseHook()
                 FR.bidImportModal:SetHidden(true)
                 return true
             end
+            if FR.navExportModal and not FR.navExportModal:IsHidden() then
+                FR.navExportModal:SetHidden(true)
+                return true
+            end
             if FR.motdPushModal and not FR.motdPushModal:IsHidden() then
                 FR.motdPushModal:SetHidden(true)
                 return true
@@ -1078,6 +1082,10 @@ function FR:BuildOverviewTab(parent)
         if self.bidImportModal then
             self.bidImportModal:ClearAnchors()
             self.bidImportModal:SetAnchor(CENTER, GuiRoot, CENTER, 0, -20)
+        end
+        if self.navExportModal then
+            self.navExportModal:ClearAnchors()
+            self.navExportModal:SetAnchor(CENTER, GuiRoot, CENTER, 0, -20)
         end
         if self.AnchorBidCopilotBanner then
             self:AnchorBidCopilotBanner(self._inKioskBidWindow == true)

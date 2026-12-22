@@ -29,6 +29,9 @@ public sealed class AddonInstallerServiceTests
         var coordsPath = Path.Combine(addonDir, "FissalRelay_KioskCoords3D.lua");
         Assert.True(File.Exists(coordsPath));
         Assert.Contains("FR.STATIC_KIOSK_WORLD_COORDS", File.ReadAllText(coordsPath));
+        var corridorsPath = Path.Combine(addonDir, "FissalRelay_NavCorridors.lua");
+        Assert.True(File.Exists(corridorsPath));
+        Assert.Contains("FR.STATIC_NAV_CORRIDORS", File.ReadAllText(corridorsPath));
     }
 
     [Fact]

@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.0.0"
+FR.version = "2.1.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -101,11 +101,13 @@ local DEFAULT_SAVED_VARS = {
         speedrunSameZoneChain = true,
         speedrunCoopProbe = true,
         speedrun3dNav = true,
+        navCorridorAutoLearn = true,
         speedrunHudPos = { x = 0, y = 0 },
     },
     speedrun = { weekStart = 0, checkedHubs = {} },
     preferredHubPorts = {},
     kioskWorldCoords = {},
+    navCorridors = {},
     lastBumpTime = 0,
 }
 
@@ -4333,6 +4335,24 @@ function FR:HandleSlashCommand(arg)
             snapped, kiosksFound, bidCount, ColorText(tostring(saleCount), "00FFCC")))
         if self.UpdateHUD then self:UpdateHUD() end
         PlayFissalSound()
+    elseif cmd == "exportnav" or cmd == "navexport" then
+        if self.ShowNavCorridorExportModal then
+            self:ShowNavCorridorExportModal()
+        else
+            PrintChat("Nav3D Corridor module not loaded.")
+        end
+    elseif cmd == "navclear" then
+        if self.ClearLearnedNavCorridors then
+            self:ClearLearnedNavCorridors(args[2])
+        end
+    elseif cmd == "navstats" then
+        if self.GetNavCorridorStats then
+            local st = self:GetNavCorridorStats()
+            PrintChat(string.format(
+                "|c00FFCCNav3D v2 Corridors:|r Learned: |c59E08A%d path(s)|r across |cFFD700%d hub(s)|r (%d pts) • Curated Seed: %d path(s) across %d hub(s). Type |c00FFCC/fr exportnav|r to export.",
+                st.learnedPaths, st.learnedHubs, st.learnedNodes, st.bakedPaths, st.bakedHubs
+            ))
+        end
     elseif cmd == "roster" then
         local snapped = self:TakeRosterSnapshot()
         PrintChat(string.format("Roster snapshot captured for %d guild(s)! Saved for courier sync.", snapped))

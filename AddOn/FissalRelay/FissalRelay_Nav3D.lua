@@ -1056,7 +1056,7 @@ function FR:CreateWayfinder3DNav()
             chevrons[i] = ch
         end
 
-        -- Overhead pulsing target arrival beacon
+        -- Overhead pulsing accent halo behind World Trader Pin
         local beacon = WINDOW_MANAGER:CreateControl("$(parent)_Beacon", root, CT_TEXTURE)
         beacon:Create3DRenderSpace()
         beacon:SetTexture("EsoUI/Art/Compass/compass_waypoint.dds")
@@ -1064,7 +1064,28 @@ function FR:CreateWayfinder3DNav()
         beacon:Set3DRenderSpaceUsesDepthBuffer(false)
         beacon:SetHidden(true)
 
-        -- Ground halo ring beneath target trader when within 35m
+        -- Persistent 3D Overhead Guild Kiosk Emblem Pin at (trader.wx, trader.wy + 280, trader.wz)
+        local pinEmblem = WINDOW_MANAGER:CreateControl("$(parent)_PinEmblem", root, CT_TEXTURE)
+        pinEmblem:Create3DRenderSpace()
+        pinEmblem:SetTexture(KIOSK_PIN_ICON)
+        pinEmblem:Set3DLocalDimensions(1.10, 1.10)
+        pinEmblem:Set3DRenderSpaceUsesDepthBuffer(false)
+        pinEmblem:SetHidden(true)
+
+        -- Vertical Light Pillar (soft outer sheath + crisp inner core rising 2.8m from ground to emblem)
+        local pillarGlow = WINDOW_MANAGER:CreateControl("$(parent)_PillarGlow", root, CT_TEXTURE)
+        pillarGlow:Create3DRenderSpace()
+        pillarGlow:Set3DLocalDimensions(0.36, 2.75)
+        pillarGlow:Set3DRenderSpaceUsesDepthBuffer(false)
+        pillarGlow:SetHidden(true)
+
+        local pillarCore = WINDOW_MANAGER:CreateControl("$(parent)_PillarCore", root, CT_TEXTURE)
+        pillarCore:Create3DRenderSpace()
+        pillarCore:Set3DLocalDimensions(0.12, 2.75)
+        pillarCore:Set3DRenderSpaceUsesDepthBuffer(false)
+        pillarCore:SetHidden(true)
+
+        -- Ground halo ring beneath target trader
         local halo = WINDOW_MANAGER:CreateControl("$(parent)_Halo", root, CT_TEXTURE)
         halo:Create3DRenderSpace()
         halo:SetTexture("EsoUI/Art/MapPins/mapPin_rallyPoint.dds")
@@ -1074,6 +1095,9 @@ function FR:CreateWayfinder3DNav()
 
         root.chevrons = chevrons
         root.beacon = beacon
+        root.pinEmblem = pinEmblem
+        root.pillarGlow = pillarGlow
+        root.pillarCore = pillarCore
         root.halo = halo
 
         if ZO_SimpleSceneFragment then
@@ -1098,6 +1122,9 @@ function FR:HideWayfinder3DNav()
             end
         end
         if nav.beacon then nav.beacon:SetHidden(true) end
+        if nav.pinEmblem then nav.pinEmblem:SetHidden(true) end
+        if nav.pillarGlow then nav.pillarGlow:SetHidden(true) end
+        if nav.pillarCore then nav.pillarCore:SetHidden(true) end
         if nav.halo then nav.halo:SetHidden(true) end
         nav:SetHidden(true)
     end
@@ -1238,21 +1265,40 @@ function FR:UpdateWayfinderGPS()
     local worldAngle, relAngle = 0, 0
     local distText = "--"
     local distMeters = nil
+    local directDistMeters = nil
     local isArrived = false
+    local activePolyline = nil
+    local corridorMeta = nil
 
     if target.mode == "3d" then
-        local dx = (target.pwx or 0) - (target.wx or 0)
-        local dz = (target.pwz or 0) - (target.wz or 0)
-        local dy = (target.wy or 0) - (target.pwy or 0)
-        distMeters = ((dx * dx + dz * dz) ^ 0.5) / 100
+        local pwx = target.pwx or 0
+        local pwy = target.pwy or 0
+        local pwz = target.pwz or 0
+        local dxDirect = pwx - (target.wx or 0)
+        local dzDirect = pwz - (target.wz or 0)
+        local dy = (target.wy or pwy) - pwy
+        directDistMeters = ((dxDirect * dxDirect + dzDirect * dzDirect) ^ 0.5) / 100
+        distMeters = directDistMeters
+
+        if self.BuildActiveNavPolyline then
+            activePolyline, corridorMeta = self:BuildActiveNavPolyline(hub, target, pwx, pwy, pwz)
+        end
+        if corridorMeta and corridorMeta.pathLengthM then
+            distMeters = corridorMeta.pathLengthM
+        end
+
         local vertM = math.floor(math.abs(dy) / 100 + 0.5)
         local vertTag = ""
         if vertM >= 2 then
             vertTag = (dy > 0) and string.format(" ^%dm", vertM) or string.format(" v%dm", vertM)
         end
-        isArrived = (distMeters <= ARRIVAL_DIST_M and vertM <= 3)
+        isArrived = (directDistMeters <= ARRIVAL_DIST_M and vertM <= 3)
         distText = isArrived and "HERE!" or string.format("%dm%s", math.floor(distMeters + 0.5), vertTag)
-        worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dz, playerHeading)
+
+        -- Steer HUD compass arrow toward immediate look-ahead corridor node (poly[2]) around walls/bridges!
+        local steerWx = (activePolyline and activePolyline[2] and activePolyline[2][1]) or (target.wx or 0)
+        local steerWz = (activePolyline and activePolyline[2] and activePolyline[2][3]) or (target.wz or 0)
+        worldAngle, relAngle = self:ComputeSpeedrunBearing(pwx - steerWx, pwz - steerWz, playerHeading)
     else
         local dx = (target.px or 0) - (target.tx or 0)
         local dy = (target.py or 0) - (target.ty or 0)
@@ -1282,7 +1328,7 @@ function FR:UpdateWayfinderGPS()
         hud.gpsDistLbl:SetColor(r, g, b, 1.0)
     end
     if hud.gpsTargetLbl then
-        local prefix = target.isRefugeDoor and "> " or ""
+        local prefix = target.isRefugeDoor and "> " or (corridorMeta and "~" or "")
         hud.gpsTargetLbl:SetText(prefix .. TruncateLabel(target.label, 11))
     end
 
@@ -1313,9 +1359,10 @@ function FR:UpdateWayfinderGPS()
     local sinA = math.sin(worldAngle)
     local cosA = math.cos(worldAngle)
 
-    -- 1. Render glowing flowing multi-chevron breadcrumb trail along bearing
+    -- 1. Multi-Segment Look-Ahead Polyline Chevron Steering (curves around walls, bridges & stairs in 3D!)
     if nav.chevrons then
         local maxSpanM = distMeters and math.max(0, distMeters - 1.5) or 12.0
+        local usePolyline = (target.mode == "3d") and activePolyline and (#activePolyline >= 2) and (self.SampleNavPolylineAtDistance ~= nil)
         for i = 1, #nav.chevrons do
             local ch = nav.chevrons[i]
             local stepM = TRAIL_SPACING_M[i] or (i * 2.0)
@@ -1328,49 +1375,115 @@ function FR:UpdateWayfinderGPS()
                 local hoverY = 0.30 + (0.08 * pulse) + ((i - 1) * 0.03)
                 local scale = (TRAIL_SCALE_M[i] or 0.65) * (0.94 + 0.10 * pulse)
 
-                ch:Set3DLocalDimensions(scale, scale)
-                ch:Set3DRenderSpaceOrigin(
-                    pX - sinA * stepM,
-                    pY + hoverY,
-                    pZ - cosA * stepM
-                )
-                ch:Set3DRenderSpaceOrientation(-math.pi * 0.44, worldAngle, 0)
-                ch:SetColor(r, g, b, alpha)
-                ch:SetHidden(false)
+                local placed = false
+                if usePolyline then
+                    local cwx, cwy, cwz, segAngle = self:SampleNavPolylineAtDistance(activePolyline, stepM * 100)
+                    if cwx and cwy and cwz and segAngle then
+                        local cX, cY, cZ = WorldPositionToGuiRender3DPosition(cwx, cwy, cwz)
+                        if cX and cY and cZ then
+                            ch:Set3DLocalDimensions(scale, scale)
+                            ch:Set3DRenderSpaceOrigin(cX, cY + hoverY, cZ)
+                            ch:Set3DRenderSpaceOrientation(-math.pi * 0.44, segAngle, 0)
+                            ch:SetColor(r, g, b, alpha)
+                            ch:SetHidden(false)
+                            placed = true
+                        end
+                    end
+                end
+                if not placed then
+                    ch:Set3DLocalDimensions(scale, scale)
+                    ch:Set3DRenderSpaceOrigin(
+                        pX - sinA * stepM,
+                        pY + hoverY,
+                        pZ - cosA * stepM
+                    )
+                    ch:Set3DRenderSpaceOrientation(-math.pi * 0.44, worldAngle, 0)
+                    ch:SetColor(r, g, b, alpha)
+                    ch:SetHidden(false)
+                end
             else
                 ch:SetHidden(true)
             end
         end
     end
 
-    -- 2. Overhead arrival beacon & ground halo at exact 3D trader coordinates
-    if target.mode == "3d" and distMeters and distMeters > 1.8 then
-        local tX, tY, tZ = WorldPositionToGuiRender3DPosition(target.wx, target.wy or pwy, target.wz)
-        if tX and tY and tZ then
-            local bob = 0.22 * math.sin(tSec * 3.5)
+    -- 2. Persistent 3D Overhead World Trader Pin + Vertical Light Pillar at (trader.wx, trader.wy + 280, trader.wz)
+    -- Color coding: Emerald Green (Vacant), Royal Gold (Bid Target), Arcane Cyan (Zone Nav), Amber-Gold (Recon)
+    if target.mode == "3d" and directDistMeters then
+        local baseWy = target.wy or pwy or 0
+        local tX, tY, tZ = WorldPositionToGuiRender3DPosition(target.wx, baseWy, target.wz)
+        local pinX, pinY, pinZ = WorldPositionToGuiRender3DPosition(target.wx, baseWy + 280, target.wz)
+        if tX and tY and tZ and pinX and pinY and pinZ then
+            local pr, pg, pb
+            if target.isVacant then
+                pr, pg, pb = 0.22, 1.00, 0.52 -- Emerald Green: Vacant stall
+            elseif mode == "bidtrail" then
+                pr, pg, pb = 1.00, 0.82, 0.18 -- Royal Gold: Planned Bid Target
+            elseif mode == "zonenav" then
+                pr, pg, pb = 0.05, 0.95, 0.98 -- Arcane Cyan: Zone Nav target
+            else
+                pr, pg, pb = 1.00, 0.78, 0.24 -- Warm Amber-Gold: Unscouted Recon
+            end
+
+            local bob = 0.18 * math.sin(tSec * 3.2)
+            -- Distance-scaled sizing: crisp and legible from 150m on hub arrival, compact up close
+            local distClamped = math.max(2.0, math.min(180.0, directDistMeters))
+            local pinScale = math.max(0.90, math.min(2.85, 0.82 + distClamped * 0.015))
+            local closeFade = (directDistMeters < 2.4) and math.max(0.18, (directDistMeters - 1.0) / 1.4) or 1.0
+
+            -- Glowing Vertical Light Pillar from stall base (wy) up to emblem (wy + 280)
+            local pillarHeight = math.max(2.65, math.min(7.5, 2.75 + math.max(0, distClamped - 25) * 0.032))
+            local pillarCenterY = tY + (pillarHeight * 0.5)
+            local coreW = math.max(0.10, math.min(0.42, 0.09 + distClamped * 0.0022))
+            local glowW = coreW * 2.8
+            local pillarPulse = 0.82 + 0.18 * math.sin(tSec * 3.8)
+
+            if nav.pillarGlow then
+                nav.pillarGlow:Set3DLocalDimensions(glowW, pillarHeight)
+                nav.pillarGlow:Set3DRenderSpaceOrigin(tX, pillarCenterY, tZ)
+                nav.pillarGlow:Set3DRenderSpaceOrientation(0, playerHeading, 0)
+                nav.pillarGlow:SetColor(pr, pg, pb, 0.20 * pillarPulse * closeFade)
+                nav.pillarGlow:SetHidden(directDistMeters < 1.6)
+            end
+            if nav.pillarCore then
+                nav.pillarCore:Set3DLocalDimensions(coreW, pillarHeight)
+                nav.pillarCore:Set3DRenderSpaceOrigin(tX, pillarCenterY, tZ)
+                nav.pillarCore:Set3DRenderSpaceOrientation(0, playerHeading, 0)
+                nav.pillarCore:SetColor(pr, pg, pb, 0.58 * pillarPulse * closeFade)
+                nav.pillarCore:SetHidden(directDistMeters < 1.6)
+            end
+
+            -- Overhead pulsing diamond backing + crisp Guild Kiosk emblem at (wx, wy + 280, wz)
+            local emblemY = math.max(pinY, tY + pillarHeight) + bob
             if nav.beacon then
-                local bScale = distMeters > 20 and 1.45 or 1.15
+                local bScale = pinScale * 1.18
                 nav.beacon:Set3DLocalDimensions(bScale, bScale)
-                nav.beacon:Set3DRenderSpaceOrigin(tX, tY + 2.9 + bob, tZ)
+                nav.beacon:Set3DRenderSpaceOrigin(pinX, emblemY, pinZ)
                 nav.beacon:Set3DRenderSpaceOrientation(0, playerHeading, 0)
-                if mode == "bidtrail" then
-                    nav.beacon:SetColor(1.0, 0.82, 0.20, 0.96)
-                elseif mode == "zonenav" then
-                    nav.beacon:SetColor(0.0, 0.95, 0.95, 0.95)
-                elseif target.isVacant then
-                    nav.beacon:SetColor(0.25, 1.0, 0.55, 0.96)
-                else
-                    nav.beacon:SetColor(1.0, 0.85, 0.25, 0.92)
-                end
+                nav.beacon:SetColor(pr, pg, pb, 0.52 * pillarPulse * closeFade)
                 nav.beacon:SetHidden(false)
             end
+            if nav.pinEmblem then
+                nav.pinEmblem:Set3DLocalDimensions(pinScale, pinScale)
+                nav.pinEmblem:Set3DRenderSpaceOrigin(pinX, emblemY, pinZ)
+                nav.pinEmblem:Set3DRenderSpaceOrientation(0, playerHeading, 0)
+                nav.pinEmblem:SetColor(
+                    math.min(1.0, pr + 0.18),
+                    math.min(1.0, pg + 0.18),
+                    math.min(1.0, pb + 0.18),
+                    0.98 * closeFade
+                )
+                nav.pinEmblem:SetHidden(false)
+            end
+
+            -- Ground halo ring beneath target trader
             if nav.halo then
-                if distMeters <= 40 then
+                if directDistMeters <= 60 then
                     local hScale = 1.50 + 0.18 * math.sin(tSec * 3.0)
                     nav.halo:Set3DLocalDimensions(hScale, hScale)
                     nav.halo:Set3DRenderSpaceOrigin(tX, tY + 0.18, tZ)
                     nav.halo:Set3DRenderSpaceOrientation(-math.pi * 0.5, tSec * 0.8, 0)
-                    nav.halo:SetColor(r, g, b, 0.65)
+                    nav.halo:SetColor(pr, pg, pb, 0.65 * closeFade)
                     nav.halo:SetHidden(false)
                 else
                     nav.halo:SetHidden(true)
@@ -1378,10 +1491,16 @@ function FR:UpdateWayfinderGPS()
             end
         else
             if nav.beacon then nav.beacon:SetHidden(true) end
+            if nav.pinEmblem then nav.pinEmblem:SetHidden(true) end
+            if nav.pillarGlow then nav.pillarGlow:SetHidden(true) end
+            if nav.pillarCore then nav.pillarCore:SetHidden(true) end
             if nav.halo then nav.halo:SetHidden(true) end
         end
     else
         if nav.beacon then nav.beacon:SetHidden(true) end
+        if nav.pinEmblem then nav.pinEmblem:SetHidden(true) end
+        if nav.pillarGlow then nav.pillarGlow:SetHidden(true) end
+        if nav.pillarCore then nav.pillarCore:SetHidden(true) end
         if nav.halo then nav.halo:SetHidden(true) end
     end
 end
@@ -1833,8 +1952,8 @@ function FR:BuildUnifiedWayfinderPane(hud)
     nav3dBtn:SetText("3D: ON")
     if self.StyleTactileButton then
         self:StyleTactileButton(nav3dBtn, {
-            tooltipTitle = "In-World 3D Breadcrumb Trail",
-            tooltipText = "Toggle the glowing 3D chevron trail and overhead trader beacon.",
+            tooltipTitle = "In-World 3D Breadcrumb Trail (Nav3D v2)",
+            tooltipText = "Toggle the obstacle-aware 3D chevron corridor, overhead World Trader Pin, and vertical light pillar.\nAuto-learns sprint paths from Wayshrines/Houses (type /fr exportnav to export).",
         })
     end
     nav3dBtn:SetHandler("OnClicked", function()

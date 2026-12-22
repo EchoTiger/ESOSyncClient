@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <AssemblyName>RedfurSync.Core</AssemblyName>
     <RootNamespace>RedfurSync</RootNamespace>
     <Nullable>enable</Nullable>
@@ -31,6 +31,7 @@
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_KioskRecon.lua" Link="Resources\FissalRelay_KioskRecon.lua" />
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_KioskCoords3D.lua" Link="Resources\FissalRelay_KioskCoords3D.lua" />
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_Speedrun.lua" Link="Resources\FissalRelay_Speedrun.lua" />
+    <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_NavCorridors.lua" Link="Resources\FissalRelay_NavCorridors.lua" />
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_Nav3D.lua" Link="Resources\FissalRelay_Nav3D.lua" />
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_BidTrail.lua" Link="Resources\FissalRelay_BidTrail.lua" />
     <EmbeddedResource Include="..\AddOn\FissalRelay\FissalRelay_Bids.lua" Link="Resources\FissalRelay_Bids.lua" />
