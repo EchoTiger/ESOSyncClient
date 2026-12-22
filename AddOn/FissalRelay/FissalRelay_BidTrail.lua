@@ -18,9 +18,67 @@ local CANONICAL_GUILD_ALIASES = {
 }
 
 FR.bidPlanGuildFilter = FR.bidPlanGuildFilter or "ALL"
-FR.bidPlanRouteOrder  = FR.bidPlanRouteOrder  or "zone" -- "zone" (Zone-Clustered) or "guild" (By Guild)
+FR.bidPlanRouteOrder  = FR.bidPlanRouteOrder  or "hub_priority" -- "hub_priority" (default), "strict_priority", or "guild"
 FR.bidTrailList       = FR.bidTrailList       or {}
 FR._bidNavigatorActive = FR._bidNavigatorActive or false
+FR._liveWeeklyBidsMade = FR._liveWeeklyBidsMade or {}
+FR._liveWeeklyBidsWeek = FR._liveWeeklyBidsWeek or 0
+
+function FR:GetMaxGuildKioskBids()
+    local maxB = (GetMaxKioskBids and tonumber(GetMaxKioskBids())) or MAX_GUILD_KIOSK_BIDS or 10
+    if not maxB or maxB <= 0 then maxB = 10 end
+    return maxB
+end
+
+function FR:GetCurrentTradeWeekBounds(ts)
+    local now = ts or (GetTimeStamp and GetTimeStamp()) or 0
+    if self.GetTuesdayTradeWeek then
+        local ws, we = self:GetTuesdayTradeWeek(now)
+        ws = tonumber(ws) or 0
+        we = tonumber(we) or (ws > 0 and (ws + 604800) or 0)
+        return ws, we
+    end
+    return 0, 0
+end
+
+local function NormalizeTimestampSec(val)
+    local n = tonumber(val) or 0
+    if n > 100000000000 then
+        n = math.floor(n / 1000)
+    end
+    return n
+end
+
+function FR:ResolveManifestTargetFlipTs(manifest)
+    if type(manifest) ~= "table" then return 0 end
+    local tf = NormalizeTimestampSec(manifest.targetFlipTs)
+    if tf > 0 then return tf end
+    local ws = NormalizeTimestampSec(manifest.weekStart)
+    if ws > 0 then return ws + 604800 end
+    local ua = NormalizeTimestampSec(manifest.updatedAt)
+    if ua > 0 and self.GetTuesdayTradeWeek then
+        local _, we = self:GetTuesdayTradeWeek(ua)
+        return tonumber(we) or 0
+    end
+    return 0
+end
+
+function FR:RecordLiveWeeklyBidsMade(guildId, count, isFloor)
+    local gId = tonumber(guildId) or 0
+    local cnt = tonumber(count)
+    if gId <= 0 or cnt == nil or cnt < 0 then return end
+    local curWeekStart = self:GetCurrentTradeWeekBounds()
+    if self._liveWeeklyBidsWeek ~= curWeekStart then
+        self._liveWeeklyBidsMade = {}
+        self._liveWeeklyBidsWeek = curWeekStart
+    end
+    local prev = tonumber(self._liveWeeklyBidsMade[gId]) or 0
+    if isFloor then
+        self._liveWeeklyBidsMade[gId] = math.max(prev, cnt)
+    else
+        self._liveWeeklyBidsMade[gId] = cnt
+    end
+end
 
 local function CleanStr(s)
     if not s or type(s) ~= "string" then return "" end
@@ -145,45 +203,95 @@ end
      STATE MANAGEMENT & FISSAL BID PLAN LOADING
 ========================================================================= ]]--
 
+local function PurgeExpiredBidEntries(bt, curWeekStart, now)
+    if not bt or type(bt.entries) ~= "table" then return 0 end
+    local purged = 0
+    for i = #bt.entries, 1, -1 do
+        local e = bt.entries[i]
+        local eFlip = NormalizeTimestampSec(e and e.targetFlipTs)
+        local eWeek = NormalizeTimestampSec(e and e.weekStart)
+        local expired = (eFlip > 0 and now >= eFlip)
+            or (curWeekStart > 0 and eWeek > 0 and eWeek ~= curWeekStart)
+        if expired then
+            if e and e.key and bt.placedKeys then
+                bt.placedKeys[e.key] = nil
+            end
+            table.remove(bt.entries, i)
+            purged = purged + 1
+        end
+    end
+    return purged
+end
+
 function FR:EnsureBidTrailState()
-    if not self.savedVars then return nil, 0 end
-    local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
+    if not self.savedVars then return nil, 0, 0 end
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    local curWeekStart, curWeekEnd = self:GetCurrentTradeWeekBounds(now)
+
+    if self._liveWeeklyBidsWeek ~= curWeekStart then
+        self._liveWeeklyBidsMade = {}
+        self._liveWeeklyBidsWeek = curWeekStart
+    end
+
     if not self.savedVars.bidTrail then
         self.savedVars.bidTrail = {
             weekStart = curWeekStart,
+            targetFlipTs = curWeekEnd,
             entries = {},
             placedKeys = {},
             lastManifestTs = 0,
             planLabel = "Custom Bid Plan",
-            routeOrder = "zone",
+            routeOrder = "hub_priority",
         }
     end
     local bt = self.savedVars.bidTrail
-    if bt.weekStart ~= curWeekStart then
+    local planFlipTs = NormalizeTimestampSec(bt.targetFlipTs)
+    local isRolledOver = (curWeekStart > 0 and bt.weekStart ~= curWeekStart)
+        or (planFlipTs > 0 and now >= planFlipTs)
+
+    if isRolledOver then
+        local hadOldEntries = (type(bt.entries) == "table" and #bt.entries > 0)
         bt.weekStart = curWeekStart
+        bt.targetFlipTs = curWeekEnd
+        bt.entries = {}
         bt.placedKeys = {}
+        bt.planLabel = "Custom Bid Plan"
+        self._bidTrailTargetKey = nil
+        if hadOldEntries and self.MarkSavedVarsDirty then
+            self:MarkSavedVarsDirty("bid_plan_rollover_purge")
+        end
+    else
+        if planFlipTs <= 0 and curWeekEnd > 0 then
+            bt.targetFlipTs = curWeekEnd
+        end
+        local purged = PurgeExpiredBidEntries(bt, curWeekStart, now)
+        if purged > 0 and self.MarkSavedVarsDirty then
+            self:MarkSavedVarsDirty("bid_plan_expired_entries")
+        end
     end
+
     if not bt.entries then bt.entries = {} end
     if not bt.placedKeys then bt.placedKeys = {} end
-    if not bt.routeOrder then bt.routeOrder = "zone" end
+    if not bt.routeOrder or bt.routeOrder == "zone" then
+        bt.routeOrder = "hub_priority"
+    end
     self.bidPlanRouteOrder = bt.routeOrder
 
     if self.savedVars.settings then
         if self.savedVars.settings.bidTrailAutoPort == nil then
             self.savedVars.settings.bidTrailAutoPort = true
         end
-        if self.savedVars.settings.bidTrailAutoBid == nil then
-            self.savedVars.settings.bidTrailAutoBid = false
-        end
+        -- Honest 1-Click Co-Pilot invariant: never silently auto-submit without user click
+        self.savedVars.settings.bidTrailAutoBid = false
         if self.savedVars.settings.bidTrailDryRun == nil then
             self.savedVars.settings.bidTrailDryRun = true
         end
     end
 
-    return bt, curWeekStart
+    return bt, curWeekStart, curWeekEnd
 end
 
-function FR:NormalizeBidPlanEntry(raw, idxFallback)
+function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStartOverride)
     if type(raw) ~= "table" then return nil end
     local traderRaw = CleanStr(raw.trader or raw.kioskName or raw.kiosk or "")
     if traderRaw == "" then return nil end
@@ -198,6 +306,12 @@ function FR:NormalizeBidPlanEntry(raw, idxFallback)
     local gInfo = self:ResolveBidGuildInfo(raw.guildId or raw.guildKey or raw.guildName or raw.guild)
     local amount = self:ParseGoldAmount(raw.amount or raw.bidAmount or raw.bid) or 0
     if amount < 100 then return nil end
+
+    local curWeekStart, curWeekEnd = self:GetCurrentTradeWeekBounds()
+    local entryWeekStart = NormalizeTimestampSec(weekStartOverride or raw.weekStart)
+    if entryWeekStart <= 0 then entryWeekStart = curWeekStart end
+    local entryTargetFlip = NormalizeTimestampSec(targetFlipOverride or raw.targetFlipTs)
+    if entryTargetFlip <= 0 then entryTargetFlip = curWeekEnd end
 
     local key = self:MakeBidStopKey(gInfo.guildId, trader)
     return {
@@ -218,11 +332,13 @@ function FR:NormalizeBidPlanEntry(raw, idxFallback)
         source = raw.source or "manual",
         alreadyPlaced = (raw.alreadyPlaced == true),
         placedBy = CleanStr(raw.placedBy or ""),
+        weekStart = entryWeekStart,
+        targetFlipTs = entryTargetFlip,
     }
 end
 
-function FR:LoadFissalBidPlan(forceReload, silent)
-    local bt = self:EnsureBidTrailState()
+function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
+    local bt, curWeekStart, curWeekEnd = self:EnsureBidTrailState()
     if not bt then return false, 0 end
 
     local manifest = self.ActiveBidPlan
@@ -233,15 +349,47 @@ function FR:LoadFissalBidPlan(forceReload, silent)
         return false, 0
     end
 
-    local mTs = tonumber(manifest.updatedAt) or 1
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    local manifestFlipTs = self:ResolveManifestTargetFlipTs(manifest)
+    local isExpiredManifest = (manifestFlipTs > 0 and now >= manifestFlipTs)
+    if isExpiredManifest and not allowExpiredOverride then
+        local staleAge = (ZO_FormatDurationAgo and ZO_FormatDurationAgo(math.max(0, now - manifestFlipTs))) or "past reset"
+        if silent then
+            -- Never silently auto-import an expired prior-reset manifest on login or /reloadui!
+            return false, 0
+        end
+        if self.ShowConfirmModal then
+            self:ShowConfirmModal({
+                title = "EXPIRED BID PLAN WARNING",
+                titleColor = { 1.0, 0.35, 0.25 },
+                subtitle = CleanStr(manifest.label or "Fissal Weekly Bid Set"),
+                body = string.format("The bid plan on disk (FissalRelay_BidPlan.lua) targeted a Tuesday auction horn that passed |cFFD700%s|r ago.\n\nLoading prior-week bids risks placing outdated gold amounts on the wrong kiosks.", staleAge),
+                warning = "Wait for RedfurSync to sync this week's new plan (or paste a fresh FBP1 code), unless you intentionally want to inspect the old set.",
+                confirmText = "Load Expired Plan Anyway",
+                cancelText = "Cancel (Safe)",
+                danger = true,
+                onConfirm = function()
+                    self:LoadFissalBidPlan(true, false, true)
+                end,
+            })
+        else
+            self.PrintChat(string.format("|cFF5555Blocked Expired Bid Plan:|r Manifest '%s' expired %s ago. Sync a fresh plan or paste an FBP1 code.",
+                CleanStr(manifest.label or "Bid Plan"), staleAge))
+        end
+        return false, 0
+    end
+
+    local mTs = NormalizeTimestampSec(manifest.updatedAt)
+    if mTs <= 0 then mTs = 1 end
     if not forceReload and bt.lastManifestTs and bt.lastManifestTs >= mTs and #bt.entries > 0 then
         return false, #bt.entries
     end
 
+    local effectiveFlipTs = (manifestFlipTs > now) and manifestFlipTs or curWeekEnd
     local loaded = {}
     local seen = {}
     for i, raw in ipairs(manifest.entries) do
-        local norm = self:NormalizeBidPlanEntry(raw, i)
+        local norm = self:NormalizeBidPlanEntry(raw, i, effectiveFlipTs, curWeekStart)
         if norm then
             norm.source = "fissal"
             if not seen[norm.key] then
@@ -256,6 +404,8 @@ function FR:LoadFissalBidPlan(forceReload, silent)
     end
 
     bt.entries = loaded
+    bt.weekStart = curWeekStart
+    bt.targetFlipTs = effectiveFlipTs
     bt.lastManifestTs = mTs
     bt.planLabel = CleanStr(manifest.label or "Fissal Weekly Bid Set")
     if manifest.dryRunDefault ~= nil and self.savedVars and self.savedVars.settings and forceReload then
@@ -382,8 +532,12 @@ function FR:ResetBidPlanProgress()
 end
 
 function FR:ImportBidPlanFromText(rawText, appendMode)
-    local bt = self:EnsureBidTrailState()
+    local bt, curWeekStart, curWeekEnd = self:EnsureBidTrailState()
     if not bt then return false, "SavedVariables not ready" end
+
+    -- Always purge any stale prior-reset entries BEFORE appending so Append mode can never inherit last week's bids
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    PurgeExpiredBidEntries(bt, curWeekStart, now)
 
     local txt = tostring(rawText or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
     local lines = {}
@@ -477,6 +631,8 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
     end
 
     bt.entries = imported
+    bt.weekStart = curWeekStart
+    bt.targetFlipTs = curWeekEnd
     if not appendMode then
         bt.planLabel = "Imported Bid Set"
         bt.placedKeys = {}
@@ -557,6 +713,9 @@ function FR:GetVerifiedGuildKioskInfo(guildId)
             if type(ret5) == "number" and info.weeklyBidsMade == nil then
                 info.weeklyBidsMade = ret5
             end
+            if info.weeklyBidsMade ~= nil then
+                self:RecordLiveWeeklyBidsMade(guildId, info.weeklyBidsMade, false)
+            end
         end
     end
     if info.bankGold == nil and GetSelectedGuildBankId and GetGuildBankedMoney then
@@ -577,24 +736,96 @@ function FR:GetVerifiedGuildBankGold(guildId)
     return info.bankGold, info.existingBidAmount, info.existingBidKioskName, info.existingBidIsOnThisKiosk
 end
 
+function FR:GetGuildActiveBidCount(guildId, curWeekStart, liveBidsMap, bt)
+    local gId = tonumber(guildId) or 0
+    local maxBids = self:GetMaxGuildKioskBids()
+    if gId <= 0 then return 0, maxBids, {} end
+
+    -- Source 1: Cached C++ GetKioskGuildInfo weeklyBidsMade (reset automatically on Tuesday rollover)
+    local liveCacheCount = 0
+    if self._liveWeeklyBidsWeek == curWeekStart and self._liveWeeklyBidsMade then
+        liveCacheCount = tonumber(self._liveWeeklyBidsMade[gId]) or 0
+    end
+
+    -- Source 2: Saved active bids snapshot from EVENT_GUILD_KIOSK_ACTIVE_BIDS_RESPONSE
+    local snapshotCount = 0
+    local snaps = self.savedVars and self.savedVars.staff and self.savedVars.staff.kioskBidSnapshots
+    local snap = snaps and snaps[gId]
+    if type(snap) == "table" and tonumber(snap.weekStart) == curWeekStart then
+        snapshotCount = tonumber(snap.count) or 0
+    end
+
+    -- Source 3: Unioned distinct kiosks across current-week staff.bids (incl. off-plan), non-simulated placedKeys, and alreadyPlaced plan stops
+    local uniqueTraders = {}
+    local uniqueCount = 0
+    local function AddTrader(tName)
+        local tLow = string.lower(CleanStr(tName or ""))
+        if tLow ~= "" and not uniqueTraders[tLow] then
+            uniqueTraders[tLow] = true
+            uniqueCount = uniqueCount + 1
+        end
+    end
+
+    if liveBidsMap then
+        local prefix = tostring(gId) .. "|"
+        for k, _ in pairs(liveBidsMap) do
+            if string.sub(k, 1, #prefix) == prefix then
+                AddTrader(string.sub(k, #prefix + 1))
+            end
+        end
+    end
+
+    if bt and type(bt.placedKeys) == "table" then
+        local prefix = tostring(gId) .. "|"
+        for k, meta in pairs(bt.placedKeys) do
+            if type(meta) == "table" and meta.simulated ~= true and string.sub(k, 1, #prefix) == prefix then
+                AddTrader(string.sub(k, #prefix + 1))
+            end
+        end
+    end
+
+    if bt and type(bt.entries) == "table" then
+        for _, e in ipairs(bt.entries) do
+            if e and e.guildId == gId and e.alreadyPlaced == true then
+                AddTrader(e.trader)
+            end
+        end
+    end
+
+    local effectiveCount = math.max(liveCacheCount, snapshotCount, uniqueCount)
+    return effectiveCount, maxBids, uniqueTraders
+end
+
 function FR:CollectBidTrailData()
-    local bt = self:EnsureBidTrailState()
+    local bt, curWeekStart = self:EnsureBidTrailState()
     if not bt then
         self.bidTrailList = {}
-        self.bidTrailStats = { total = 0, placed = 0, remaining = 0, totalGold = 0, remainingGold = 0 }
+        self.bidTrailStats = { total = 0, placed = 0, remaining = 0, capped = 0, totalGold = 0, remainingGold = 0 }
         return self.bidTrailList
     end
 
     local liveBids = self:BuildCurrentWeekLiveBidsLookup()
     local travelCache = self.RefreshTravelCaches and self:RefreshTravelCaches(false) or nil
     local guildFilt = self.bidPlanGuildFilter or "ALL"
-    local orderMode = bt.routeOrder or self.bidPlanRouteOrder or "zone"
+    local orderMode = bt.routeOrder or self.bidPlanRouteOrder or "hub_priority"
+    if orderMode == "zone" then orderMode = "hub_priority" end
+
+    -- Precompute 3-source active bid cap status per guild
+    local guildCapInfo = {}
+    for _, entry in ipairs(bt.entries) do
+        local gId = tonumber(entry.guildId) or 0
+        if gId > 0 and not guildCapInfo[gId] then
+            local cnt, maxB, knownTraders = self:GetGuildActiveBidCount(gId, curWeekStart, liveBids, bt)
+            guildCapInfo[gId] = { activeBids = cnt, maxBids = maxB, knownTraders = knownTraders }
+        end
+    end
 
     local allRows = {}
     local stats = {
         total = 0,
         placed = 0,
         remaining = 0,
+        capped = 0,
         totalGold = 0,
         remainingGold = 0,
         byGuild = {},
@@ -607,7 +838,7 @@ function FR:CollectBidTrailData()
         local isPlaced = (liveMatch ~= nil) or (localMark ~= nil) or manifestPlaced
         local placedSource = liveMatch and ("Live (" .. (liveMatch.bidder or "ESO") .. ")")
             or (manifestPlaced and ("Placed (" .. ((entry.placedBy ~= "" and entry.placedBy) or "Relay") .. ")")
-            or (localMark and (localMark.simulated and "Dry-Run ✓" or (localMark.manual and "Marked Done" or "Auto-Bid ✓")) or nil))
+            or (localMark and (localMark.simulated and "Dry-Run ✓" or (localMark.manual and "Marked Done" or "Co-Pilot ✓")) or nil))
 
         local hubSpec = {
             hubKey = entry.hubKey,
@@ -631,6 +862,16 @@ function FR:CollectBidTrailData()
         local hasPerm = (not DoesPlayerHaveGuildPermission or not entry.guildId)
             or DoesPlayerHaveGuildPermission(entry.guildId, GUILD_PERMISSION_GUILD_KIOSK_BID)
 
+        local capMeta = guildCapInfo[tonumber(entry.guildId) or 0] or { activeBids = 0, maxBids = self:GetMaxGuildKioskBids(), knownTraders = {} }
+        local activeBids = capMeta.activeBids
+        local maxBids = capMeta.maxBids
+        if kioskInfo and kioskInfo.weeklyBidsMade ~= nil then
+            activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
+            capMeta.activeBids = activeBids
+        end
+        local isBidRaise = (existingBidIsOnThisKiosk == true)
+        local isGuildCapped = (not isPlaced) and (activeBids >= maxBids) and (not isBidRaise)
+
         local row = {
             key = entry.key,
             index = i,
@@ -649,6 +890,9 @@ function FR:CollectBidTrailData()
             notes = entry.notes or "",
             source = entry.source or "manual",
             isPlaced = isPlaced,
+            isGuildCapped = isGuildCapped,
+            guildActiveBids = activeBids,
+            guildMaxBids = maxBids,
             isLiveConfirmed = (liveMatch ~= nil),
             placedSource = placedSource,
             liveAmount = liveMatch and liveMatch.amount or nil,
@@ -667,6 +911,8 @@ function FR:CollectBidTrailData()
         stats.totalGold = stats.totalGold + row.amount
         if isPlaced then
             stats.placed = stats.placed + 1
+        elseif isGuildCapped then
+            stats.capped = stats.capped + 1
         else
             stats.remaining = stats.remaining + 1
             stats.remainingGold = stats.remainingGold + row.amount
@@ -679,6 +925,10 @@ function FR:CollectBidTrailData()
                 guildShort = row.guildShort,
                 count = 0,
                 placed = 0,
+                capped = 0,
+                activeBids = activeBids,
+                maxBids = maxBids,
+                isCapped = (activeBids >= maxBids),
                 gold = 0,
                 remainingGold = 0,
                 bankGold = bankGold,
@@ -687,8 +937,13 @@ function FR:CollectBidTrailData()
         local gs = stats.byGuild[row.guildId]
         gs.count = gs.count + 1
         gs.gold = gs.gold + row.amount
+        gs.activeBids = activeBids
+        gs.maxBids = maxBids
+        gs.isCapped = (activeBids >= maxBids)
         if isPlaced then
             gs.placed = gs.placed + 1
+        elseif isGuildCapped then
+            gs.capped = gs.capped + 1
         else
             gs.remainingGold = gs.remainingGold + row.amount
         end
@@ -698,30 +953,65 @@ function FR:CollectBidTrailData()
         end
     end
 
-    -- Sort stops cleanly: unplaced first, then by Zone-Clustered OR By-Guild
+    -- Compute hub minimum priority (among unplaced, non-capped stops first; fallback to all stops in hub)
+    local hubMinPriority = {}
+    local hubMinPriorityAll = {}
+    for _, r in ipairs(allRows) do
+        local hk = r.hubKey or ""
+        local prio = tonumber(r.priority) or 9999
+        if not hubMinPriorityAll[hk] or prio < hubMinPriorityAll[hk] then
+            hubMinPriorityAll[hk] = prio
+        end
+        if not r.isPlaced and not r.isGuildCapped then
+            if not hubMinPriority[hk] or prio < hubMinPriority[hk] then
+                hubMinPriority[hk] = prio
+            end
+        end
+    end
+    for hk, allPrio in pairs(hubMinPriorityAll) do
+        if not hubMinPriority[hk] then
+            hubMinPriority[hk] = allPrio
+        end
+    end
+
+    -- Priority-driven route ordering:
+    --   "hub_priority" (default): Hubs ordered by highest-priority (lowest number) unplaced stop,
+    --                             intra-hub ordered strictly by priority (never alphabetical!).
+    --   "strict_priority":        Pure global priority 1 -> N across Tamriel.
+    --   "guild":                  Grouped by guild (Post -> Caravan -> Dealers), then strict priority.
     local guildOrderWeight = { post = 1, caravan = 2, dealers = 3 }
     table.sort(allRows, function(a, b)
         local ap = a.isPlaced and 1 or 0
         local bp = b.isPlaced and 1 or 0
         if ap ~= bp then return ap < bp end
 
-        if orderMode == "guild" then
+        local ac = a.isGuildCapped and 1 or 0
+        local bc = b.isGuildCapped and 1 or 0
+        if ac ~= bc then return ac < bc end
+
+        if orderMode == "strict_priority" then
+            if a.priority ~= b.priority then return a.priority < b.priority end
+            if a.hubKey ~= b.hubKey then return a.hubKey < b.hubKey end
+            return a.trader < b.trader
+        elseif orderMode == "guild" then
             local ga = guildOrderWeight[a.guildKey] or 9
             local gb = guildOrderWeight[b.guildKey] or 9
             if ga ~= gb then return ga < gb end
             if a.guildName ~= b.guildName then return a.guildName < b.guildName end
             if a.priority ~= b.priority then return a.priority < b.priority end
-            if a.zone ~= b.zone then return a.zone < b.zone end
+            if a.hubKey ~= b.hubKey then return a.hubKey < b.hubKey end
             return a.trader < b.trader
         else
-            -- Zone-Clustered: keep same zone & hub together to minimize loading screens!
-            if a.zone ~= b.zone then return a.zone < b.zone end
-            if a.city ~= b.city then return a.city < b.city end
+            -- Hub-Clustered Priority: minimize ports while strictly honoring priority!
+            local ha = hubMinPriority[a.hubKey or ""] or 9999
+            local hb = hubMinPriority[b.hubKey or ""] or 9999
+            if ha ~= hb then return ha < hb end
+            if a.hubKey ~= b.hubKey then return a.hubKey < b.hubKey end
+            if a.priority ~= b.priority then return a.priority < b.priority end
             if a.trader ~= b.trader then return a.trader < b.trader end
             local ga = guildOrderWeight[a.guildKey] or 9
             local gb = guildOrderWeight[b.guildKey] or 9
-            if ga ~= gb then return ga < gb end
-            return a.priority < b.priority
+            return ga < gb
         end
     end)
 
@@ -736,11 +1026,11 @@ end
 
 function FR:GetNextUnplacedBidStop(excludeKey)
     if not self.bidTrailList then self:CollectBidTrailData() end
-    -- Prefer stops in the player's CURRENT zone/hub first so we never port away while local bids remain!
+    -- Prefer actionable (non-capped) stops in the player's CURRENT zone/hub first so we never port away while local bids remain!
     local curZoneUpper = self.DetectCurrentCanonicalZone and self:DetectCurrentCanonicalZone() or nil
     local firstAny = nil
     for _, row in ipairs(self.bidTrailList or {}) do
-        if not row.isPlaced and row.key ~= excludeKey then
+        if not row.isPlaced and not row.isGuildCapped and row.key ~= excludeKey then
             if not firstAny then firstAny = row end
             if curZoneUpper and row.zone == curZoneUpper then
                 return row
@@ -755,7 +1045,7 @@ function FR:GetDisplayBidTrailHub()
 
     if self._bidTrailTargetKey then
         for _, row in ipairs(self.bidTrailList or {}) do
-            if row.key == self._bidTrailTargetKey and not row.isPlaced then
+            if row.key == self._bidTrailTargetKey and not row.isPlaced and not row.isGuildCapped then
                 return row, true
             end
         end
@@ -788,6 +1078,7 @@ function FR:ToggleBidStopPlaced(stopKey, forcePlaced, meta)
 end
 
 function FR:PortToBidStop(stopRow, chosenMethod)
+    self:CancelPendingBidAutoPort()
     if not stopRow then
         self.PrintChat("Bid Trail: All planned bids are complete! No remaining stops.")
         return false
@@ -883,7 +1174,7 @@ end
      BID CO-PILOT BANNER & AUTO-BID ENGINE (TRADER WINDOW HOOKS)
 ========================================================================= ]]--
 
-function FR:FindMatchingUnplacedBidsForTrader(rawNpcName)
+function FR:FindMatchingUnplacedBidsForTrader(rawNpcName, includeCapped)
     local cleanNpc = CleanStr(rawNpcName or "")
     if cleanNpc == "" then return {}, "" end
     local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(cleanNpc) or nil
@@ -893,7 +1184,7 @@ function FR:FindMatchingUnplacedBidsForTrader(rawNpcName)
     self:CollectBidTrailData()
     local matches = {}
     for _, row in ipairs(self.bidTrailList or {}) do
-        if not row.isPlaced and string.lower(row.trader or "") == canonLower then
+        if not row.isPlaced and (includeCapped == true or not row.isGuildCapped) and string.lower(row.trader or "") == canonLower then
             table.insert(matches, row)
         end
     end
@@ -1064,7 +1355,27 @@ function FR:SubmitPlannedGuildKioskBid(stop)
         return false
     end
 
-    local bankGold = self:GetVerifiedGuildBankGold(stop.guildId)
+    local kioskInfo = self:GetVerifiedGuildKioskInfo(stop.guildId)
+    local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or (stop.existingBidIsOnThisKiosk == true)
+    local bt, curWeekStart = self:EnsureBidTrailState()
+    local liveBids = self:BuildCurrentWeekLiveBidsLookup()
+    local activeBids, maxBids = self:GetGuildActiveBidCount(stop.guildId, curWeekStart, liveBids, bt)
+    if kioskInfo and kioskInfo.weeklyBidsMade ~= nil then
+        activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
+    end
+    if activeBids >= maxBids and not existingBidIsOnThisKiosk then
+        self:RecordLiveWeeklyBidsMade(stop.guildId, maxBids, true)
+        self.PrintChat(string.format("|cFF5555Guild Full (%d/%d):|r %s has already reached ESO's weekly bid cap — skipping %s!",
+            activeBids, maxBids, stop.guildName, stop.trader))
+        self:CollectBidTrailData()
+        if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+            self:UpdateBidsUI()
+        end
+        if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+        return false
+    end
+
+    local bankGold = (kioskInfo and kioskInfo.bankGold) or self:GetVerifiedGuildBankGold(stop.guildId)
     if bankGold ~= nil and bankGold < stop.amount then
         self.PrintChat(string.format("|cFF5555Insufficient Guild Bank Gold:|r %s has %sg, need %sg for %s!",
             stop.guildName, ZO_LocalizeDecimalNumber(bankGold), ZO_LocalizeDecimalNumber(stop.amount), stop.trader))
@@ -1079,6 +1390,7 @@ function FR:SubmitPlannedGuildKioskBid(stop)
     self._bidSubmitInFlight = {
         stop = stop,
         submittedAt = GetTimeStamp(),
+        wasRaise = existingBidIsOnThisKiosk,
     }
     self.PrintChat(string.format("|cFFD700Submitting Bid:|r |cFFFFFF%s|r -> |cFFD700%sg|r on |c00FFCC%s|r...",
         stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), stop.trader))
@@ -1101,16 +1413,64 @@ function FR:SubmitPlannedGuildKioskBid(stop)
 end
 
 function FR:TryPrefillNativeBidDialog(stop)
-    if not stop then return end
-    -- Best-effort non-fatal pre-fill of ESO's native keyboard guild kiosk bid UI
+    if not stop or not stop.guildId then return false, "no_stop" end
+    local verified = false
+    local selectedGuildName = nil
+
     pcall(function()
-        if GUILD_KIOSK_BID_WINDOW and GUILD_KIOSK_BID_WINDOW.SetBidAmount then
-            GUILD_KIOSK_BID_WINDOW:SetBidAmount(stop.amount)
+        local win = GUILD_KIOSK_BID_WINDOW
+        if not win then return end
+
+        local combo = win.guildComboBox
+        if not combo and ZO_ComboBox_ObjectFromContainer then
+            local container = win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
+            if container then
+                combo = ZO_ComboBox_ObjectFromContainer(container)
+            end
         end
-        if ZO_GuildKioskBidDialogMoneyInput then
-            ZO_GuildKioskBidDialogMoneyInput:SetText(tostring(stop.amount))
+
+        local targetNameLower = string.lower(CleanStr(stop.guildName or ""))
+        if combo and combo.GetItems and combo.SelectItem then
+            local items = combo:GetItems() or {}
+            for _, item in ipairs(items) do
+                local itemGid = tonumber(item.guildId or item.id or (item.data and item.data.guildId)) or 0
+                local itemName = string.lower(CleanStr(item.name or ""))
+                if (itemGid > 0 and itemGid == stop.guildId)
+                    or (targetNameLower ~= "" and itemName == targetNameLower)
+                then
+                    combo:SelectItem(item, false)
+                    break
+                end
+            end
+        elseif win.SetGuildId then
+            win:SetGuildId(stop.guildId)
+        end
+
+        -- Strict post-selection verification: NEVER prefill gold if ESO's dialog is pointing at a different guild!
+        local activeGid = tonumber(win.guildId) or 0
+        if combo and combo.GetSelectedItemData then
+            local sel = combo:GetSelectedItemData()
+            if sel then
+                selectedGuildName = CleanStr(sel.name or "")
+                local selGid = tonumber(sel.guildId or sel.id or (sel.data and sel.data.guildId)) or 0
+                if selGid > 0 then activeGid = selGid end
+            end
+        end
+
+        if activeGid == stop.guildId
+            or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower)
+        then
+            verified = true
+            if win.SetBidAmount then
+                win:SetBidAmount(stop.amount)
+            end
+            if ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.SetText then
+                ZO_GuildKioskBidDialogMoneyInput:SetText(tostring(stop.amount))
+            end
         end
     end)
+
+    return verified, selectedGuildName
 end
 
 function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
@@ -1120,10 +1480,10 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         return
     end
 
-    local matches, canonNpc = self:FindMatchingUnplacedBidsForTrader(npcName)
+    local matches, canonNpc = self:FindMatchingUnplacedBidsForTrader(npcName, false)
+    local cappedMatches = (#matches == 0) and self:FindMatchingUnplacedBidsForTrader(npcName, true) or {}
     local settings = (self.savedVars and self.savedVars.settings) or {}
     local isDryRun = (settings.bidTrailDryRun == true)
-    local isAutoBid = (settings.bidTrailAutoBid == true) and (not isDryRun)
 
     self:CreateBidCopilotBanner()
     local ban = self.bidCopilotBanner
@@ -1136,7 +1496,15 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         local liveBankGold = (kioskInfo and kioskInfo.bankGold) or stop.bankGold
         local existingBidAmount = (kioskInfo and kioskInfo.existingBidAmount) or stop.existingBidAmount or 0
         local existingBidKioskName = (kioskInfo and kioskInfo.existingBidKioskName) or stop.existingBidKioskName or ""
+        local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or (stop.existingBidIsOnThisKiosk == true)
         local hasExistingBid = (existingBidAmount > 0)
+
+        local activeBids = tonumber(stop.guildActiveBids) or 0
+        local maxBids = tonumber(stop.guildMaxBids) or self:GetMaxGuildKioskBids()
+        if kioskInfo and kioskInfo.weeklyBidsMade ~= nil then
+            activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
+        end
+        local isCappedNow = (activeBids >= maxBids) and (not existingBidIsOnThisKiosk)
 
         local bankTxt = liveBankGold and (ZO_LocalizeDecimalNumber(liveBankGold) .. "g") or "--"
         local lowFunds = (liveBankGold ~= nil and liveBankGold < stop.amount)
@@ -1144,13 +1512,19 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
 
         if isDryRun then
             ban.bg:SetEdgeColor(0.0, 0.90, 0.95, 1.0)
-            ban.titleLbl:SetText(string.format("|c00FFCC✓ EXACT MATCH [DRY-RUN]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  Planned Bid: |cFFD700%sg|r  •  Bank: %s",
-                stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+            ban.titleLbl:SetText(string.format("|c00FFCC✓ EXACT MATCH [DRY-RUN 0g]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned: |cFFD700%sg|r  •  Bank: %s",
+                stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
             ban.subLbl:SetText("|c88CCDDPractice mode active (0g spent). Click Simulate Bid to test trail & auto-port!|r")
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
             ban.actionBtn:SetText("Simulate Bid ✓")
+        elseif isCappedNow then
+            ban.bg:SetEdgeColor(1.0, 0.45, 0.15, 1.0)
+            ban.titleLbl:SetText(string.format("|cFF6633⚠ GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)", activeBids, maxBids, stop.trader, stop.city))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  All %d weekly bid slots are full!", stop.guildName, maxBids))
+            ban.subLbl:SetText("|cFFAA66New bids blocked to protect against ESO 10-bid cap error (existing kiosk raises still allowed).|r")
+            ban.actionBtn:SetHidden(true)
         elseif lowFunds or not stop.hasBidPerm then
             ban.bg:SetEdgeColor(1.0, 0.30, 0.25, 1.0)
             ban.titleLbl:SetText(string.format("|cFF5555⚠ BID GUARD BLOCKED:|r |cFFFFFF%s|r (%s)", stop.trader, stop.city))
@@ -1160,37 +1534,55 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.actionBtn:SetHidden(true)
         elseif isBidWindowOpen then
             -- Never auto-submit GuildKioskBid without a direct user hardware click:
-            -- prefill native bid dialog and keep one-click confirmation button ready.
-            self:TryPrefillNativeBidDialog(stop)
+            -- verify native dropdown guild before prefilling gold, and keep 1-click Fissal button armed.
+            local nativeSynced, selName = self:TryPrefillNativeBidDialog(stop)
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
             ban.actionBtn:SetText("Bid " .. FormatGoldShort(stop.amount))
 
-            if hasExistingBid then
+            if not nativeSynced then
+                local selNote = (selName and selName ~= "") and (" (" .. selName .. ")") or ""
+                ban.bg:SetEdgeColor(1.0, 0.35, 0.18, 1.0)
+                ban.titleLbl:SetText(string.format("|cFF6633⚠ NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r  •  Native UI%s NOT prefilled!",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), selNote))
+                ban.subLbl:SetText("|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) — do NOT press native Confirm!|r")
+            elseif hasExistingBid then
                 local existingLoc = (existingBidKioskName ~= "") and (" on " .. existingBidKioskName) or ""
                 ban.bg:SetEdgeColor(1.0, 0.72, 0.12, 1.0)
                 ban.titleLbl:SetText(string.format("|cFFBB22⚠ EXISTING BID (%sg):|r |cFFFFFF%s|r (%s)%s",
                     ZO_LocalizeDecimalNumber(existingBidAmount), stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  Planned: |cFFD700%sg|r  •  Existing: |cFFAA22%sg%s|r  •  Bank: %s",
-                    stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
-                ban.subLbl:SetText("|cFFBB33Notice: Guild already has an existing bid! Click Bid button (or press Confirm) only to overwrite.|r")
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned: |cFFD700%sg|r  •  Existing: |cFFAA22%sg%s|r  •  Bank: %s",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
+                ban.subLbl:SetText("|cFFBB33Notice: Guild already has an existing bid! Click Fissal [Bid] button only to raise/overwrite.|r")
             else
                 ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
-                ban.titleLbl:SetText(string.format("|c59E08A✓ EXACT TRADER MATCH:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  Bid: |cFFD700%sg|r  •  Bank: |c59E08A%s|r",
-                    stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-                ban.subLbl:SetText("|cFFD700Co-Pilot Ready:|r Click Bid button (or press Confirm) to submit!" .. (stop.notes ~= "" and ("  •  " .. stop.notes) or ""))
+                ban.titleLbl:SetText(string.format("|c59E08A✓ EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Bid: |cFFD700%sg|r  •  Bank: |c59E08A%s|r",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+                ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  •  " .. stop.notes) or ""))
             end
         else
             -- In NPC chatter before clicking "Bid on Trader"
             ban.bg:SetEdgeColor(0.95, 0.72, 0.16, 1.0)
             ban.titleLbl:SetText(string.format("|c59E08A✓ MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  Planned Bid: |cFFD700%sg|r  •  Bank: %s",
-                stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-            ban.subLbl:SetText("|cE6C387Click 'Bid on Trader' to open the bid window & prefill your planned bid.|r")
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned Bid: |cFFD700%sg|r  •  Bank: %s",
+                stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+            ban.subLbl:SetText("|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
             ban.actionBtn:SetHidden(true)
         end
 
+        ban:SetHidden(false)
+    elseif #cappedMatches > 0 then
+        local cStop = cappedMatches[1]
+        ban._activeStop = nil
+        ban.bg:SetEdgeColor(1.0, 0.45, 0.15, 1.0)
+        ban.titleLbl:SetText(string.format("|cFF6633⚠ GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)",
+            cStop.guildActiveBids or 10, cStop.guildMaxBids or 10, cStop.trader, cStop.city))
+        ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r already used all %d weekly bids — stop suppressed!",
+            cStop.guildName, cStop.guildMaxBids or 10))
+        ban.subLbl:SetText("|cFFAA66Move to next non-capped guild stop via Wayfinder HUD.|r")
+        ban.actionBtn:SetHidden(true)
         ban:SetHidden(false)
     elseif self._bidNavigatorActive or self.wayfinderMode == "bidtrail" then
         -- Wrong trader safety guard!
@@ -1201,7 +1593,7 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r Talking to |cFFFFFF%s|r", canonNpc))
             ban.detailLbl:SetText(string.format("Planned target is |cFFD700%s|r (%s) for |c00FFCC%s|r (%sg)",
                 nextStop.trader, nextStop.city, nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
-            ban.subLbl:SetText("|cFF9988Auto-Bid is blocked on non-matching kiosks to protect your guild bank.|r")
+            ban.subLbl:SetText("|cFF9988Co-Pilot is locked on non-matching kiosks to protect your guild bank.|r")
             ban.actionBtn:SetHidden(true)
             ban:SetHidden(false)
         else
@@ -1223,22 +1615,25 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
 
     local bt = self:EnsureBidTrailState()
     local settings = (self.savedVars and self.savedVars.settings) or {}
-    local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, remainingGold = 0 }
+    local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, capped = 0, remainingGold = 0 }
     local isDryRun = (settings.bidTrailDryRun == true)
-    local isAutoBid = (settings.bidTrailAutoBid == true) and (not isDryRun)
     local isAutoPort = (settings.bidTrailAutoPort ~= false)
-    local orderLabel = (bt and bt.routeOrder == "guild") and "By Guild" or "Zone-Cluster"
+    local rOrder = (bt and bt.routeOrder) or "hub_priority"
+    local orderLabel = (rOrder == "guild" and "By Guild")
+        or (rOrder == "strict_priority" and "Strict Priority")
+        or "Hub Priority"
 
-    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN]|r" or (isAutoBid and "|cFF6633[AUTO-BID]|r" or "|cFFD700[CO-PILOT]|r")
-    hud.statusLbl:SetText(string.format("%s  |  Placed: |c59E08A%d/%d|r  |  Left: |cFFD700%sg|r",
-        modeBadge, stats.placed or 0, stats.total or 0, FormatGoldShort(stats.remainingGold or 0)))
+    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN 0g]|r" or "|cFFD700[1-CLICK CO-PILOT]|r"
+    local cappedTag = ((stats.capped or 0) > 0) and string.format("  |  |cFF6633%d capped|r", stats.capped) or ""
+    hud.statusLbl:SetText(string.format("%s  |  Placed: |c59E08A%d/%d|r  |  Left: |cFFD700%sg|r%s",
+        modeBadge, stats.placed or 0, stats.total or 0, FormatGoldShort(stats.remainingGold or 0), cappedTag))
 
     if self._bidAutoPortPending then
         hud.coopLbl:SetText(string.format("|c59E08AAuto-Porting -> %s in %.1fs...|r  (click Cancel button below to stay)",
             self._bidAutoPortPending.city or "?", math.max(0, self._bidAutoPortRemaining or 0)))
     else
         hud.coopLbl:SetText(string.format("|cE6C387Plan:|r %s  •  Order: %s",
-            TruncateStr((bt and bt.planLabel) or "Custom", 24), orderLabel))
+            TruncateStr((bt and bt.planLabel) or "Custom", 22), orderLabel))
     end
 
     -- Row 2 toggles
@@ -1248,14 +1643,11 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
     end
     if hud.coopBtn then
         if isDryRun then
-            hud.coopBtn:SetText("Dry-Run: ON")
+            hud.coopBtn:SetText("Dry-Run (0g)")
             if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.0, 0.90, 0.95 }) end
-        elseif isAutoBid then
-            hud.coopBtn:SetText("Auto-Bid: LIVE")
-            if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 1.0, 0.42, 0.18 }) end
         else
-            hud.coopBtn:SetText("Co-Pilot Only")
-            if styleToggleFn then styleToggleFn(self, hud.coopBtn, false, { 0.95, 0.72, 0.20 }) end
+            hud.coopBtn:SetText("Co-Pilot: ARMED")
+            if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.95, 0.72, 0.20 }) end
         end
     end
 
@@ -1474,6 +1866,18 @@ function FR:InitializeBidTrailEngine()
     if EVENT_GUILD_KIOSK_CONSIDER_BID_START then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidConsiderStart", EVENT_GUILD_KIOSK_CONSIDER_BID_START, function()
             self._inKioskBidWindow = true
+            -- Refresh live weeklyBidsMade counts from C++ GetKioskGuildInfo for all planned guilds while bid window is open
+            local bt = self:EnsureBidTrailState()
+            if bt and type(bt.entries) == "table" then
+                local probedGids = {}
+                for _, e in ipairs(bt.entries) do
+                    local gId = tonumber(e.guildId) or 0
+                    if gId > 0 and not probedGids[gId] then
+                        probedGids[gId] = true
+                        self:GetVerifiedGuildKioskInfo(gId)
+                    end
+                end
+            end
             local npc = GetUnitName and GetUnitName("interact") or ""
             self:UpdateBidCopilotBannerForInteract(npc, true)
         end)
@@ -1485,7 +1889,7 @@ function FR:InitializeBidTrailEngine()
         end)
     end
 
-    -- Native ESO Guild Kiosk Result (Bid Confirmed or Error)
+    -- Native ESO Guild Kiosk Result (Bid Confirmed or Error with SI_GUILDKIOSKRESULT translation)
     if EVENT_GUILD_KIOSK_RESULT then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidKioskResult", EVENT_GUILD_KIOSK_RESULT, function(_, response)
             local successCode = GUILD_KIOSK_BID_SUCCESSFUL or 0
@@ -1496,15 +1900,49 @@ function FR:InitializeBidTrailEngine()
                 local stop = (inFlight and inFlight.stop) or (self.bidCopilotBanner and self.bidCopilotBanner._activeStop)
                 if not stop then
                     local npc = GetUnitName and GetUnitName("interact") or ""
-                    local matches = self:FindMatchingUnplacedBidsForTrader(npc)
+                    local matches = self:FindMatchingUnplacedBidsForTrader(npc, false)
                     stop = matches[1]
                 end
                 if stop then
+                    local wasRaise = (inFlight and inFlight.wasRaise == true) or (stop.existingBidIsOnThisKiosk == true)
+                    if not wasRaise and stop.guildId and stop.guildId > 0 then
+                        local prevLive = (self._liveWeeklyBidsWeek == select(1, self:GetCurrentTradeWeekBounds())
+                            and tonumber(self._liveWeeklyBidsMade[stop.guildId])) or (tonumber(stop.guildActiveBids) or 0)
+                        self:RecordLiveWeeklyBidsMade(stop.guildId, prevLive + 1, true)
+                    end
+                    if self.RecordPlacedBid then
+                        self:RecordPlacedBid(stop.guildId, stop.trader, stop.amount)
+                    end
                     self:CompleteBidStopAndAdvance(stop, false)
                 end
-            elseif inFlight and inFlight.stop then
-                self.PrintChat(string.format("|cFF5555Guild Kiosk Bid Response (%s):|r Bid on %s was not confirmed.",
-                    tostring(response), inFlight.stop.trader or "?"))
+            else
+                local reasonText = (GetString and response ~= nil and GetString("SI_GUILDKIOSKRESULT", response)) or ""
+                if reasonText == "" then
+                    reasonText = "Code " .. tostring(response)
+                end
+                local targetStop = (inFlight and inFlight.stop) or (self.bidCopilotBanner and self.bidCopilotBanner._activeStop)
+                local isTooMany = (GUILD_KIOSK_TOO_MANY_BIDS ~= nil and response == GUILD_KIOSK_TOO_MANY_BIDS)
+                    or string.find(string.lower(reasonText), "maximum", 1, true) ~= nil
+                    or string.find(string.lower(reasonText), "too many", 1, true) ~= nil
+
+                if isTooMany and targetStop and targetStop.guildId and targetStop.guildId > 0 then
+                    local maxBids = self:GetMaxGuildKioskBids()
+                    self:RecordLiveWeeklyBidsMade(targetStop.guildId, maxBids, true)
+                    self.PrintChat(string.format("|cFF6633Guild Kiosk Bid Blocked (%s):|r %s reached |cFFD700%d/%d weekly bids|r — suppressing remaining stops for this guild!",
+                        reasonText, targetStop.guildName or "Guild", maxBids, maxBids))
+                    self:CollectBidTrailData()
+                    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+                        self:UpdateBidsUI()
+                    end
+                    if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+                    local npc = GetUnitName and GetUnitName("interact") or ""
+                    if npc ~= "" then
+                        self:UpdateBidCopilotBannerForInteract(npc, self._inKioskBidWindow == true)
+                    end
+                elseif targetStop then
+                    self.PrintChat(string.format("|cFF5555Guild Kiosk Bid Failed (%s):|r %s on %s was not confirmed.",
+                        reasonText, targetStop.guildName or "Guild", targetStop.trader or "?"))
+                end
             end
         end)
     end

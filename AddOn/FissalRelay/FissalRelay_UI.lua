@@ -1614,7 +1614,7 @@ function FR:CreateSettingsMenu()
             step = 1,
             getFunc = function() return FR.savedVars.historyDepthDays end,
             setFunc = function(value) FR.savedVars.historyDepthDays = value end,
-            default = 30,
+            default = 15,
         },
         {
             type = "button",
@@ -1625,10 +1625,10 @@ function FR:CreateSettingsMenu()
                 local msg
                 if pruned and pruned > 0 then
                     msg = string.format("Pruning complete! Purged %s expired sales records (> %d days old).",
-                        ZO_LocalizeDecimalNumber(pruned), FR.savedVars.historyDepthDays or 30)
+                        ZO_LocalizeDecimalNumber(pruned), FR.savedVars.historyDepthDays or 15)
                 else
                     msg = string.format("All records are fresh! No sales older than %d days found.",
-                        FR.savedVars.historyDepthDays or 30)
+                        FR.savedVars.historyDepthDays or 15)
                 end
                 ZO_Alert(UI_ALERT_CATEGORY_ALERT, SOUNDS.LOCKPICKING_UNLOCKED, "|cFF9900[Fissal]|r " .. msg)
             end,

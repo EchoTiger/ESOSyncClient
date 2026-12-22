@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "1.9.12";
-        public const int LatestAddonVersionCode = 10912;
+        public const string LatestAddonVersion = "1.10.0";
+        public const int LatestAddonVersionCode = 11000;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -60,6 +60,7 @@ namespace RedfurSync
             "FissalRelay_MotD.lua",
             "FissalRelay_Audit.lua",
             "FissalRelay_KioskRecon.lua",
+            "FissalRelay_KioskCoords3D.lua",
             "FissalRelay_Speedrun.lua",
             "FissalRelay_Nav3D.lua",
             "FissalRelay_BidTrail.lua",
@@ -1361,12 +1362,23 @@ namespace RedfurSync
 
         public static async Task<bool> SyncBidPlanManifestAsync(UploadService uploader, string? esoLiveDir = null, Action<string>? log = null, CancellationToken cancellationToken = default)
         {
+            var (ok, _) = await SyncBidPlanManifestWithResultAsync(uploader, esoLiveDir, log, null, cancellationToken).ConfigureAwait(false);
+            return ok;
+        }
+
+        public static async Task<(bool ok, bool changed)> SyncBidPlanManifestWithResultAsync(
+            UploadService uploader,
+            string? esoLiveDir = null,
+            Action<string>? log = null,
+            Func<bool>? isEsoRunningOverride = null,
+            CancellationToken cancellationToken = default)
+        {
             try
             {
                 var liveDir = !string.IsNullOrWhiteSpace(esoLiveDir) ? esoLiveDir : FindEsoLiveDirectory();
                 if (string.IsNullOrWhiteSpace(liveDir))
                 {
-                    return false;
+                    return (false, false);
                 }
 
                 var addonDir = Path.Combine(liveDir, "AddOns", AddonDirectoryName);
@@ -1375,11 +1387,11 @@ namespace RedfurSync
                     Directory.CreateDirectory(addonDir);
                 }
 
-                var (ok, forbidden, luaContent, label, _, expectedHash, signature, err) = await uploader.FetchLatestBidPlanManifestAsync(cancellationToken);
+                var (ok, forbidden, luaContent, label, _, expectedHash, signature, err) = await uploader.FetchLatestBidPlanManifestAsync(cancellationToken).ConfigureAwait(false);
                 if (forbidden)
                 {
                     // Non-owner guild member or anonymous relay device — silently skip without error
-                    return false;
+                    return (false, false);
                 }
                 if (!ok || string.IsNullOrWhiteSpace(luaContent))
                 {
@@ -1387,20 +1399,20 @@ namespace RedfurSync
                     {
                         Debug.WriteLine($"[BidPlan Sync] Skipped: {err}");
                     }
-                    return false;
+                    return (false, false);
                 }
 
                 if (!luaContent.Contains("FR.ActiveBidPlan", StringComparison.Ordinal))
                 {
                     log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: unexpected payload structure.");
-                    return false;
+                    return (false, false);
                 }
 
                 // Fail closed: require SHA-256 digest on every manifest payload
                 if (string.IsNullOrWhiteSpace(expectedHash))
                 {
                     log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: missing required SHA-256 hash.");
-                    return false;
+                    return (false, false);
                 }
 
                 var payloadBytes = Encoding.UTF8.GetBytes(luaContent);
@@ -1408,7 +1420,7 @@ namespace RedfurSync
                 if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     log?.Invoke("[BidPlan Sync] Rejected bid plan manifest: SHA-256 digest mismatch.");
-                    return false;
+                    return (false, false);
                 }
 
                 if (!string.IsNullOrWhiteSpace(signature))
@@ -1417,7 +1429,7 @@ namespace RedfurSync
                     if (!sigOk)
                     {
                         log?.Invoke($"[BidPlan Sync] Rejected bid plan manifest: {sigErr}");
-                        return false;
+                        return (false, false);
                     }
                 }
 
@@ -1425,31 +1437,36 @@ namespace RedfurSync
                 luaContent = luaContent.TrimStart('\uFEFF');
                 if (File.Exists(bidPlanFilePath))
                 {
-                    var existingContent = (await File.ReadAllTextAsync(bidPlanFilePath, cancellationToken)).TrimStart('\uFEFF');
+                    var existingContent = (await File.ReadAllTextAsync(bidPlanFilePath, cancellationToken).ConfigureAwait(false)).TrimStart('\uFEFF');
                     if (string.Equals(existingContent.Trim(), luaContent.Trim(), StringComparison.Ordinal))
                     {
-                        return true;
+                        return (true, false);
                     }
                 }
 
                 var tmpPath = bidPlanFilePath + $".{Guid.NewGuid():N}.tmp";
-                await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+                await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
                 File.Move(tmpPath, bidPlanFilePath, overwrite: true);
 
                 log?.Invoke($"[BidPlan Sync] ✓ Updated confidential owner Bid Plan ({label ?? "active"}) at {bidPlanFilePath}");
-                return true;
+                bool esoActive = isEsoRunningOverride != null ? isEsoRunningOverride() : IsEsoRunning();
+                if (esoActive)
+                {
+                    log?.Invoke("New Fissal Bid Plan synced — type /reloadui in ESO (or paste FBP1 code) to activate!");
+                }
+                return (true, true);
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[BidPlan Sync] Error updating bid plan: {ex.Message}");
-                return false;
+                return (false, false);
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.9.12|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v1.10.0|r
 ## Author: Echo & Fissal
-## Version: 1.9.12
-## AddOnVersion: 10912
+## Version: 1.10.0
+## AddOnVersion: 11000
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold
@@ -1464,6 +1481,7 @@ FissalRelay_Console.lua
 FissalRelay_MotD.lua
 FissalRelay_Audit.lua
 FissalRelay_KioskRecon.lua
+FissalRelay_KioskCoords3D.lua
 FissalRelay_Speedrun.lua
 FissalRelay_Nav3D.lua
 FissalRelay_BidTrail.lua

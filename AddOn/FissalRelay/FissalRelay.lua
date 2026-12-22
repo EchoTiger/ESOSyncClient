@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "1.9.12"
+FR.version = "1.10.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -29,7 +29,8 @@ end
 -- Defaults for SavedVariables
 local DEFAULT_SAVED_VARS = {
     version = 3,
-    historyDepthDays = 30,
+    historyDepthDays = 15,
+    svDietVersion = 1,
     lastSeenEventId = {},
     lastLinkedEventTs = {},
     sales = {},
@@ -60,6 +61,7 @@ local DEFAULT_SAVED_VARS = {
         inactivityAudits = {},
         bids = {},
         bidRefunds = {},
+        kioskBidSnapshots = {},
         categorySync = {},
     },
     raffle = {
@@ -96,11 +98,13 @@ local DEFAULT_SAVED_VARS = {
         speedrunMode = "recon",
         speedrunHideRefuges = true,
         speedrunAutoPortOnShrine = false,
+        speedrunSameZoneChain = true,
         speedrunCoopProbe = true,
         speedrun3dNav = true,
         speedrunHudPos = { x = 0, y = 0 },
     },
     speedrun = { weekStart = 0, checkedHubs = {} },
+    preferredHubPorts = {},
     kioskWorldCoords = {},
     lastBumpTime = 0,
 }
@@ -586,12 +590,11 @@ function FR:AddSale(event, guildId)
     self.savedVars.nextSeq = (self.savedVars.nextSeq or 0) + 1
     local seq = self.savedVars.nextSeq
 
+    -- Compact SavedVariables diet: outer table key IS eventIdStr, and guildName resolves from guildId
     local saleRecord = {
-        id = eventIdStr,
         seq = seq,
         timestamp = eventTime,
         guildId = guildId,
-        guildName = guildName,
         seller = seller,
         buyer = buyer,
         itemLink = itemLink,
@@ -905,6 +908,75 @@ function FR:AddKioskPurchase(event, guildId)
     return true
 end
 
+function FR:RecordPlacedBid(guildId, kioskName, amount)
+    local gId = tonumber(guildId) or 0
+    local amt = math.floor(tonumber(amount) or 0)
+    if gId <= 0 or amt <= 0 or not kioskName or kioskName == "" then return false end
+    if not self.savedVars or not self.savedVars.staff then return false end
+    if not self.savedVars.staff.bids then self.savedVars.staff.bids = {} end
+
+    local now = GetTimeStamp()
+    local curWeekStart = self:GetTuesdayTradeWeek(now)
+    local maxBids = (GetMaxKioskBids and tonumber(GetMaxKioskBids())) or MAX_GUILD_KIOSK_BIDS or 10
+    if not maxBids or maxBids <= 0 then maxBids = 10 end
+
+    local guildName = GetGuildName(gId) or "Guild"
+    local bidder = (GetDisplayName and GetDisplayName()) or "Officer"
+    local existingSynthKey = nil
+    local activeKeysForGuild = {}
+
+    for k, existingBid in pairs(self.savedVars.staff.bids) do
+        if type(existingBid) == "table" and existingBid.guildId == gId then
+            local bidWeek = self:GetTuesdayTradeWeek(tonumber(existingBid.timestamp) or now)
+            if bidWeek == curWeekStart and tostring(k):find("^active_") then
+                if KioskNamesMatch(existingBid.kioskName, kioskName) then
+                    existingSynthKey = k
+                else
+                    activeKeysForGuild[#activeKeysForGuild + 1] = { key = k, ts = tonumber(existingBid.timestamp) or 0 }
+                end
+            end
+        end
+    end
+
+    if existingSynthKey then
+        local rec = self.savedVars.staff.bids[existingSynthKey]
+        rec.amount = amt
+        rec.timestamp = now
+        rec.bidder = bidder
+        rec.guildName = guildName
+        rec.kioskName = kioskName
+        rec.status = "Pending"
+    else
+        -- Preserve sibling multi-bids up to ESO's real weekly cap (maxBids = 10)
+        if #activeKeysForGuild >= maxBids then
+            table.sort(activeKeysForGuild, function(a, b) return a.ts < b.ts end)
+            local excess = (#activeKeysForGuild - maxBids) + 1
+            for i = 1, excess do
+                if activeKeysForGuild[i] then
+                    self.savedVars.staff.bids[activeKeysForGuild[i].key] = nil
+                end
+            end
+        end
+
+        local safeKiosk = string.lower(tostring(kioskName)):gsub("[^%w]+", "_"):gsub("^_+", ""):gsub("_+$", ""):sub(1, 32)
+        if safeKiosk == "" then safeKiosk = "kiosk" end
+        local synthId = string.format("active_%d_%d_%s_%d", curWeekStart, gId, safeKiosk, amt)
+        self.savedVars.staff.bids[synthId] = {
+            id = synthId,
+            timestamp = now,
+            guildId = gId,
+            guildName = guildName,
+            bidder = bidder,
+            kioskName = kioskName,
+            amount = amt,
+            status = "Pending",
+        }
+    end
+
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid") end
+    return true
+end
+
 --[[ =========================================================================
      AUTOMATIC PRUNING ENGINE & DATA RETENTION
 ========================================================================= ]]--
@@ -934,8 +1006,9 @@ function FR:PruneExpiredData(isManual)
     CancelActiveAuditScan("sales")
     CancelActiveAuditScan("deposits")
 
-    local historyDepthDays = tonumber(self.savedVars.historyDepthDays) or 30
-    local cutoff = GetTimeStamp() - (historyDepthDays * 86400)
+    local historyDepthDays = tonumber(self.savedVars.historyDepthDays) or 15
+    local now = GetTimeStamp()
+    local cutoff = now - (historyDepthDays * 86400)
     local prunedSalesCount = 0
     local prunedSalesGold = 0
 
@@ -1020,14 +1093,86 @@ function FR:PruneExpiredData(isManual)
         end
     end
 
-    local totalPruned = prunedSalesCount + prunedStaffCount
+    -- Prune autoWelcome.firstSeen (>30d + dedupe @handle/handle), autoWelcome.welcomed (>90d non-roster), and staff.mailHistory (>180d)
+    local prunedMetaCount = 0
+    local aw = self.savedVars.autoWelcome
+    if type(aw) == "table" then
+        if type(aw.firstSeen) == "table" then
+            local firstSeenCutoff = now - (30 * 86400)
+            for gId, map in pairs(aw.firstSeen) do
+                if type(map) == "table" then
+                    local normalized = {}
+                    local hadChanges = false
+                    for k, tsVal in pairs(map) do
+                        local cleanK = string.gsub(string.lower(tostring(k)), "^@", "")
+                        local tsNum = tonumber(tsVal) or 0
+                        if tsNum >= firstSeenCutoff and cleanK ~= "" then
+                            if not normalized[cleanK] or tsNum < normalized[cleanK] then
+                                normalized[cleanK] = tsNum
+                            end
+                            if tostring(k) ~= cleanK then
+                                hadChanges = true
+                                prunedMetaCount = prunedMetaCount + 1
+                            end
+                        else
+                            hadChanges = true
+                            prunedMetaCount = prunedMetaCount + 1
+                        end
+                    end
+                    if hadChanges then
+                        aw.firstSeen[gId] = normalized
+                    end
+                end
+            end
+        end
+
+        if type(aw.welcomed) == "table" then
+            local welcomedCutoff = now - (90 * 86400)
+            for gId, map in pairs(aw.welcomed) do
+                if type(map) == "table" then
+                    local memberCount = (GetNumGuildMembers and tonumber(gId)) and (GetNumGuildMembers(tonumber(gId)) or 0) or 0
+                    if memberCount > 0 then
+                        local rosterSet = self:GetGuildMemberLookupSet(tonumber(gId))
+                        for handle, val in pairs(map) do
+                            local clean = string.gsub(string.lower(tostring(handle)), "^@", "")
+                            local inRoster = rosterSet["@" .. clean] or rosterSet[clean]
+                            if not inRoster then
+                                if type(val) == "number" then
+                                    if val < welcomedCutoff then
+                                        map[handle] = nil
+                                        prunedMetaCount = prunedMetaCount + 1
+                                    end
+                                elseif val == true then
+                                    map[handle] = nil
+                                    prunedMetaCount = prunedMetaCount + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if self.savedVars.staff and type(self.savedVars.staff.mailHistory) == "table" then
+        local mailCutoff = now - (180 * 86400)
+        for handle, hist in pairs(self.savedVars.staff.mailHistory) do
+            local lastTs = (type(hist) == "table" and tonumber(hist.lastMailTime)) or 0
+            if lastTs > 0 and lastTs < mailCutoff then
+                self.savedVars.staff.mailHistory[handle] = nil
+                prunedMetaCount = prunedMetaCount + 1
+            end
+        end
+    end
+
+    local totalPruned = prunedSalesCount + prunedStaffCount + prunedMetaCount
     if totalPruned > 0 then
         if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("prune") end
 
         local msg = string.format("Pruning Engine: Purged %s expired records (> %d days old).",
             ColorText(ZO_LocalizeDecimalNumber(totalPruned), "FFD700"), historyDepthDays)
-        if prunedStaffCount > 0 then
-            msg = msg .. string.format(" (%d staff/bank entries included)", prunedStaffCount)
+        if prunedStaffCount > 0 or prunedMetaCount > 0 then
+            msg = msg .. string.format(" (%d staff/bank, %d welcome/mail entries)", prunedStaffCount, prunedMetaCount)
         end
         PrintChat(msg)
         PlayFissalSound()
@@ -1735,6 +1880,78 @@ function FR:FixLibHistoire()
         end
     end
 
+    -- Runtime patch 2: Fix LibHistoire SearchEventIdInInterval descending ESO cache order (1=newest..N=oldest)
+    -- Prevents "Abort SearchEventIdInInterval - eventId is outside current range true true" full 30d startup rescans
+    if LibHistoire.internal.class and LibHistoire.internal.class.GuildHistoryCacheCategory then
+        local GHCC = LibHistoire.internal.class.GuildHistoryCacheCategory
+        if not GHCC._fissalSearchPatched and type(GHCC.SearchEventIdInInterval) == "function" then
+            GHCC.SearchEventIdInInterval = function(self, eventId, firstIndex, lastIndex)
+                if not eventId or not firstIndex or not lastIndex then return nil, nil end
+                if firstIndex > lastIndex then
+                    local temp = firstIndex
+                    firstIndex = lastIndex
+                    lastIndex = temp
+                end
+
+                local firstEvent = self:GetEvent(firstIndex)
+                local lastEvent = self:GetEvent(lastIndex)
+                if not firstEvent or not lastEvent then return nil, nil end
+
+                local firstEventId = firstEvent:GetEventId()
+                local lastEventId = lastEvent:GetEventId()
+                if eventId == firstEventId then return firstEventId, firstIndex end
+                if eventId == lastEventId then return lastEventId, lastIndex end
+
+                if lastIndex - firstIndex < 2 then
+                    return nil, nil
+                end
+
+                local isDescending = (firstEventId > lastEventId)
+                local distanceFromFirst
+                if isDescending then
+                    if eventId > firstEventId or eventId < lastEventId then
+                        return nil, nil
+                    end
+                    local span = firstEventId - lastEventId
+                    distanceFromFirst = (span ~= 0) and ((firstEventId - eventId) / span) or 0.5
+                else
+                    if eventId < firstEventId or eventId > lastEventId then
+                        return nil, nil
+                    end
+                    local span = lastEventId - firstEventId
+                    distanceFromFirst = (span ~= 0) and ((eventId - firstEventId) / span) or 0.5
+                end
+
+                local index = firstIndex + math.floor(distanceFromFirst * (lastIndex - firstIndex))
+                if index <= firstIndex or index >= lastIndex then
+                    index = firstIndex + math.floor(0.5 * (lastIndex - firstIndex))
+                end
+
+                local event = self:GetEvent(index)
+                if not event then return nil, nil end
+                local foundEventId = event:GetEventId()
+                if eventId == foundEventId then
+                    return foundEventId, index
+                end
+
+                if isDescending then
+                    if eventId > foundEventId then
+                        return self:SearchEventIdInInterval(eventId, firstIndex, index)
+                    else
+                        return self:SearchEventIdInInterval(eventId, index, lastIndex)
+                    end
+                else
+                    if eventId > foundEventId then
+                        return self:SearchEventIdInInterval(eventId, index, lastIndex)
+                    else
+                        return self:SearchEventIdInInterval(eventId, firstIndex, index)
+                    end
+                end
+            end
+            GHCC._fissalSearchPatched = true
+        end
+    end
+
     local cacheManager = LibHistoire.internal.historyCache
     local numGuilds = GetNumGuilds()
 
@@ -2214,13 +2431,33 @@ function FR:UpdateCategorySyncTelemetry()
             }
         end
 
-        self.savedVars.staff.categorySync[guildId] = {
-            guildId = guildId,
-            guildName = guildName,
-            bank = bankData,
-            trader = traderData,
-            updatedAt = now,
-        }
+        local function TelemetryChanged(prev, cur)
+            if type(prev) ~= "table" or type(cur) ~= "table" then return true end
+            return prev.canTrack ~= cur.canTrack
+                or prev.hasLinked ~= cur.hasLinked
+                or prev.isProcessing ~= cur.isProcessing
+                or prev.hasPendingRequest ~= cur.hasPendingRequest
+                or prev.lastLinkedTime ~= cur.lastLinkedTime
+                or prev.oldestManagedEventTime ~= cur.oldestManagedEventTime
+                or prev.newestManagedEventTime ~= cur.newestManagedEventTime
+                or prev.isGreenBar ~= cur.isGreenBar
+        end
+
+        local prevEntry = self.savedVars.staff.categorySync[guildId]
+        local changed = (type(prevEntry) ~= "table")
+            or prevEntry.guildName ~= guildName
+            or TelemetryChanged(prevEntry.bank, bankData)
+            or TelemetryChanged(prevEntry.trader, traderData)
+
+        if changed then
+            self.savedVars.staff.categorySync[guildId] = {
+                guildId = guildId,
+                guildName = guildName,
+                bank = bankData,
+                trader = traderData,
+                updatedAt = now,
+            }
+        end
     end
 end
 
@@ -2429,7 +2666,7 @@ function FR:SetupProcessors()
                     -- Incremental linked-cursor resume: if LibHistoire category cache is ALREADY linked,
                     -- resume from (lastLinkedEventTs - 3600) instead of replaying all 30 days on every /reloadui.
                     -- If unlinked, fall back to full 30-day daysCutoff so unlinked history gaps are never skipped.
-                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 30) * 86400)
+                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 15) * 86400)
                     local afterTs = daysCutoff
                     if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_TRADER) then
                         local lastLinkedTs = self.savedVars.lastLinkedEventTs and self.savedVars.lastLinkedEventTs["trader_" .. tostring(guildId)]
@@ -2469,7 +2706,7 @@ function FR:SetupProcessors()
                 )
 
                 if bankProc then
-                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 30) * 86400)
+                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 15) * 86400)
                     local afterTs = daysCutoff
                     if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY) then
                         local lastLinkedTs = self.savedVars.lastLinkedEventTs and self.savedVars.lastLinkedEventTs["bank_" .. tostring(guildId)]
@@ -4316,6 +4553,7 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.staff.bankDeposits then FR.savedVars.staff.bankDeposits = {} end
     if not FR.savedVars.staff.bids then FR.savedVars.staff.bids = {} end
     if not FR.savedVars.staff.bidRefunds then FR.savedVars.staff.bidRefunds = {} end
+    if not FR.savedVars.staff.kioskBidSnapshots then FR.savedVars.staff.kioskBidSnapshots = {} end
     if not FR.savedVars.staff.rosterSnapshots then FR.savedVars.staff.rosterSnapshots = {} end
     if not FR.savedVars.staff.inactivityAudits then FR.savedVars.staff.inactivityAudits = {} end
     if not FR.savedVars.staff.categorySync then FR.savedVars.staff.categorySync = {} end
@@ -4334,12 +4572,46 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if FR.savedVars.settings.autoSweepKiosksOnReset == nil then FR.savedVars.settings.autoSweepKiosksOnReset = true end
     if FR.savedVars.settings.speedrunHideRefuges == nil then FR.savedVars.settings.speedrunHideRefuges = true end
     if FR.savedVars.settings.speedrunAutoPortOnShrine == nil then FR.savedVars.settings.speedrunAutoPortOnShrine = false end
+    if FR.savedVars.settings.speedrunSameZoneChain == nil then FR.savedVars.settings.speedrunSameZoneChain = true end
     if FR.savedVars.settings.speedrunCoopProbe == nil then FR.savedVars.settings.speedrunCoopProbe = true end
     if FR.savedVars.settings.speedrun3dNav == nil then FR.savedVars.settings.speedrun3dNav = true end
     if not FR.savedVars.settings.speedrunHudPos then FR.savedVars.settings.speedrunHudPos = { x = 0, y = 0 } end
     if not FR.savedVars.auditExclusions then FR.savedVars.auditExclusions = {} end
     if not FR.savedVars.speedrun then FR.savedVars.speedrun = { weekStart = 0, checkedHubs = {} } end
+    if not FR.savedVars.preferredHubPorts then FR.savedVars.preferredHubPorts = {} end
     if not FR.savedVars.kioskWorldCoords then FR.savedVars.kioskWorldCoords = {} end
+
+    -- One-time v1.10.0 SavedVariables Diet Migration (37.7 MB -> ~6 MB)
+    if (tonumber(FR.savedVars.svDietVersion) or 0) < 1 then
+        if tonumber(FR.savedVars.historyDepthDays) == 30 or FR.savedVars.historyDepthDays == nil then
+            FR.savedVars.historyDepthDays = 15
+        end
+        if type(FR.savedVars.sales) == "table" then
+            for _, sale in pairs(FR.savedVars.sales) do
+                if type(sale) == "table" then
+                    sale.id = nil
+                    sale.guildName = nil
+                end
+            end
+        end
+        if type(FR.savedVars.autoWelcome) == "table" and type(FR.savedVars.autoWelcome.firstSeen) == "table" then
+            for gId, map in pairs(FR.savedVars.autoWelcome.firstSeen) do
+                if type(map) == "table" then
+                    local deduped = {}
+                    for k, tsVal in pairs(map) do
+                        local cleanK = string.gsub(string.lower(tostring(k)), "^@", "")
+                        local tsNum = tonumber(tsVal) or 0
+                        if cleanK ~= "" and (not deduped[cleanK] or tsNum < deduped[cleanK]) then
+                            deduped[cleanK] = tsNum
+                        end
+                    end
+                    FR.savedVars.autoWelcome.firstSeen[gId] = deduped
+                end
+            end
+        end
+        FR.savedVars.svDietVersion = 1
+        FR._svDirty = true
+    end
     if not FR.savedVars.autoWelcome then
         FR.savedVars.autoWelcome = {
             welcomed = {},
@@ -4429,10 +4701,10 @@ local function OnAddOnLoaded(eventCode, addOnName)
     -- Register automatic pruning on player activation (safe, delayed, combat-guarded)
     EVENT_MANAGER:RegisterForEvent(FR.name .. "_Prune", EVENT_PLAYER_ACTIVATED, OnPlayerActivated)
 
-    -- Flush category sync telemetry and request priority SavedVariables save on wayshrine / zone loading screen / logout
+    -- Flush category sync telemetry only when SavedVariables actually dirtied (prevents zero-change hash churn)
     if EVENT_PLAYER_DEACTIVATED then
         EVENT_MANAGER:RegisterForEvent(FR.name .. "_Deactivate", EVENT_PLAYER_DEACTIVATED, function()
-            if FR.UpdateCategorySyncTelemetry then
+            if FR._svDirty == true and FR.UpdateCategorySyncTelemetry then
                 FR:UpdateCategorySyncTelemetry()
             end
             if FR.RequestPrioritySave then

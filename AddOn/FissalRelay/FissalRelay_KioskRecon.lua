@@ -1837,20 +1837,42 @@ end
 function FR:OnActiveBidsResponse(guildId, result)
     if not guildId or not GetNumGuildKioskActiveBids or not GetGuildKioskActiveBidInfo then return end
     local numBids = GetNumGuildKioskActiveBids(guildId) or 0
-    if numBids <= 0 then return end
 
     if not self.savedVars or not self.savedVars.staff then return end
     if not self.savedVars.staff.bids then self.savedVars.staff.bids = {} end
+    if not self.savedVars.staff.kioskBidSnapshots then self.savedVars.staff.kioskBidSnapshots = {} end
+
+    local now = GetTimeStamp()
+    local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(now) or 0
+    local maxBids = (GetMaxKioskBids and tonumber(GetMaxKioskBids())) or MAX_GUILD_KIOSK_BIDS or 10
+    if not maxBids or maxBids <= 0 then maxBids = 10 end
+
+    self.savedVars.staff.kioskBidSnapshots[guildId] = {
+        weekStart = curWeekStart,
+        count = numBids,
+        maxBids = maxBids,
+        updatedAt = now,
+    }
+    if self.RecordLiveWeeklyBidsMade then
+        self:RecordLiveWeeklyBidsMade(guildId, numBids, false)
+    end
+
+    if numBids <= 0 then
+        if self.CollectBidTrailData and self.bidTrailList and #self.bidTrailList > 0 then
+            self:CollectBidTrailData()
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+        end
+        return
+    end
 
     local guildName = GetGuildName(guildId) or "Guild"
-    local now = GetTimeStamp()
     local added = 0
 
     for idx = 1, numBids do
         local timeSinceBidS, bidAmount, kioskName, bidderDisplayName = GetGuildKioskActiveBidInfo(guildId, idx)
         if bidAmount and bidAmount > 0 and kioskName and kioskName ~= "" then
             local bidTs = now - (tonumber(timeSinceBidS) or 0)
-            local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(bidTs) or 0
+            local bidWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(bidTs) or curWeekStart
             local cleanBidder = CleanEsoString(bidderDisplayName or "Officer")
             local cleanKioskLower = string.lower(CleanEsoString(kioskName))
             -- Check if an equivalent bid already exists in savedVars.staff.bids within 300s
@@ -1869,7 +1891,7 @@ function FR:OnActiveBidsResponse(guildId, result)
             if not exists then
                 local safeKiosk = cleanKioskLower:gsub("[^%w]+", "_"):gsub("^_+", ""):gsub("_+$", ""):sub(1, 32)
                 if safeKiosk == "" then safeKiosk = "kiosk" end
-                local synthId = string.format("active_%d_%d_%s_%d_%d", curWeekStart, guildId, safeKiosk, math.floor(tonumber(bidAmount) or 0), idx)
+                local synthId = string.format("active_%d_%d_%s_%d_%d", bidWeekStart, guildId, safeKiosk, math.floor(tonumber(bidAmount) or 0), idx)
                 self.savedVars.staff.bids[synthId] = {
                     id = synthId,
                     timestamp = bidTs,
@@ -1889,9 +1911,15 @@ function FR:OnActiveBidsResponse(guildId, result)
         if self.MarkSavedVarsDirty then
             self:MarkSavedVarsDirty("active_bids")
         end
-        if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() then
-            self:UpdateBidsUI()
-        end
+    end
+    if self.CollectBidTrailData and self.bidTrailList and #self.bidTrailList > 0 then
+        self:CollectBidTrailData()
+    end
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() then
+        self:UpdateBidsUI()
+    end
+    if self.UpdateWayfinderHUD then
+        self:UpdateWayfinderHUD(true)
     end
 end
 
@@ -2159,25 +2187,63 @@ function FR:StopKioskSweep(reason)
         end)
     end
 
-    -- Polite Background Trickle Prober: If unlisted trading guilds remain unprobed for this week
-    -- and we haven't mapped nearly all active kiosks yet, schedule a quiet breather (12s during active
-    -- Co-op Speedrun, 45s otherwise) and probe the next batch!
-    local allowTrickle = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.autoTrickleKioskProbes ~= false)
-    local isCoopActive = (self._speedrunHudEnabled == true) and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)
-    if reason == "complete" and (allowTrickle or isCoopActive) and remainingUnprobed > 0 and totalWeekKiosks < (totalDir - 3) then
-        local token = (self._trickleProbeToken or 0) + 1
-        self._trickleProbeToken = token
-        self._trickleProbePending = true
-        local delayMs = isCoopActive and 12000 or 45000
-        EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
-        EVENT_MANAGER:RegisterForUpdate(SWEEP_TRICKLE_TIMER, delayMs, function()
-            EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
-            if self._trickleProbeToken ~= token then return end
-            self._trickleProbePending = false
-            if not (self.kioskSweepState and self.kioskSweepState.active) and not self.isBumping then
-                self:StartKioskSweep({ silent = true, probeOnly = true, speedrunCoop = isCoopActive })
+    -- Polite Background Trickle Prober:
+    -- 1. Account for confirmed open stalls against ESO's 280 active stall cap (avoiding double-counting).
+    -- 2. Never spin the 12s Co-op trickle timer once firstPassUnprobed == 0 (only slow >=300s displaced re-probes if vacancies exist).
+    -- 3. Strictly isolate Co-op trickle to wayfinderMode == "speedrun".
+    local ACTIVE_KIOSK_TARGET = 280
+    local extraVacantCount = 0
+    if self.GetCurrentWeekVacancySummary then
+        local vacSum = self:GetCurrentWeekVacancySummary()
+        local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
+        if vacSum and type(vacSum.byTrader) == "table" then
+            for traderName, rec in pairs(vacSum.byTrader) do
+                if rec and rec.status == "open" then
+                    local loc = self.savedVars and self.savedVars.kiosks and self.savedVars.kiosks[traderName]
+                    if not loc or (tonumber(loc.timestamp) or 0) < curWeekStart then
+                        extraVacantCount = extraVacantCount + 1
+                    end
+                end
             end
-        end)
+        end
+    end
+    local accountedStalls = totalWeekKiosks + extraVacantCount
+    local firstPassRemaining = tonumber(st.firstPassUnprobed) or 0
+    local displacedRemaining = tonumber(st.displacedReprobeRemaining) or 0
+
+    local allowTrickle = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.autoTrickleKioskProbes ~= false)
+    local isCoopActive = (self._speedrunHudEnabled == true)
+        and ((self.wayfinderMode or "speedrun") == "speedrun")
+        and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)
+
+    if reason == "complete" and (allowTrickle or isCoopActive) and accountedStalls < ACTIVE_KIOSK_TARGET then
+        local delayMs = nil
+        if firstPassRemaining > 0 then
+            delayMs = isCoopActive and 12000 or 45000
+        elseif displacedRemaining > 0 and isCoopActive then
+            -- All first-pass guilds probed; only schedule polite 5-minute displaced-holder vacancy check
+            delayMs = 300000
+        end
+
+        if delayMs then
+            local token = (self._trickleProbeToken or 0) + 1
+            self._trickleProbeToken = token
+            self._trickleProbePending = true
+            EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
+            EVENT_MANAGER:RegisterForUpdate(SWEEP_TRICKLE_TIMER, delayMs, function()
+                EVENT_MANAGER:UnregisterForUpdate(SWEEP_TRICKLE_TIMER)
+                if self._trickleProbeToken ~= token then return end
+                self._trickleProbePending = false
+                local stillSpeedrunCoop = (self._speedrunHudEnabled == true)
+                    and ((self.wayfinderMode or "speedrun") == "speedrun")
+                    and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)
+                if not (self.kioskSweepState and self.kioskSweepState.active) and not self.isBumping then
+                    if firstPassRemaining > 0 or stillSpeedrunCoop then
+                        self:StartKioskSweep({ silent = true, probeOnly = true, speedrunCoop = stillSpeedrunCoop })
+                    end
+                end
+            end)
+        end
     end
 end
 
@@ -2492,20 +2558,39 @@ function FR:StartKnownGuildProbe()
     local probedMap, curWeekStart = self:EnsureProbedGuildsWeekTable()
     local alreadyConfirmedGuildIds = {}
     local priorKioskHolders = {}
+    -- Strictly track verified LAST-WEEK kiosk holders (not 636+ historical ServerKnownGuilds) for displaced re-probes
+    local actualLastWeekHolders = {}
+    local priorWeekCutoff = (curWeekStart > 0) and (curWeekStart - 8 * 86400) or 0
+
     if self.savedVars and self.savedVars.kiosks then
         for _, k in pairs(self.savedVars.kiosks) do
             local gId = tonumber(k.guildId) or 0
+            local kTs = tonumber(k.timestamp) or 0
             if gId > 0 then
-                if (tonumber(k.timestamp) or 0) >= curWeekStart then
+                if kTs >= curWeekStart then
                     alreadyConfirmedGuildIds[gId] = true
                 else
-                    priorKioskHolders[gId] = math.max(priorKioskHolders[gId] or 0, tonumber(k.timestamp) or 1)
+                    priorKioskHolders[gId] = math.max(priorKioskHolders[gId] or 0, kTs > 0 and kTs or 1)
+                    if curWeekStart > 0 and kTs >= priorWeekCutoff and kTs < curWeekStart then
+                        actualLastWeekHolders[gId] = math.max(actualLastWeekHolders[gId] or 0, kTs)
+                    end
                 end
             end
         end
     end
 
+    if type(self.KioskResetIntel) == "table" then
+        for _, intel in pairs(self.KioskResetIntel) do
+            local pgId = type(intel) == "table" and tonumber(intel.pgId) or 0
+            if pgId and pgId > 0 then
+                actualLastWeekHolders[pgId] = math.max(actualLastWeekHolders[pgId] or 0, curWeekStart - 1)
+                priorKioskHolders[pgId] = math.max(priorKioskHolders[pgId] or 0, curWeekStart - 1)
+            end
+        end
+    end
+
     -- Also elevate guilds known to hold kiosks on the Redfur fleet server (`ServerKnownGuilds` / `guildKioskPriority`)
+    -- for first-pass priority ordering ONLY (never added to actualLastWeekHolders / displacedReprobeList).
     local serverPriority = {}
     if type(self.ServerKnownGuilds) == "table" then
         for gId, meta in pairs(self.ServerKnownGuilds) do
@@ -2547,8 +2632,14 @@ function FR:StartKnownGuildProbe()
             end
         end
     end
-    local isCoop = (st.speedrunCoop == true)
-        or (self._speedrunHudEnabled == true and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false))
+    for gId, _ in pairs(actualLastWeekHolders) do
+        if not knownMap[gId] then
+            knownMap[gId] = "Guild #" .. tostring(gId)
+        end
+    end
+    local isCoop = ((st.speedrunCoop == true)
+        or (self._speedrunHudEnabled == true and (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunCoopProbe ~= false)))
+        and ((self.wayfinderMode or "speedrun") == "speedrun")
     local coopTailScores, coopNearIds = nil, nil
     if isCoop and self.GetCoopProbeTargets then
         coopTailScores, coopNearIds = self:GetCoopProbeTargets()
@@ -2586,9 +2677,9 @@ function FR:StartKnownGuildProbe()
                 else
                     table.insert(standardUnprobedList, numId)
                 end
-            elseif hasOpenVacanciesToWatch and priorKioskHolders[numId] and (nowProbeTs - prevProbeTs) >= 600 then
-                -- Displaced prior-week kiosk holder still traderless this week: politely re-probe every >=10m
-                -- while confirmed post-flip open stalls exist so we catch unlisted 500/500 guilds claiming empty spots!
+            elseif hasOpenVacanciesToWatch and actualLastWeekHolders[numId] and (nowProbeTs - prevProbeTs) >= 300 then
+                -- Displaced actual last-week kiosk holder still traderless this week:
+                -- re-probe on >= 5m cadence while confirmed post-flip open stalls exist.
                 table.insert(displacedReprobeList, numId)
                 st.forceNetworkReprobeIds[numId] = true
             end
@@ -2599,7 +2690,7 @@ function FR:StartKnownGuildProbe()
         local pa = math.abs(tonumber(probedMap[a]) or 0)
         local pb = math.abs(tonumber(probedMap[b]) or 0)
         if pa ~= pb then return pa < pb end
-        return (priorKioskHolders[a] or 0) > (priorKioskHolders[b] or 0)
+        return (actualLastWeekHolders[a] or 0) > (actualLastWeekHolders[b] or 0)
     end)
 
     table.sort(cachedInMemoryList)
@@ -2636,20 +2727,27 @@ function FR:StartKnownGuildProbe()
 
     -- 2. Enqueue up to MAX_NETWORK_PROBES_PER_SWEEP uncached guilds (Co-op Refuges/#6+ first, then priority/standard, #1..5 last)
     local function EnqueueBucket(bucket)
+        local added = 0
         for _, id in ipairs(bucket) do
             if #st.probeQueue >= MAX_NETWORK_PROBES_PER_SWEEP then break end
             table.insert(st.probeQueue, id)
+            added = added + 1
         end
+        return added
     end
-    EnqueueBucket(coopTailList)
-    EnqueueBucket(priorityUnprobedList)
-    EnqueueBucket(standardUnprobedList)
-    EnqueueBucket(coopNearList)
-    EnqueueBucket(displacedReprobeList)
+    local fpAdded = 0
+    fpAdded = fpAdded + EnqueueBucket(coopTailList)
+    fpAdded = fpAdded + EnqueueBucket(priorityUnprobedList)
+    fpAdded = fpAdded + EnqueueBucket(standardUnprobedList)
+    fpAdded = fpAdded + EnqueueBucket(coopNearList)
+    local dispAdded = EnqueueBucket(displacedReprobeList)
 
     st.totalProbes = #st.probeQueue
-    local totalEligible = #coopTailList + #priorityUnprobedList + #standardUnprobedList + #coopNearList + #displacedReprobeList
+    local totalFirstPass = #coopTailList + #priorityUnprobedList + #standardUnprobedList + #coopNearList
+    local totalEligible = totalFirstPass + #displacedReprobeList
     local totalRemainingUnprobed = math.max(0, totalEligible - st.totalProbes)
+    st.firstPassUnprobed = math.max(0, totalFirstPass - fpAdded)
+    st.displacedReprobeRemaining = math.max(0, #displacedReprobeList - dispAdded)
     st.remainingUnprobed = totalRemainingUnprobed
     self:UpdateSweepButtonUI()
 

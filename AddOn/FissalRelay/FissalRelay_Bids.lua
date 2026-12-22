@@ -886,7 +886,7 @@ function FR:BuildBidsReconUI(parent)
 
     self.speedrunFilterBtns = {}
     local srFilters = {
-        { id = "LIKELY",  label = "Likely Open", width = 88, tip = "Eliminate confirmed-owned stalls and rank remaining hubs by scan deduction + historical churn." },
+        { id = "LIKELY",  label = "High-Yield",  width = 88, tip = "High-Yield Recon: skip confirmed-owned AND entrenched multi-week low-churn stalls (<30% churn, 3+ wk tenure, 75+ presence). Use 'All Hubs' for a full 280-stall sweep." },
         { id = "VACANT",  label = "Vacant *",    width = 76, tip = "Show only hubs with a confirmed Vacant / Open trader spot right now." },
         { id = "VACATED", label = "Vacated",     width = 72, tip = "Show only hubs where a prior-week guild moved elsewhere or probed empty." },
         { id = "ALL",     label = "All Hubs",    width = 72, tip = "Show all Tamriel trading hubs, including fully verified-owned cities." },
@@ -1325,21 +1325,28 @@ function FR:BuildBidsReconUI(parent)
 
     local bpOrderBtn = wm:CreateControl("$(parent)_BpOrderBtn", bpRow2, CT_BUTTON)
     bpOrderBtn:SetAnchor(LEFT, bpImportBtn, RIGHT, 6, 0)
-    bpOrderBtn:SetDimensions(116, 24)
+    bpOrderBtn:SetDimensions(120, 24)
     bpOrderBtn:SetFont("ZoFontGameSmall")
-    bpOrderBtn:SetText("Order: Zone")
+    bpOrderBtn:SetText("Order: Hub Prio")
     self:StyleTactileButton(bpOrderBtn, {
         normalBg = { 0.08, 0.08, 0.12, 0.90 },
         hoverBg = { 0.14, 0.16, 0.22, 0.98 },
         normalEdge = { 0.42, 0.45, 0.55, 0.78 },
         hoverEdge = { 0.0, 0.88, 0.88, 1.0 },
         tooltipTitle = "Route Ordering Mode",
-        tooltipText = "Toggle between Zone-Clustered (minimizes ports by hitting same-city bids together) and By-Guild (Post -> Caravan -> Dealers).",
+        tooltipText = "Cycle between Hub Priority (visits cities in War-Room Stop #1..N priority order with strict intra-hub priority), Strict Priority (exact #1..N stop order), and By Guild (Post -> Caravan -> Dealers).",
     })
     bpOrderBtn:SetHandler("OnClicked", function()
         local bt = self.EnsureBidTrailState and self:EnsureBidTrailState() or nil
         if bt then
-            bt.routeOrder = (bt.routeOrder == "guild") and "zone" or "guild"
+            local cur = bt.routeOrder or "hub_priority"
+            if cur == "zone" or cur == "hub_priority" then
+                bt.routeOrder = "strict_priority"
+            elseif cur == "strict_priority" then
+                bt.routeOrder = "guild"
+            else
+                bt.routeOrder = "hub_priority"
+            end
             self.bidPlanRouteOrder = bt.routeOrder
             self:UpdateBidsUI()
             if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
@@ -1349,29 +1356,22 @@ function FR:BuildBidsReconUI(parent)
 
     local bpModeBtn = wm:CreateControl("$(parent)_BpModeBtn", bpRow2, CT_BUTTON)
     bpModeBtn:SetAnchor(LEFT, bpOrderBtn, RIGHT, 6, 0)
-    bpModeBtn:SetDimensions(108, 24)
+    bpModeBtn:SetDimensions(118, 24)
     bpModeBtn:SetFont("ZoFontGameSmall")
-    bpModeBtn:SetText("Dry-Run: ON")
+    bpModeBtn:SetText("Dry-Run (0g)")
     self:StyleTactileButton(bpModeBtn, {
         normalBg = { 0.04, 0.14, 0.16, 0.92 },
         hoverBg = { 0.08, 0.24, 0.26, 0.98 },
         normalEdge = { 0.0, 0.85, 0.90, 0.88 },
         hoverEdge = { 0.30, 1.0, 1.0, 1.0 },
         tooltipTitle = "Bid Execution Mode",
-        tooltipText = "Cycle between Dry-Run Practice (0g safe testing), Auto-Bid LIVE (auto-submits on exact kiosk bid window), and Co-Pilot Only (manual submit).",
+        tooltipText = "Toggle between Dry-Run (0g Practice — simulates stops without spending gold) and 1-Click Co-Pilot (Armed — verifies native guild selection & pre-fills gold for your 1-click submit).",
     })
     bpModeBtn:SetHandler("OnClicked", function()
         if not self.savedVars or not self.savedVars.settings then return end
         local s = self.savedVars.settings
-        if s.bidTrailDryRun == true then
-            s.bidTrailDryRun = false
-            s.bidTrailAutoBid = true
-        elseif s.bidTrailAutoBid == true then
-            s.bidTrailAutoBid = false
-        else
-            s.bidTrailDryRun = true
-            s.bidTrailAutoBid = false
-        end
+        s.bidTrailDryRun = not (s.bidTrailDryRun == true)
+        s.bidTrailAutoBid = false
         self:UpdateBidsUI()
         if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
     end)
@@ -1680,6 +1680,27 @@ function FR:BuildBidsReconUI(parent)
             end)
             row.bpDelBtn = bpDelBtn
 
+            local function AddPinPortMenuItems(hubKey, cityLabel, methods)
+                if not hubKey or hubKey == "" or not self.PinPreferredHubPort then return end
+                local cityDisp = cityLabel or "Hub"
+                local pinnedAdded = 0
+                for mIdx = 1, #(methods or {}) do
+                    local m = methods[mIdx]
+                    if m and (m.kind == "house_out" or m.kind == "wayshrine") and pinnedAdded < 4 then
+                        pinnedAdded = pinnedAdded + 1
+                        local routeName = m.shortLabel or m.name or m.displayName or "Route"
+                        AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. cityDisp .. ":|r " .. routeName, function()
+                            self:PinPreferredHubPort(hubKey, m, cityDisp)
+                        end)
+                    end
+                end
+                if self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hubKey] and self.ClearPreferredHubPort then
+                    AddMenuItem("|cCCCCCC× Clear Pinned Port for " .. cityDisp .. "|r", function()
+                        self:ClearPreferredHubPort(hubKey, cityDisp)
+                    end)
+                end
+            end
+
             local function ShowRowContextMenu(control)
                 if not ClearMenu or not AddMenuItem or not ShowMenu then return end
                 if control.bidPlanData then
@@ -1693,6 +1714,7 @@ function FR:BuildBidsReconUI(parent)
                             if self.PortToBidStop then self:PortToBidStop(bp, m) end
                         end)
                     end
+                    AddPinPortMenuItems(bp.hubKey, bp.city, methods)
                     AddMenuItem(bp.isPlaced and "Uncheck Placed Status" or "Mark Bid Stop Placed ✓", function()
                         if self.ToggleBidStopPlaced then self:ToggleBidStopPlaced(bp.key) end
                     end)
@@ -1715,6 +1737,8 @@ function FR:BuildBidsReconUI(parent)
                     end
                     if #methods == 0 then
                         AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+                    else
+                        AddPinPortMenuItems(h.hubKey, h.city, methods)
                     end
                     AddMenuItem(h.checked and "Uncheck Hub (Re-open Stop)" or "Mark Hub Checked / Done", function()
                         if self.ToggleHubChecked then
@@ -1739,6 +1763,8 @@ function FR:BuildBidsReconUI(parent)
                     end
                     if not methods or #methods == 0 then
                         AddMenuItem(string.format("|c888888No unlocked port to %s (%s)|r", rData.city or "?", rData.zone or "?"), function() end)
+                    else
+                        AddPinPortMenuItems(hKey, rData.city, methods)
                     end
                     AddMenuItem("Open in Flip Speedrun", function()
                         self.bidsSubView = "speedrun"
@@ -2237,15 +2263,20 @@ function FR:UpdateBidsUI()
         local bt = self.EnsureBidTrailState and self:EnsureBidTrailState() or nil
         local s = (self.savedVars and self.savedVars.settings) or {}
         if self.bpOrderBtn then
-            self.bpOrderBtn:SetText((bt and bt.routeOrder == "guild") and "Order: By Guild" or "Order: Zone")
+            local mode = (bt and bt.routeOrder) or "hub_priority"
+            if mode == "guild" then
+                self.bpOrderBtn:SetText("Order: By Guild")
+            elseif mode == "strict_priority" then
+                self.bpOrderBtn:SetText("Order: Strict Prio")
+            else
+                self.bpOrderBtn:SetText("Order: Hub Prio")
+            end
         end
         if self.bpModeBtn then
             if s.bidTrailDryRun == true then
-                self.bpModeBtn:SetText("Dry-Run: ON")
-            elseif s.bidTrailAutoBid == true then
-                self.bpModeBtn:SetText("Auto-Bid: LIVE")
+                self.bpModeBtn:SetText("Dry-Run (0g)")
             else
-                self.bpModeBtn:SetText("Co-Pilot Only")
+                self.bpModeBtn:SetText("Co-Pilot: ARMED")
             end
         end
     end
@@ -2253,18 +2284,21 @@ function FR:UpdateBidsUI()
     -- Financial, Recon, Speedrun & Bid Planner Telemetry calculation
     if self.bidsRibbonLbl then
         if isBidPlan then
-            local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, totalGold = 0, remainingGold = 0, byGuild = {} }
+            local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, capped = 0, totalGold = 0, remainingGold = 0, byGuild = {} }
             local bt = self.EnsureBidTrailState and self:EnsureBidTrailState() or {}
             local gParts = {}
             for _, gs in pairs(stats.byGuild or {}) do
-                local warn = (gs.bankGold and gs.bankGold < gs.remainingGold) and "|cFF5555!|r" or ""
-                table.insert(gParts, string.format("%s: %d (%s)%s", gs.guildShort or "?", gs.count, self.FormatBidGoldShort and self.FormatBidGoldShort(gs.gold) or tostring(gs.gold), warn))
+                local capBadge = gs.isCapped and string.format(" |cFF6633[FULL %d/%d]|r", gs.activeBids or 10, gs.maxBids or 10)
+                    or ((gs.activeBids and gs.activeBids > 0) and string.format(" [%d/%d]", gs.activeBids, gs.maxBids or 10) or "")
+                local warn = (not gs.isCapped and gs.bankGold and gs.bankGold < gs.remainingGold) and "|cFF5555!|r" or ""
+                table.insert(gParts, string.format("%s: %d (%s)%s%s", gs.guildShort or "?", gs.count, self.FormatBidGoldShort and self.FormatBidGoldShort(gs.gold) or tostring(gs.gold), capBadge, warn))
             end
             table.sort(gParts)
             local guildBreak = (#gParts > 0) and ("  |  " .. table.concat(gParts, " • ")) or ""
+            local capSummary = ((stats.capped or 0) > 0) and string.format(", |cFF6633%d full|r", stats.capped) or ""
             self.bidsRibbonLbl:SetText(string.format(
-                "• |cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r)  |  Total: |cFFD700%sg|r%s",
-                bt.planLabel or "Bid Plan", stats.total or 0, stats.placed or 0, stats.remaining or 0,
+                "• |cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r%s)  |  Total: |cFFD700%sg|r%s",
+                bt.planLabel or "Bid Plan", stats.total or 0, stats.placed or 0, stats.remaining or 0, capSummary,
                 ZO_LocalizeDecimalNumber(stats.totalGold or 0), guildBreak
             ))
         elseif isBids then
@@ -2392,11 +2426,15 @@ function FR:BindBidsReconRow(row, item, idx)
 
     if isBidPlan then
         local isPlaced = (item.isPlaced == true)
-        local lowFunds = (not isPlaced) and (item.bankGold ~= nil) and (item.bankGold < (item.amount or 0))
+        local isCapped = (not isPlaced) and (item.isGuildCapped == true)
+        local lowFunds = (not isPlaced) and (not isCapped) and (item.bankGold ~= nil) and (item.bankGold < (item.amount or 0))
         if row.rowBg then
             if isPlaced then
                 row._isCheckedDim = true
                 row.rowBg:SetCenterColor(0.03, 0.05, 0.04, 0.60)
+            elseif isCapped then
+                row._isCheckedDim = true
+                row.rowBg:SetCenterColor(0.11, 0.06, 0.04, 0.68)
             elseif lowFunds then
                 row._isVacatedHighlight = true
                 row.rowBg:SetCenterColor(0.18, 0.06, 0.05, 0.78)
@@ -2405,6 +2443,8 @@ function FR:BindBidsReconRow(row, item, idx)
 
         if isPlaced then
             row.col1:SetText(string.format("|c59E08A✓ #%d %s|r", item.routeRank or idx, item.guildShort or "Guild"))
+        elseif isCapped then
+            row.col1:SetText(string.format("|cFF6633[%d/%d] #%d %s|r", item.guildActiveBids or 10, item.guildMaxBids or 10, item.routeRank or idx, item.guildShort or "Guild"))
         else
             row.col1:SetText(string.format("|c00FFCC#%d %s|r", item.routeRank or idx, item.guildShort or "Guild"))
         end
@@ -2414,6 +2454,10 @@ function FR:BindBidsReconRow(row, item, idx)
             row.col2:SetText(string.format("|c778877%s — %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|c779977%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
             row.col4:SetText(string.format("|c59E08A● %s|r", item.placedSource or "Placed"))
+        elseif isCapped then
+            row.col2:SetText(string.format("|c887777%s — %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
+            row.col3:SetText(string.format("|c887777%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
+            row.col4:SetText(string.format("|cFF6633⚠ Guild Full (%d/%d)|r", item.guildActiveBids or 10, item.guildMaxBids or 10))
         else
             row.col2:SetText(string.format("|cFFFFFF%s|r |cAAAAAA— %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
@@ -2424,9 +2468,9 @@ function FR:BindBidsReconRow(row, item, idx)
 
         if row.srPortBtn then
             local tp = item.teleport or {}
-            local locked = (not tp or tp.kind == "locked")
+            local locked = isCapped or (not tp or tp.kind == "locked")
             row.srPortBtn:SetEnabled(not locked)
-            row.srPortBtn:SetText(locked and "No Port" or (tp.kind == "house_out" and "[Home] Port" or (tp.kind == "player" and "Port Player" or "Port Shrine")))
+            row.srPortBtn:SetText(isCapped and "Full 10/10" or (locked and "No Port" or (tp.kind == "house_out" and "[Home] Port" or (tp.kind == "player" and "Port Player" or "Port Shrine"))))
             if self.UpdateTactileTheme then
                 if locked then
                     self:UpdateTactileTheme(row.srPortBtn, {
@@ -2663,9 +2707,10 @@ function FR:RenderBidsRows(keepScrollPos)
 
     if self.bidsStatLbl then
         if isBidPlan then
-            local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0 }
-            self.bidsStatLbl:SetText(string.format("Bid Planner: %d planned (%d placed, %d remaining)  •  Click Enable Navigator to auto-port & follow 3D trail",
-                stats.total or 0, stats.placed or 0, stats.remaining or 0))
+            local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, capped = 0 }
+            local capNote = ((stats.capped or 0) > 0) and string.format(", %d guild-full", stats.capped) or ""
+            self.bidsStatLbl:SetText(string.format("Bid Planner: %d planned (%d placed, %d remaining%s)  •  Right-click row to pin preferred port",
+                stats.total or 0, stats.placed or 0, stats.remaining or 0, capNote))
         elseif isBids then
             self.bidsStatLbl:SetText(string.format("Bids Ledger: %d records  •  Mouse-wheel or drag brass scrollbar", total))
         elseif isSpeedrun then

@@ -135,6 +135,7 @@ namespace RedfurSync
                 {
                     _lastFileHashes.Clear();
                     _lastKioskDigest = null;
+                    _lastFissalStaffDigest = null;
                 }
             }
             return res;
@@ -153,10 +154,16 @@ namespace RedfurSync
             {
                 _lastFileHashes.Clear();
                 _lastKioskDigest = null;
+                _lastFissalStaffDigest = null;
             }
             _config.WithLock(cfg => cfg.SyncedFileHashes.Clear());
             _saveConfig(_config);
             if (_watchers.Count == 0) SetupWatchers();
+            try
+            {
+                await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+            }
+            catch { /* best-effort owner bid plan refresh on manual Force Sync */ }
             await ReconcileExistingFilesAsync().ConfigureAwait(false);
         }
 
@@ -210,6 +217,7 @@ namespace RedfurSync
         }
 
         private readonly List<FileSystemWatcher> _watchers = new();
+        private FileSystemWatcher? _esoLogWatcher;
         private readonly Dictionary<string, System.Timers.Timer> _debounceTimers = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _lastFileHashes = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _pendingSources = new(StringComparer.OrdinalIgnoreCase);
@@ -223,12 +231,16 @@ namespace RedfurSync
         private readonly object _watcherLock = new();
         private readonly System.Timers.Timer _updateTimer = new();
         private readonly System.Timers.Timer _raffleTimer = new();
+        private readonly System.Timers.Timer _bidPlanTimer = new();
         private readonly SemaphoreSlim _updateCheckLock = new(1, 1);
         private readonly SemaphoreSlim _raffleSyncLock = new(1, 1);
+        private readonly SemaphoreSlim _bidPlanSyncLock = new(1, 1);
         private readonly SemaphoreSlim _uploadThrottle = new(3, 3); // Max 3 concurrent uploads
         private readonly SemaphoreSlim _diskScanThrottle = new(1, 1); // Max 1 concurrent file scan/snapshot on HDD
         private readonly SemaphoreSlim _startLock = new(1, 1);
         private string? _lastKioskDigest;
+        private string? _lastFissalStaffDigest;
+        private DateTime _lastEsoLaunchSyncUtc = DateTime.MinValue;
         private int _watcherRecoveryPending;
         private volatile bool _disposed;
 
@@ -238,6 +250,12 @@ namespace RedfurSync
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "Elder Scrolls Online",
                 "live");
+
+        /// <summary>Inject clock for deterministic BidPlan cadence testing.</summary>
+        internal Func<DateTime> UtcNowProvider { get; set; } = () => DateTime.UtcNow;
+
+        /// <summary>Inject ESO process check for deterministic reload notification testing.</summary>
+        internal Func<bool>? IsEsoRunningProvider { get; set; }
 
         /// <summary>Cadence of the self-re-arming update timer.</summary>
         internal TimeSpan UpdateInterval { get; set; } = TimeSpan.FromMinutes(60);
@@ -251,6 +269,29 @@ namespace RedfurSync
         /// <summary>Delay before the one-shot startup raffle manifest check.</summary>
         internal TimeSpan StartupRaffleDelay { get; set; } = TimeSpan.FromSeconds(5);
 
+        /// <summary>Delay before the one-shot startup BidPlan manifest check.</summary>
+        internal TimeSpan StartupBidPlanDelay { get; set; } = TimeSpan.FromSeconds(3);
+
+        /// <summary>Optional test override for the BidPlan poll timer interval.</summary>
+        internal TimeSpan? BidPlanPollIntervalOverride { get; set; }
+
+        /// <summary>Debounce cooldown for ESO client.log launch pre-sync.</summary>
+        internal TimeSpan EsoLaunchSyncCooldown { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Polls the confidential BidPlan manifest every 60 seconds during the Tuesday 11:00–20:00 UTC
+        /// auction window, and every 10 minutes at all other times.
+        /// </summary>
+        public static TimeSpan GetBidPlanPollInterval(DateTime utcNow)
+        {
+            if (utcNow.DayOfWeek == DayOfWeek.Tuesday && utcNow.Hour >= 11 && utcNow.Hour < 20)
+                return TimeSpan.FromSeconds(60);
+            return TimeSpan.FromMinutes(10);
+        }
+
+        private TimeSpan ResolveBidPlanPollInterval()
+            => BidPlanPollIntervalOverride ?? GetBidPlanPollInterval(UtcNowProvider());
+
         public int ActiveWatcherCount
         {
             get { lock (_watcherLock) return _watchers.Count; }
@@ -258,6 +299,7 @@ namespace RedfurSync
 
         private bool _updateCheckScheduled;
         private bool _raffleSyncScheduled;
+        private bool _bidPlanSyncScheduled;
 
         public FileWatcherService(Action<string> onStatus)
             : this(
@@ -324,6 +366,32 @@ namespace RedfurSync
                             if (!_disposed)
                             {
                                 try { _raffleTimer.Start(); } catch (ObjectDisposedException) { }
+                            }
+                        }
+                    }
+                }));
+            };
+
+            _bidPlanTimer.Interval = ResolveBidPlanPollInterval().TotalMilliseconds;
+            _bidPlanTimer.AutoReset = false;
+            _bidPlanTimer.Elapsed += (_, _) =>
+            {
+                if (_disposed) return;
+                TrackTask(Task.Run(async () =>
+                {
+                    try { await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false); }
+                    finally
+                    {
+                        lock (_timerLock)
+                        {
+                            if (!_disposed)
+                            {
+                                try
+                                {
+                                    _bidPlanTimer.Interval = ResolveBidPlanPollInterval().TotalMilliseconds;
+                                    _bidPlanTimer.Start();
+                                }
+                                catch (ObjectDisposedException) { }
                             }
                         }
                     }
@@ -560,6 +628,30 @@ namespace RedfurSync
                         catch (OperationCanceledException) { }
                     }));
                 }
+
+                if (!_bidPlanSyncScheduled)
+                {
+                    _bidPlanSyncScheduled = true;
+                    lock (_timerLock)
+                    {
+                        if (!_disposed)
+                        {
+                            _bidPlanTimer.Interval = ResolveBidPlanPollInterval().TotalMilliseconds;
+                            _bidPlanTimer.Stop();
+                            _bidPlanTimer.Start();
+                        }
+                    }
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(StartupBidPlanDelay, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (!_disposed)
+                                await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                    }));
+                }
             }
             catch (OperationCanceledException) when (_disposed)
             {
@@ -584,6 +676,12 @@ namespace RedfurSync
                 }
                 _watchers.Clear();
 
+                if (_esoLogWatcher != null)
+                {
+                    try { _esoLogWatcher.EnableRaisingEvents = false; _esoLogWatcher.Dispose(); } catch { }
+                    _esoLogWatcher = null;
+                }
+
                 var esoBase = WatchRootProvider();
 
                 if (!string.IsNullOrWhiteSpace(esoBase) && Directory.Exists(esoBase))
@@ -597,6 +695,13 @@ namespace RedfurSync
                     {
                         AddWatcherLocked(savedVarsDir);
                         count++;
+                    }
+
+                    // Watch <esoLive>\Logs\client.log for immediate pre-login BidPlan & Raffle manifest sync
+                    var logsDir = Path.Combine(esoBase, "Logs");
+                    if (Directory.Exists(logsDir))
+                    {
+                        TryAttachEsoLogWatcherLocked(logsDir);
                     }
                 }
             }
@@ -684,6 +789,58 @@ namespace RedfurSync
                 }));
             };
             _watchers.Add(w);
+        }
+
+        private void TryAttachEsoLogWatcherLocked(string logsDir)
+        {
+            try
+            {
+                var logWatcher = new FileSystemWatcher(logsDir, "client.log")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime | NotifyFilters.FileName,
+                    InternalBufferSize = 16384,
+                    EnableRaisingEvents = true,
+                    IncludeSubdirectories = false,
+                };
+                logWatcher.Changed += OnEsoClientLogTouched;
+                logWatcher.Created += OnEsoClientLogTouched;
+                logWatcher.Renamed += OnEsoClientLogTouched;
+                _esoLogWatcher = logWatcher;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[RedfurSync] ESO Logs watcher skipped: {ex.Message}");
+            }
+        }
+
+        internal void OnEsoClientLogTouched(object? sender, FileSystemEventArgs e)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(_config.DeviceToken)) return;
+
+            var nowUtc = UtcNowProvider();
+            lock (_timerLock)
+            {
+                if (_disposed) return;
+                if ((nowUtc - _lastEsoLaunchSyncUtc) < EsoLaunchSyncCooldown)
+                    return;
+                _lastEsoLaunchSyncUtc = nowUtc;
+            }
+
+            TrackTask(Task.Run(async () =>
+            {
+                try
+                {
+                    if (_disposed) return;
+                    await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                    if (_disposed) return;
+                    await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RedfurSync] ESO launch pre-sync notice: {ex.Message}");
+                }
+            }));
         }
 
         private void OnFileChanged(object sender, FileSystemEventArgs e)
@@ -1066,6 +1223,8 @@ namespace RedfurSync
                 bool isSales = MasterMerchantSaleScanner.IsSalesFile(job.FileName);
                 bool isFissal = FissalRelayScanner.IsFissalRelayFile(job.FileName);
 
+                string? pendingFissalStaffDigest = null;
+
                 if (isSales)
                 {
                     try
@@ -1114,6 +1273,7 @@ namespace RedfurSync
                 }
                 else if (isFissal && !_config.IsAnonymousToken)
                 {
+                    bool kioskStepOk = true;
                     try
                     {
                         await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
@@ -1146,6 +1306,10 @@ namespace RedfurSync
                                 {
                                     lock (_hashLock) _lastKioskDigest = digest;
                                 }
+                                else
+                                {
+                                    kioskStepOk = false;
+                                }
                             }
                         }
                     }
@@ -1154,7 +1318,117 @@ namespace RedfurSync
                     }
                     catch (Exception ex)
                     {
+                        kioskStepOk = false;
                         Console.WriteLine($"[RedfurSync] Kiosk recon scan skipped for {job.FileName}: {ex.Message}");
+                    }
+
+                    // Incremental sales delta sync via /v1/sales/known + /v1/sales/ingest
+                    try
+                    {
+                        if (!job.Cts.Token.IsCancellationRequested)
+                        {
+                            IReadOnlyList<string> saleIds;
+                            bool hasStaffContent;
+                            string staffDigest;
+
+                            await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                            try
+                            {
+                                saleIds = FissalRelayScanner.ReadSaleIds(job.FilePath, cancellationToken: job.Cts.Token);
+                                (hasStaffContent, staffDigest) = FissalRelayScanner.ComputeNonSalesSyncDigest(job.FilePath, job.Cts.Token);
+                            }
+                            finally
+                            {
+                                _diskScanThrottle.Release();
+                            }
+
+                            if (hasStaffContent)
+                            {
+                                pendingFissalStaffDigest = staffDigest;
+                            }
+
+                            if (saleIds.Count > 0 && !job.Cts.Token.IsCancellationRequested)
+                            {
+                                _onStatus($"Checking {saleIds.Count:N0} Fissal sales for delta sync...");
+                                var missing = await _uploader.GetMissingSaleIdsAsync(saleIds, job.Cts.Token, "/sales/known").ConfigureAwait(false);
+                                if (missing != null && !job.Cts.Token.IsCancellationRequested)
+                                {
+                                    bool salesDeltaOk = true;
+                                    int uploadedSales = 0;
+
+                                    if (missing.Count > 0)
+                                    {
+                                        IReadOnlyList<FissalSaleRecord> missingSales;
+                                        await _diskScanThrottle.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                                        try
+                                        {
+                                            missingSales = FissalRelayScanner.ReadSalesByIds(job.FilePath, missing, job.Cts.Token);
+                                        }
+                                        finally
+                                        {
+                                            _diskScanThrottle.Release();
+                                        }
+
+                                        if (missingSales.Count > 0)
+                                        {
+                                            _onStatus($"Uploading {missingSales.Count:N0} new Fissal sale(s) via delta sync...");
+                                            salesDeltaOk = await _uploader.UploadSalesBatchAsync(missingSales, job.Cts.Token).ConfigureAwait(false);
+                                            if (salesDeltaOk) uploadedSales = missingSales.Count;
+                                        }
+                                        else
+                                        {
+                                            // Could not extract requested records cleanly — fall back to full file upload
+                                            salesDeltaOk = false;
+                                        }
+                                    }
+
+                                    bool staffUnchanged;
+                                    if (!hasStaffContent)
+                                    {
+                                        staffUnchanged = true;
+                                    }
+                                    else
+                                    {
+                                        lock (_hashLock)
+                                        {
+                                            staffUnchanged = string.Equals(_lastFissalStaffDigest, staffDigest, StringComparison.Ordinal);
+                                        }
+                                    }
+
+                                    if (salesDeltaOk && staffUnchanged && kioskStepOk)
+                                    {
+                                        job.Progress = 1f;
+                                        job.Status = UploadStatus.Done;
+                                        job.ErrorMessage = uploadedSales > 0
+                                            ? $"Incremental sync delivered {uploadedSales:N0} new sale(s)."
+                                            : "No upload needed; sales and staff data are already synchronized.";
+                                        RecordSuccessfulSync(job);
+                                        CleanupSnapshot(job);
+                                        NotifyChanged();
+                                        _onStatus(uploadedSales > 0
+                                            ? $"{job.FileName} delta delivered ({uploadedSales:N0} sale(s))!"
+                                            : $"{job.FileName} is already synchronized.");
+                                        if (_raffleSyncScheduled && !_disposed)
+                                        {
+                                            TrackTask(Task.Run(async () =>
+                                            {
+                                                try { await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false); }
+                                                catch { }
+                                            }));
+                                        }
+                                        await EnqueuePendingSourceAsync(job).ConfigureAwait(false);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RedfurSync] Incremental sales delta skipped for {job.FileName}: {ex.Message}");
                     }
                 }
 
@@ -1217,6 +1491,10 @@ namespace RedfurSync
                 // ever sees a finished job whose snapshot is still on disk.
                 if (success)
                 {
+                    if (!string.IsNullOrEmpty(pendingFissalStaffDigest))
+                    {
+                        lock (_hashLock) _lastFissalStaffDigest = pendingFissalStaffDigest;
+                    }
                     RecordSuccessfulSync(job);
                 }
                 CleanupSnapshot(job);
@@ -1333,6 +1611,33 @@ namespace RedfurSync
                 JobsChanged?.Invoke();
         }
 
+        public async Task<bool> SyncBidPlanManifestAsync(CancellationToken ct = default)
+        {
+            if (_disposed) return false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            if (!await _bidPlanSyncLock.WaitAsync(0, linked.Token).ConfigureAwait(false)) return false;
+            try
+            {
+                if (_disposed) return false;
+                var esoBase = WatchRootProvider();
+                var (ok, _) = await AddonInstallerService.SyncBidPlanManifestWithResultAsync(
+                    _uploader, esoBase, _onStatus, IsEsoRunningProvider, linked.Token).ConfigureAwait(false);
+                return ok;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                _bidPlanSyncLock.Release();
+            }
+        }
+
         public async Task<bool> SyncRaffleManifestAsync(CancellationToken ct = default)
         {
             if (_disposed) return false;
@@ -1345,7 +1650,7 @@ namespace RedfurSync
                 var raffleOk = await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
                 try
                 {
-                    await AddonInstallerService.SyncBidPlanManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+                    await SyncBidPlanManifestAsync(linked.Token).ConfigureAwait(false);
                 }
                 catch { /* owner-only confidential bid plan sync is best-effort */ }
                 return raffleOk;
@@ -1374,6 +1679,7 @@ namespace RedfurSync
             {
                 try { _updateTimer.Stop(); _updateTimer.Dispose(); } catch { }
                 try { _raffleTimer.Stop(); _raffleTimer.Dispose(); } catch { }
+                try { _bidPlanTimer.Stop(); _bidPlanTimer.Dispose(); } catch { }
                 foreach (var t in _debounceTimers.Values)
                 {
                     try { t.Stop(); t.Dispose(); } catch { }
@@ -1388,6 +1694,11 @@ namespace RedfurSync
                     try { w.EnableRaisingEvents = false; w.Dispose(); } catch { }
                 }
                 _watchers.Clear();
+                if (_esoLogWatcher != null)
+                {
+                    try { _esoLogWatcher.EnableRaisingEvents = false; _esoLogWatcher.Dispose(); } catch { }
+                    _esoLogWatcher = null;
+                }
             }
 
             lock (_jobLock)

@@ -267,10 +267,9 @@ function FR:ComputeClosestToWayshrineForHub(hub)
     if sx and sy then
         local serverCoords = self.KioskCoords or {}
         local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
-        local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
         local matchedCount = 0
         for _, t in ipairs(hub.traders) do
-            local wc = worldCoords[t.trader]
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(t.trader) or nil
             local sc = serverCoords[t.trader]
             local lk = localKiosks[t.trader]
             local tx = tonumber((wc and wc.mx) or (sc and sc.x) or (lk and lk.x)) or 0
@@ -456,20 +455,22 @@ function FR:DetectCurrentCanonicalZone()
         end
     end
 
-    -- 3. Fallback: match learned kioskWorldCoords zoneId
-    if not matchedZone then
-        local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
-        if curZoneId and curZoneId > 0 then
-            for traderName, wc in pairs(worldCoords) do
+    -- 3. Fallback: match learned or static baked kioskWorldCoords zoneId
+    if not matchedZone and curZoneId and curZoneId > 0 then
+        local function MatchFromCoordTable(tbl)
+            if type(tbl) ~= "table" then return nil end
+            for traderName, wc in pairs(tbl) do
                 if wc and wc.z == curZoneId then
                     local dir = self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[traderName]
                     if dir and dir.zone then
-                        matchedZone = string.upper(dir.zone)
-                        break
+                        return string.upper(dir.zone)
                     end
                 end
             end
+            return nil
         end
+        matchedZone = MatchFromCoordTable(self.savedVars and self.savedVars.kioskWorldCoords)
+            or MatchFromCoordTable(self.STATIC_KIOSK_WORLD_COORDS)
     end
 
     -- 4. Substring match on zone aliases
@@ -803,10 +804,9 @@ local function IsPlayerInsideTargetZoneOrRefuge(self, hub, curZoneId)
         or (string.find(mapNorm, "thieves den", 1, true) ~= nil)
 
     local inZone = false
-    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
     if curZoneId and curZoneId > 0 then
         for _, cand in ipairs(hub.candidates or {}) do
-            local wc = worldCoords[cand.trader]
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(cand.trader) or nil
             if wc and wc.z == curZoneId then
                 inZone = true
                 break
@@ -895,12 +895,11 @@ function FR:ResolveNavTargetForHub(hub)
         end
     end
 
-    -- Priority 2: Exact learned 3D world coords in current zone
-    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
+    -- Priority 2: Exact learned or baked static 3D world coords in current zone
     if curZoneId and curZoneId > 0 then
         local bestCand, bestWc, bestDistCm = nil, nil, 1e18
         for _, cand in ipairs(candidates) do
-            local wc = worldCoords[cand.trader]
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(cand.trader) or nil
             if wc and wc.z == curZoneId and wc.wx and wc.wz then
                 local dx = pwx - wc.wx
                 local dz = pwz - wc.wz
@@ -958,17 +957,25 @@ function FR:ResolveNavTargetForHub(hub)
         end
     end
 
-    -- Priority 4: SavedVars / Server KioskCoords 2D map coordinates
+    -- Priority 4: SavedVars / Static / Server KioskCoords 2D map coordinates (strictly mapId-guarded)
     local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
     local serverCoords = self.KioskCoords or {}
     local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
     local bestCand, bestX, bestY, bestDist = nil, nil, nil, 999
     for _, cand in ipairs(candidates) do
-        local wc = worldCoords[cand.trader]
+        local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(cand.trader) or nil
         local sx, sy = 0, 0
         local allowSaved = true
-        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 and (wc.mapId == 0 or curMapId == 0 or wc.mapId == curMapId) then
-            sx, sy = wc.mx, wc.my
+        local wcMapId = wc and tonumber(wc.mapId) or 0
+        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 then
+            if curMapId > 0 and wcMapId > 0 and wcMapId == curMapId then
+                sx, sy = wc.mx, wc.my
+            elseif curMapId == 0 and wcMapId == 0 then
+                sx, sy = wc.mx, wc.my
+            else
+                -- Stall belongs to a different mapId (city sub-map vs overland) — block mismatched 2D fallback
+                allowSaved = false
+            end
         else
             local lk = localKiosks[cand.trader]
             local sc = serverCoords[cand.trader]
@@ -1598,9 +1605,19 @@ function FR:EnsureWayfinderHudExtensions()
                     AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
                         self:ExecuteHubTeleport(hub, m)
                     end)
+                    if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
+                        AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
+                            self:PinPreferredHubPort(hub.hubKey, m, hub.city)
+                        end)
+                    end
                 end
                 if #methods == 0 then
                     AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+                end
+                if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
+                    AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
+                        self:ClearPreferredHubPort(hub.hubKey, hub.city)
+                    end)
                 end
                 if self.wayfinderMode == "bidtrail" and hub.bidEntry and self.ToggleBidStopPlaced then
                     AddMenuItem("Mark Bid Stop Placed / Done", function()
@@ -1711,19 +1728,18 @@ function FR:EnsureWayfinderHudExtensions()
             local m = self.wayfinderMode or "speedrun"
             if m == "bidtrail" then
                 local curDry = (self.savedVars.settings.bidTrailDryRun == true)
+                self.savedVars.settings.bidTrailAutoBid = false
                 if curDry then
                     self.savedVars.settings.bidTrailDryRun = false
-                    self.savedVars.settings.bidTrailAutoBid = true
-                    self.PrintChat("Bid Trail: |cFF6633LIVE AUTO-BID ON|r (Dry-Run OFF). Opening exact target kiosk bid window will submit planned bid!")
-                elseif self.savedVars.settings.bidTrailAutoBid == true then
-                    self.savedVars.settings.bidTrailAutoBid = false
-                    self.PrintChat("Bid Trail: |cFFD700CO-PILOT MODE|r (Auto-Bid OFF — pre-fills/guides only, manual submit).")
+                    self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF — verifies guild & arms 1-click [Bid] button on exact target kiosk).")
                 else
                     self.savedVars.settings.bidTrailDryRun = true
-                    self.savedVars.settings.bidTrailAutoBid = false
-                    self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE ON|r (Zero gold spent; safe trail testing).")
+                    self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
                 end
                 self:UpdateWayfinderHUD(true)
+                if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+                    self:UpdateBidsUI()
+                end
             elseif m == "zonenav" then
                 if self.ToggleConsole and self.SelectConsoleTab then
                     self.bidsSubView = "bidplan"

@@ -4629,8 +4629,8 @@ function FR:ScanRosterForNewRecruits()
                     local rawLower = string.gsub(lower, "^@", "")
                     local alreadyWelcomed = aw.welcomed[guildId][lower] or self:IsOfficialWelcomed(guildId, lower)
                     if not alreadyWelcomed and not aw.pending[guildId][lower] then
-                        aw.firstSeen[guildId][lower] = aw.firstSeen[guildId][lower] or nowTs
-                        aw.firstSeen[guildId][rawLower] = aw.firstSeen[guildId][rawLower] or nowTs
+                        aw.firstSeen[guildId][rawLower] = aw.firstSeen[guildId][rawLower] or aw.firstSeen[guildId][lower] or nowTs
+                        aw.firstSeen[guildId][lower] = nil
                         if canWelcome then
                             aw.pending[guildId][lower] = displayName
                             table.insert(found, { guildId = guildId, displayName = displayName })
@@ -4692,8 +4692,8 @@ function FR:OnGuildMemberAdded(guildId, displayName)
     local lower = string.lower(displayName)
     local rawLower = string.gsub(lower, "^@", "")
     local nowTs = GetTimeStamp()
-    aw.firstSeen[guildId][lower] = aw.firstSeen[guildId][lower] or nowTs
-    aw.firstSeen[guildId][rawLower] = aw.firstSeen[guildId][rawLower] or nowTs
+    aw.firstSeen[guildId][rawLower] = aw.firstSeen[guildId][rawLower] or aw.firstSeen[guildId][lower] or nowTs
+    aw.firstSeen[guildId][lower] = nil
 
     if not aw.welcomed[guildId][lower] and not self:IsOfficialWelcomed(guildId, lower) then
         aw.pending[guildId][lower] = displayName

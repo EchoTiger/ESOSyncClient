@@ -23,6 +23,7 @@ namespace RedfurSync
         private const int MaxManifestBytes = 1024 * 1024;      // 1 MB
         private const int MaxRaffleManifestBytes = 2 * 1024 * 1024; // 2 MB
         private const int KioskIngestBatchSize = 400;
+        private const int SalesIngestBatchSize = 500;
 
         private readonly HttpClient _syncHttp;
         private readonly HttpClient _updateHttp;
@@ -759,7 +760,10 @@ namespace RedfurSync
             catch (Exception ex) { return (false, ex.Message); }
         }
 
-        public async Task<HashSet<string>?> GetMissingSaleIdsAsync(IReadOnlyList<string> saleIds, CancellationToken cancellationToken)
+        public async Task<HashSet<string>?> GetMissingSaleIdsAsync(
+            IReadOnlyList<string> saleIds,
+            CancellationToken cancellationToken,
+            string endpointPath = "/mm/known")
         {
             if (string.IsNullOrWhiteSpace(_config.DeviceToken)) return null;
             var missing = new HashSet<string>(StringComparer.Ordinal);
@@ -773,7 +777,7 @@ namespace RedfurSync
                     var count = Math.Min(400, saleIds.Count - offset);
                     var batch = saleIds.Skip(offset).Take(count).ToArray();
                     var payload = JsonSerializer.Serialize(new { saleIds = batch });
-                    using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/mm/known"),
+                    using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri(endpointPath),
                         new StringContent(payload, Encoding.UTF8, "application/json"));
                     using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode) return null;
@@ -792,6 +796,35 @@ namespace RedfurSync
             catch
             {
                 return null;
+            }
+        }
+
+        public async Task<bool> UploadSalesBatchAsync(
+            IReadOnlyList<FissalSaleRecord> sales,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken) || sales == null || sales.Count == 0)
+                return false;
+            try
+            {
+                bool allOk = true;
+                for (int offset = 0; offset < sales.Count; offset += SalesIngestBatchSize)
+                {
+                    var batch = sales.Skip(offset).Take(SalesIngestBatchSize).ToList();
+                    var payload = JsonSerializer.Serialize(new { sales = batch });
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    cts.CancelAfter(TimeSpan.FromSeconds(30));
+
+                    using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/sales/ingest"),
+                        new StringContent(payload, Encoding.UTF8, "application/json"));
+                    using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) allOk = false;
+                }
+                return allOk;
+            }
+            catch
+            {
+                return false;
             }
         }
 

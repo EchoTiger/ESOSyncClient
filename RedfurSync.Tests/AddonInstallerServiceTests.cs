@@ -26,6 +26,9 @@ public sealed class AddonInstallerServiceTests
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay.txt")));
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay.lua")));
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay_UI.lua")));
+        var coordsPath = Path.Combine(addonDir, "FissalRelay_KioskCoords3D.lua");
+        Assert.True(File.Exists(coordsPath));
+        Assert.Contains("FR.STATIC_KIOSK_WORLD_COORDS", File.ReadAllText(coordsPath));
     }
 
     [Fact]

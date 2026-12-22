@@ -484,7 +484,10 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["deshaan|mournhold"] = {
         wayshrines = { "Mournhold Wayshrine" },
-        houses = { { names = { "The Flaming Nix Deluxe Garret", "Quondam Indorilia" }, outsideFaster = true, sprintHint = "Flaming Nix Outside -> right in Mournhold ring (7 stalls)" } },
+        houses = {
+            { names = { "The Flaming Nix Deluxe Garret" }, outsideFaster = true, sprintHint = "Flaming Nix Outside -> right in Mournhold ring (7 stalls)" },
+            { names = { "Quondam Indorilia" }, outsideFaster = false, sprintHint = "Mournhold shrine is faster; Quondam Indorilia is 0g zone backup" },
+        },
         shrineHint = "7 stalls form the Mournhold central circle around shrine",
     },
     ["deshaan|mournhold - refuge"] = {
@@ -653,7 +656,10 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["northern elsweyr|rimmen"] = {
         wayshrines = { "Rimmen Wayshrine" },
-        houses = { { names = { "Sugar Bowl Suite", "Hall of the Lunar Champion" }, outsideFaster = true, sprintHint = "Sugar Bowl Suite Outside -> straight into Rimmen 6 stalls!" } },
+        houses = {
+            { names = { "Sugar Bowl Suite" }, outsideFaster = true, sprintHint = "Sugar Bowl Suite Outside -> straight into Rimmen 6 stalls!" },
+            { names = { "Hall of the Lunar Champion" }, outsideFaster = false, sprintHint = "Rimmen Wayshrine is closer; Lunar Champion is 0g backup" },
+        },
         shrineHint = "6 stalls line Rimmen market square N of shrine",
     },
     ["northern elsweyr|rimmen-refuge"] = {
@@ -667,7 +673,7 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["reapers march|rawl'kha"] = {
         wayshrines = { "Rawl'kha Wayshrine" },
-        houses = { { names = { "Sleek Creek House" }, outsideFaster = true, sprintHint = "Sleek Creek Outside -> sprint SE across river to 5 stalls" } },
+        houses = { { names = { "Sleek Creek House" }, outsideFaster = false, sprintHint = "Rawl'kha Wayshrine sits right among 5 stalls; Sleek Creek is 0g backup" } },
         shrineHint = "5 stalls sit immediately around Rawl'kha Wayshrine",
     },
     ["reapers march|rawl'kha - refuge"] = {
@@ -772,7 +778,10 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["summerset|alinor"] = {
         wayshrines = { "Alinor Wayshrine" },
-        houses = { { names = { "Golden Gryphon Garret", "Alinor Crest Townhouse" }, outsideFaster = true, sprintHint = "Golden Gryphon Garret Outside -> sprint W to 6 stalls!" } },
+        houses = {
+            { names = { "Golden Gryphon Garret" }, outsideFaster = true, sprintHint = "Golden Gryphon Garret Outside -> sprint W to 6 stalls!" },
+            { names = { "Alinor Crest Townhouse" }, outsideFaster = false, sprintHint = "Alinor Wayshrine is closer; Alinor Crest is 0g backup" },
+        },
         shrineHint = "6 stalls stand just across bridge W of Alinor shrine",
     },
     ["summerset|alinor-refuge"] = {
@@ -790,7 +799,10 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["telvanni peninsula|necrom"] = {
         wayshrines = { "Necrom Wayshrine" },
-        houses = { { names = { "Journey's End Lodgings", "Emissary's Enclave" }, outsideFaster = true, sprintHint = "Journey's End Lodgings Outside -> Necrom 6 stalls!" } },
+        houses = {
+            { names = { "Journey's End Lodgings" }, outsideFaster = true, sprintHint = "Journey's End Lodgings Outside -> Necrom 6 stalls!" },
+            { names = { "Emissary's Enclave" }, outsideFaster = false, sprintHint = "Necrom Wayshrine is closer; Emissary's Enclave is 0g backup" },
+        },
         shrineHint = "6 stalls along Necrom market concourse",
     },
     ["telvanni peninsula|necrom - refuge"] = {
@@ -813,12 +825,12 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "Atheval stands steps from Nimalten Wayshrine",
     },
     ["the rift|riften"] = {
-        wayshrines = { "Riften Wayshrine" },
-        houses = { { names = { "Old Mistveil Manor" }, outsideFaster = false, sprintHint = "Riften shrine is right in market; Mistveil is 0g backup" } },
-        shrineHint = "5 stalls in Riften market right W of shrine",
+        wayshrines = { "Skald's Retreat Wayshrine", "Riften Wayshrine" },
+        houses = { { names = { "Old Mistveil Manor" }, outsideFaster = false, sprintHint = "Skald's Retreat shrine drops right by Riften's 5 stalls; Mistveil is 0g backup" } },
+        shrineHint = "5 stalls right outside N/W Riften gate beside Skald's Retreat Wayshrine",
     },
     ["the rift|riften - refuge"] = {
-        wayshrines = { "Riften Wayshrine" },
+        wayshrines = { "Riften Wayshrine", "Skald's Retreat Wayshrine" },
         houses = { { names = { "Old Mistveil Manor" }, outsideFaster = false, sprintHint = "Riften shrine -> lower canal Outlaws Refuge grate" } },
         shrineHint = "Riften Outlaws Refuge entrance down canal steps",
     },
@@ -862,7 +874,10 @@ FR.HUB_SPEEDRUN_ROUTES = {
     },
     ["western skyrim|solitude"] = {
         wayshrines = { "Solitude Wayshrine" },
-        houses = { { names = { "Snowmelt Suite", "Proudspire Manor" }, outsideFaster = true, sprintHint = "Snowmelt Suite / Proudspire Outside -> sprint to 5 stalls!" } },
+        houses = {
+            { names = { "Snowmelt Suite" }, outsideFaster = true, sprintHint = "Snowmelt Suite Outside -> sprint straight to 5 Solitude stalls!" },
+            { names = { "Proudspire Manor" }, outsideFaster = false, sprintHint = "Solitude Wayshrine is closer; Proudspire is 0g backup" },
+        },
         shrineHint = "5 stalls along Solitude main promenade",
     },
     ["western skyrim|solitude - refuge"] = {
@@ -876,11 +891,11 @@ FR.HUB_SPEEDRUN_ROUTES = {
         shrineHint = "From Morkul Plain Wayshrine -> cross bridge NE uphill to 4 stalls",
     },
     ["wrothgar|orsinium"] = {
-        wayshrines = { "Merchant's Gate Wayshrine", "Orsinium Wayshrine", "Shatul Wayshrine" },
-        shrineHint = "6 stalls line Orsinium central market square",
+        wayshrines = { "Orsinium Wayshrine", "Merchant's Gate Wayshrine", "Shatul Wayshrine" },
+        shrineHint = "6 stalls line Orsinium central market square (Orsinium Wayshrine #1 -> Merchant's Gate fallback)",
     },
     ["wrothgar|orsinium - refuge"] = {
-        wayshrines = { "Merchant's Gate Wayshrine", "Orsinium Wayshrine", "Shatul Wayshrine" },
+        wayshrines = { "Orsinium Wayshrine", "Merchant's Gate Wayshrine", "Shatul Wayshrine" },
         shrineHint = "Orsinium Outlaws Refuge grate by SW lower bridge",
     },
 }
@@ -1151,31 +1166,91 @@ local function MatchOwnedHouse(cache, routeHouses, zoneAliases)
     return fasterHouse, backupHouse, tipHouseName
 end
 
-local function MatchWayshrine(cache, route)
-    if not route or type(route.wayshrines) ~= "table" then return nil, nil end
+local function MatchWayshrines(cache, route)
+    if not route or type(route.wayshrines) ~= "table" then return {}, nil end
+    local knownList = {}
+    local seenNodes = {}
     local firstAny = nil
 
     for i = 1, #route.wayshrines do
         local wTarget = NormKey(route.wayshrines[i])
-        local exact = cache.shrinesByNorm[wTarget]
-        if exact then
-            if not firstAny then firstAny = exact end
-            if exact.known then
-                return exact, firstAny
-            end
-        else
+        local matched = cache.shrinesByNorm[wTarget]
+        if not matched then
             for j = 1, #(cache.shrineList or {}) do
                 local s = cache.shrineList[j]
                 if string.find(s.normName, wTarget, 1, true) then
-                    if not firstAny then firstAny = s end
-                    if s.known then
-                        return s, firstAny
-                    end
+                    matched = s
+                    break
                 end
             end
         end
+        if matched then
+            if not firstAny then firstAny = matched end
+            if matched.known and not seenNodes[matched.nodeIndex] then
+                seenNodes[matched.nodeIndex] = true
+                table.insert(knownList, matched)
+            end
+        end
     end
-    return nil, firstAny
+    return knownList, firstAny
+end
+
+function FR:PinPreferredHubPort(hubKey, method, cityName)
+    if not self.savedVars or not hubKey or not method or method.kind == "locked" then return false end
+    self.savedVars.preferredHubPorts = self.savedVars.preferredHubPorts or {}
+    self.savedVars.preferredHubPorts[hubKey] = {
+        kind = method.kind,
+        name = method.name or method.displayName or method.shortLabel or "",
+        houseId = method.houseId,
+        nodeIndex = method.nodeIndex,
+        playerType = method.playerType,
+    }
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("preferred_port") end
+    self.PrintChat(string.format("|cFFD700★ Pinned Preferred Port|r for |c00FFCC%s|r -> |cFFFFFF%s|r",
+        cityName or hubKey, method.shortLabel or method.name or method.displayName or "Port"))
+    if self.CollectSpeedrunData then self:CollectSpeedrunData() end
+    if self.CollectBidTrailData then self:CollectBidTrailData() end
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() then
+        self:UpdateBidsUI()
+    end
+    if self.UpdateWayfinderHUD then
+        self:UpdateWayfinderHUD(true)
+    elseif self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD(true)
+    end
+    return true
+end
+
+function FR:ClearPreferredHubPort(hubKey, cityName)
+    if not self.savedVars or not self.savedVars.preferredHubPorts or not hubKey then return false end
+    if not self.savedVars.preferredHubPorts[hubKey] then return false end
+    self.savedVars.preferredHubPorts[hubKey] = nil
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("preferred_port_clear") end
+    self.PrintChat(string.format("|cCCCCCCCleared pinned port override for %s (using default priority).|r", cityName or hubKey))
+    if self.CollectSpeedrunData then self:CollectSpeedrunData() end
+    if self.CollectBidTrailData then self:CollectBidTrailData() end
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() then
+        self:UpdateBidsUI()
+    end
+    if self.UpdateWayfinderHUD then
+        self:UpdateWayfinderHUD(true)
+    elseif self.UpdateSpeedrunHUD then
+        self:UpdateSpeedrunHUD(true)
+    end
+    return true
+end
+
+function FR:GetKioskWorldCoord(traderName)
+    if not traderName or traderName == "" then return nil end
+    local svCoords = self.savedVars and self.savedVars.kioskWorldCoords
+    if svCoords and svCoords[traderName] then
+        return svCoords[traderName]
+    end
+    local staticCoords = self.STATIC_KIOSK_WORLD_COORDS
+    if staticCoords and staticCoords[traderName] then
+        return staticCoords[traderName]
+    end
+    return nil
 end
 
 local function MatchOnlinePlayer(cache, zoneAliases)
@@ -1203,7 +1278,7 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
     local zoneAliases = self.ZONE_ESO_ALIASES[string.upper(hub.zone or "")] or { hub.zone or "" }
 
     local fasterHouse, backupHouse, tipHouseName = MatchOwnedHouse(cache, route and route.houses, zoneAliases)
-    local knownShrine, anyShrine = MatchWayshrine(cache, route)
+    local knownShrines, anyShrine = MatchWayshrines(cache, route)
     local onlinePlayer = MatchOnlinePlayer(cache, zoneAliases)
 
     local atShrine = (GetInteractionType and INTERACTION_FAST_TRAVEL and GetInteractionType() == INTERACTION_FAST_TRAVEL) or false
@@ -1214,17 +1289,22 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
     local currentMoney = GetCurrentMoney and (tonumber(GetCurrentMoney()) or 0) or nil
     local canAffordShrine = (recallCost <= 0) or (currentMoney == nil) or (currentMoney >= recallCost)
 
-    local shrineMethod = nil
-    if knownShrine then
-        shrineMethod = {
+    local shrineMethods = {}
+    for _, ks in ipairs(knownShrines) do
+        local m = {
             kind = "wayshrine",
-            nodeIndex = knownShrine.nodeIndex,
-            name = knownShrine.name,
-            label = string.format("|cFFD700[Shrine]|r %s", knownShrine.name),
-            shortLabel = knownShrine.name,
+            nodeIndex = ks.nodeIndex,
+            name = ks.name,
+            label = string.format("|cFFD700[Shrine]|r %s", ks.name),
+            shortLabel = ks.name,
             cost = recallCost,
             hint = (route and route.shrineHint) or "Sprint from wayshrine to stalls",
         }
+        if not canAffordShrine then
+            m.insufficientGold = true
+            m.label = string.format("|cFF5555[Shrine - %sg]|r %s", ZO_LocalizeDecimalNumber(recallCost), ks.name)
+        end
+        table.insert(shrineMethods, m)
     end
 
     local playerMethod = nil
@@ -1242,13 +1322,37 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
 
     local methods = {}
     if fasterHouse then table.insert(methods, fasterHouse) end
-    if shrineMethod and canAffordShrine then table.insert(methods, shrineMethod) end
+    if canAffordShrine then
+        for _, sm in ipairs(shrineMethods) do table.insert(methods, sm) end
+    end
     if backupHouse then table.insert(methods, backupHouse) end
     if playerMethod then table.insert(methods, playerMethod) end
-    if shrineMethod and not canAffordShrine then
-        shrineMethod.insufficientGold = true
-        shrineMethod.label = string.format("|cFF5555[Shrine - %sg]|r %s", ZO_LocalizeDecimalNumber(recallCost), shrineMethod.name)
-        table.insert(methods, shrineMethod)
+    if not canAffordShrine then
+        for _, sm in ipairs(shrineMethods) do table.insert(methods, sm) end
+    end
+
+    -- Apply user-pinned Preferred Port override for this hub if available and unlocked
+    local pinned = hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey]
+    if type(pinned) == "table" and #methods > 0 then
+        local pinNorm = NormKey(pinned.name or "")
+        local pinnedIdx = nil
+        for i, m in ipairs(methods) do
+            if m.kind == pinned.kind then
+                if (pinned.kind == "house_out" and pinned.houseId and m.houseId == pinned.houseId)
+                    or (pinned.kind == "wayshrine" and pinned.nodeIndex and m.nodeIndex == pinned.nodeIndex)
+                    or (pinNorm ~= "" and NormKey(m.name or m.displayName or "") == pinNorm)
+                then
+                    pinnedIdx = i
+                    break
+                end
+            end
+        end
+        if pinnedIdx then
+            local chosen = table.remove(methods, pinnedIdx)
+            chosen.isPinned = true
+            chosen.label = "|cFFD700★|r " .. (chosen.label or chosen.shortLabel or "Pinned")
+            table.insert(methods, 1, chosen)
+        end
     end
 
     local primary = methods[1]
@@ -1272,14 +1376,30 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
     return primary, methods, tipNote
 end
 
+local TELEPORT_LOCK_MONITOR = "FissalRelay_TeleportLockMonitor"
+
+function FR:ClearTeleportInFlightLock()
+    self._teleportInFlightUntilMs = 0
+    EVENT_MANAGER:UnregisterForUpdate(TELEPORT_LOCK_MONITOR)
+end
+
 function FR:ExecuteHubTeleport(hub, chosenMethod)
     if not hub then return false end
+    local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+    if self._teleportInFlightUntilMs and nowMs < self._teleportInFlightUntilMs then
+        return false
+    end
+
     if IsUnitInCombat and IsUnitInCombat("player") then
         self.PrintChat("|cFF5555Cannot fast-travel while in combat!|r")
         return false
     end
     if IsUnitDead and IsUnitDead("player") then
         self.PrintChat("|cFF5555Cannot fast-travel while dead!|r")
+        return false
+    end
+    if IsPlayerMoving and IsPlayerMoving() then
+        self.PrintChat("|cFFAA00Stand still briefly to initiate fast-travel!|r")
         return false
     end
     if CanLeaveCurrentLocationViaTeleport and not CanLeaveCurrentLocationViaTeleport() then
@@ -1293,8 +1413,6 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
         self.PrintChat(string.format("|cFFAA00No unlocked port available for %s (%s).|r", hub.city or "?", hub.zone or "?"))
         return false
     end
-
-    if CancelCast then pcall(CancelCast) end
 
     if method.kind == "house_out" and CanJumpToHouseFromCurrentLocation and not CanJumpToHouseFromCurrentLocation() then
         local fallback = nil
@@ -1315,17 +1433,11 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
         end
     end
 
-    if method.kind == "house_out" then
-        if RequestJumpToHouse then
-            self.PrintChat(string.format("Speedrun Teleport -> |c59E08A%s [Outside]|r for |c00FFCC%s|r (%s)",
-                method.name or "House", hub.city or "?", method.hint or ""))
-            RequestJumpToHouse(method.houseId, true)
-        else
-            return false
-        end
-    elseif method.kind == "wayshrine" then
+    -- Pre-validate gold before engaging single-flight lock or closing NPC chatter
+    local liveCost = 0
+    if method.kind == "wayshrine" then
         local atShrine = (GetInteractionType and INTERACTION_FAST_TRAVEL and GetInteractionType() == INTERACTION_FAST_TRAVEL) or false
-        local liveCost = (not atShrine and GetRecallCost) and (tonumber(GetRecallCost()) or 0) or 0
+        liveCost = (not atShrine and GetRecallCost) and (tonumber(GetRecallCost()) or 0) or 0
         local money = GetCurrentMoney and (tonumber(GetCurrentMoney()) or 0) or nil
         if method.insufficientGold or (liveCost > 0 and money ~= nil and money < liveCost) then
             local needed = liveCost > 0 and liveCost or (tonumber(method.cost) or 0)
@@ -1333,31 +1445,81 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
                 method.name or "Wayshrine", ZO_LocalizeDecimalNumber(needed)))
             return false
         end
-        if FastTravelToNode then
+        if not FastTravelToNode then return false end
+    elseif method.kind == "house_out" then
+        if not RequestJumpToHouse then return false end
+    elseif method.kind ~= "player" then
+        return false
+    end
+
+    -- Engage 4.5s single-flight teleport lock (released early on zone arrival, combat, or player movement)
+    self._teleportInFlightUntilMs = nowMs + 4500
+    EVENT_MANAGER:UnregisterForUpdate(TELEPORT_LOCK_MONITOR)
+    EVENT_MANAGER:RegisterForUpdate(TELEPORT_LOCK_MONITOR, 400, function()
+        local curMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+        if not self._teleportInFlightUntilMs or curMs >= self._teleportInFlightUntilMs then
+            self:ClearTeleportInFlightLock()
+            return
+        end
+        if (IsPlayerMoving and IsPlayerMoving()) or (IsUnitInCombat and IsUnitInCombat("player")) then
+            self:ClearTeleportInFlightLock()
+        end
+    end)
+
+    local function DispatchTeleportCall()
+        if IsUnitInCombat and IsUnitInCombat("player") then
+            self:ClearTeleportInFlightLock()
+            return
+        end
+        if method.kind == "house_out" then
+            self.PrintChat(string.format("Speedrun Teleport -> |c59E08A%s [Outside]|r for |c00FFCC%s|r (%s)",
+                method.name or "House", hub.city or "?", method.hint or ""))
+            RequestJumpToHouse(method.houseId, true)
+        elseif method.kind == "wayshrine" then
             local costTxt = (liveCost > 0) and (ZO_LocalizeDecimalNumber(liveCost) .. "g") or "Free"
             self.PrintChat(string.format("Speedrun Teleport -> |cFFD700%s|r (%s) for |c00FFCC%s|r",
                 method.name or "Wayshrine", costTxt, hub.city or "?"))
             FastTravelToNode(method.nodeIndex)
-        else
-            return false
+        elseif method.kind == "player" then
+            local jumped = false
+            if method.playerType == "group" and JumpToGroupMember then
+                JumpToGroupMember(method.displayName)
+                jumped = true
+            elseif method.playerType == "friend" and JumpToFriend then
+                JumpToFriend(method.displayName)
+                jumped = true
+            elseif JumpToGuildMember then
+                JumpToGuildMember(method.displayName)
+                jumped = true
+            end
+            if not jumped then
+                self:ClearTeleportInFlightLock()
+                return
+            end
+            self.PrintChat(string.format("Speedrun Teleport -> |c00FFCC%s|r (%s in %s) for |c00FFCC%s|r",
+                method.displayName, method.playerType or "guild", hub.zone or "?", hub.city or "?"))
         end
-    elseif method.kind == "player" then
-        local jumped = false
-        if method.playerType == "group" and JumpToGroupMember then
-            JumpToGroupMember(method.displayName)
-            jumped = true
-        elseif method.playerType == "friend" and JumpToFriend then
-            JumpToFriend(method.displayName)
-            jumped = true
-        elseif JumpToGuildMember then
-            JumpToGuildMember(method.displayName)
-            jumped = true
+    end
+
+    -- Cleanly exit active NPC chatter / kiosk dialogue before dispatching recall (250ms breather)
+    local curInteraction = GetInteractionType and GetInteractionType() or INTERACTION_NONE
+    local isNonShrineInteraction = (curInteraction ~= nil)
+        and (curInteraction ~= INTERACTION_NONE)
+        and (not INTERACTION_FAST_TRAVEL or curInteraction ~= INTERACTION_FAST_TRAVEL)
+
+    if isNonShrineInteraction then
+        if EndInteraction then
+            pcall(EndInteraction, curInteraction)
+            if INTERACTION_CONVERSATION and curInteraction ~= INTERACTION_CONVERSATION then
+                pcall(EndInteraction, INTERACTION_CONVERSATION)
+            end
         end
-        if not jumped then return false end
-        self.PrintChat(string.format("Speedrun Teleport -> |c00FFCC%s|r (%s in %s) for |c00FFCC%s|r",
-            method.displayName, method.playerType or "guild", hub.zone or "?", hub.city or "?"))
+        if SCENE_MANAGER and SCENE_MANAGER.ShowBaseScene then
+            pcall(function() SCENE_MANAGER:ShowBaseScene() end)
+        end
+        zo_callLater(DispatchTeleportCall, 250)
     else
-        return false
+        DispatchTeleportCall()
     end
 
     if self.PlayFissalSound then self.PlayFissalSound() end
@@ -1500,6 +1662,8 @@ function FR:CollectSpeedrunData()
     local vacatedTotal = 0
     local candidateTotal = 0
     local unverifiedTotal = 0
+    local entrenchedHiddenStalls = 0
+    local entrenchedHiddenHubs = 0
     local claimedVacancyTotal = vacSummary and vacSummary.claimedCount or 0
     local postFlipTotalLogged = vacSummary and vacSummary.totalLogged or 0
 
@@ -1677,9 +1841,19 @@ function FR:CollectSpeedrunData()
                 end
             end
 
+            local isEntrenched = (not traderEntry.isVacated)
+                and (vacHist == 0)
+                and (churn < 0.30)
+                and (priorTenure >= 3)
+                and (pres >= 75)
+            traderEntry.isEntrenched = isEntrenched
             traderEntry.score = score
             table.insert(hub.unverifiedCandidates, traderEntry)
-            if filt ~= "VACANT" then
+            if filt == "LIKELY" and isEntrenched then
+                hub.entrenchedHiddenCount = (hub.entrenchedHiddenCount or 0) + 1
+                entrenchedHiddenStalls = entrenchedHiddenStalls + 1
+                candidateTotal = math.max(0, candidateTotal - 1)
+            elseif filt ~= "VACANT" then
                 table.insert(hub.candidates, traderEntry)
             end
         end
@@ -1764,6 +1938,9 @@ function FR:CollectSpeedrunData()
                 end
             elseif filt == "LIKELY" then
                 passFilter = (#hub.candidates > 0)
+                if not passFilter and (hub.entrenchedHiddenCount or 0) > 0 then
+                    entrenchedHiddenHubs = entrenchedHiddenHubs + 1
+                end
             end
         end
 
@@ -1815,35 +1992,57 @@ function FR:CollectSpeedrunData()
         vacatedTotal = vacatedTotal,
         candidateTotal = candidateTotal,
         unverifiedTotal = unverifiedTotal,
+        entrenchedHiddenStalls = entrenchedHiddenStalls,
+        entrenchedHiddenHubs = entrenchedHiddenHubs,
         hubCount = #out,
     }
     return out
 end
 
-function FR:GetNextSpeedrunHub()
+local function PickNextSpeedrunHubWithSameZoneChain(self, excludeHubKey)
     if self.speedrunList == nil then
         self:CollectSpeedrunData()
     end
-    for i = 1, #(self.speedrunList or {}) do
-        local hub = self.speedrunList[i]
-        if not hub.checked and #hub.candidates > 0 then
-            return hub
+    local list = self.speedrunList or {}
+    local firstEligible = nil
+    local sameZoneBest = nil
+    local chainEnabled = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunSameZoneChain ~= false)
+    local curZoneUpper = (chainEnabled and self.DetectCurrentCanonicalZone) and self:DetectCurrentCanonicalZone() or nil
+
+    for i = 1, #list do
+        local hub = list[i]
+        if not hub.checked and #hub.candidates > 0 and hub.hubKey ~= excludeHubKey then
+            if not firstEligible then
+                firstEligible = hub
+            end
+            if curZoneUpper and not sameZoneBest and string.upper(hub.zone or "") == curZoneUpper then
+                sameZoneBest = hub
+            end
         end
     end
-    return nil
+
+    if sameZoneBest and firstEligible and sameZoneBest ~= firstEligible then
+        if self:IsSpeedrunReconMode() then
+            -- Data Recon mode: always finish remaining unscouted hubs in current zone via cheap/instant same-zone chaining
+            return sameZoneBest
+        else
+            -- Hire mode: keep confirmed-open or high-alert vacated Tier-1 hubs preemptive, otherwise chain same zone!
+            local firstIsTier1Urgent = ((firstEligible.vacantStalls or 0) > 0) or ((firstEligible.bestScore or 0) >= 150)
+            if not firstIsTier1Urgent then
+                return sameZoneBest
+            end
+        end
+    end
+
+    return firstEligible
+end
+
+function FR:GetNextSpeedrunHub()
+    return PickNextSpeedrunHubWithSameZoneChain(self, nil)
 end
 
 function FR:GetNextSpeedrunHubAfter(excludeHubKey)
-    if self.speedrunList == nil then
-        self:CollectSpeedrunData()
-    end
-    for i = 1, #(self.speedrunList or {}) do
-        local hub = self.speedrunList[i]
-        if not hub.checked and #hub.candidates > 0 and hub.hubKey ~= excludeHubKey then
-            return hub
-        end
-    end
-    return nil
+    return PickNextSpeedrunHubWithSameZoneChain(self, excludeHubKey)
 end
 
 local function BuildLightweightDisplayHub(self, hubKey)
@@ -1970,6 +2169,9 @@ function FR:GetDisplaySpeedrunHub()
 end
 
 function FR:OnSpeedrunPlayerActivated(initial)
+    if self.ClearTeleportInFlightLock then
+        self:ClearTeleportInFlightLock()
+    end
     if self._travelCache then
         self._travelCache.builtAt = 0
         self._travelCache.playersBuiltAt = 0
@@ -1997,10 +2199,12 @@ function FR:OnSpeedrunPlayerActivated(initial)
         end, 2500)
     end
     if self._speedrunHudEnabled then
+        if self.RestoreSpeedrunHudVisibility then
+            self:RestoreSpeedrunHudVisibility()
+        elseif self.speedrunHud and self.UpdateSpeedrunHUD then
+            self:UpdateSpeedrunHUD()
+        end
         if self.StartSpeedrunGPSLoop then self:StartSpeedrunGPSLoop() end
-    end
-    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
-        self:UpdateSpeedrunHUD()
     end
     if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 4 and self.bidsSubView == "speedrun" and self.UpdateBidsUI then
         self:UpdateBidsUI()
@@ -2066,6 +2270,17 @@ function FR:PortNextSpeedrunStop()
     end
 
     if not dispHub then
+        local stats = self.speedrunStats or {}
+        if self.speedrunFilter == "LIKELY" and (stats.entrenchedHiddenStalls or 0) > 0 then
+            self.speedrunFilter = "ALL"
+            self:CollectSpeedrunData()
+            self.PrintChat(string.format("|c59E08ASwitched to Full Sweep (All Hubs):|r Revealing %d remaining entrenched stalls across Tamriel.", stats.entrenchedHiddenStalls))
+            if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
+                self:UpdateBidsUI()
+            end
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) elseif self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
+            return true
+        end
         self.PrintChat("Flip Speedrun: No remaining candidate stops match your current filter.")
         return false
     end
@@ -2312,6 +2527,7 @@ end
 
 function FR:EnsureCoopSpeedrunProbe()
     if not self._speedrunHudEnabled then return false end
+    if (self.wayfinderMode or "speedrun") ~= "speedrun" then return false end
     if self.savedVars and self.savedVars.settings and self.savedVars.settings.speedrunCoopProbe == false then
         return false
     end
@@ -2331,6 +2547,7 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
         self:UpdateSpeedrunHUD()
     end
     if not self._speedrunHudEnabled then return end
+    if (self.wayfinderMode or "speedrun") ~= "speedrun" then return end
     if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
         return
     end
@@ -2344,6 +2561,7 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
 
     zo_callLater(function()
         if not self._speedrunHudEnabled then return end
+        if (self.wayfinderMode or "speedrun") ~= "speedrun" then return end
         if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
             return
         end
@@ -2393,8 +2611,17 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
 end
 
 function FR:OnFastTravelInteractionEnd()
-    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
-        self:UpdateSpeedrunHUD()
+    if self._speedrunHudEnabled then
+        if self.RestoreSpeedrunHudVisibility then
+            self:RestoreSpeedrunHudVisibility()
+            zo_callLater(function()
+                if self._speedrunHudEnabled and self.RestoreSpeedrunHudVisibility then
+                    self:RestoreSpeedrunHudVisibility()
+                end
+            end, 180)
+        elseif self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
+            self:UpdateSpeedrunHUD()
+        end
     end
 end
 
@@ -2497,10 +2724,9 @@ local function IsPlayerInsideHubZoneOrRefuge(self, hub, curZoneId)
         or (string.find(mapNorm, "thieves den", 1, true) ~= nil)
 
     local inZone = false
-    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
     if curZoneId and curZoneId > 0 then
         for _, cand in ipairs(hub.candidates or {}) do
-            local wc = worldCoords[cand.trader]
+            local wc = self:GetKioskWorldCoord(cand.trader)
             if wc and wc.z == curZoneId then
                 inZone = true
                 break
@@ -2586,12 +2812,11 @@ function FR:ResolveSpeedrunGpsTarget(hub)
         end
     end
 
-    -- Priority 2: Exact learned 3D world coords in the current zone (meters + elevation + 3D world beacon)
-    local worldCoords = (self.savedVars and self.savedVars.kioskWorldCoords) or {}
+    -- Priority 2: Exact learned / baked static 3D world coords in the current zone (meters + elevation + 3D world beacon)
     if curZoneId and curZoneId > 0 then
         local bestCand, bestWc, bestDistCm = nil, nil, 1e18
         for _, cand in ipairs(candidates) do
-            local wc = worldCoords[cand.trader]
+            local wc = self:GetKioskWorldCoord(cand.trader)
             if wc and wc.z == curZoneId and wc.wx and wc.wz then
                 local dx = pwx - wc.wx
                 local dz = pwz - wc.wz
@@ -2649,17 +2874,25 @@ function FR:ResolveSpeedrunGpsTarget(hub)
         end
     end
 
-    -- Priority 4: SavedVars / Server KioskCoords 2D map coordinates
+    -- Priority 4: SavedVars / Static / Server KioskCoords 2D map coordinates (strictly mapId-guarded)
     local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
     local serverCoords = self.KioskCoords or {}
     local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
     local bestCand, bestX, bestY, bestDist = nil, nil, nil, 999
     for _, cand in ipairs(candidates) do
-        local wc = worldCoords[cand.trader]
+        local wc = self:GetKioskWorldCoord(cand.trader)
         local sx, sy = 0, 0
         local allowSaved = true
-        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 and (wc.mapId == 0 or curMapId == 0 or wc.mapId == curMapId) then
-            sx, sy = wc.mx, wc.my
+        local wcMapId = wc and tonumber(wc.mapId) or 0
+        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 then
+            if curMapId > 0 and wcMapId > 0 and wcMapId == curMapId then
+                sx, sy = wc.mx, wc.my
+            elseif curMapId == 0 and wcMapId == 0 then
+                sx, sy = wc.mx, wc.my
+            else
+                -- Stall belongs to a different mapId (e.g. city sub-map vs overland) — never project mismatched 2D coords
+                allowSaved = false
+            end
         else
             local lk = localKiosks[cand.trader]
             local sc = serverCoords[cand.trader]
@@ -3195,9 +3428,19 @@ function FR:CreateSpeedrunHUD()
                 AddMenuItem("Port " .. (hub.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
                     self:ExecuteHubTeleport(hub, m)
                 end)
+                if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
+                    AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
+                        self:PinPreferredHubPort(hub.hubKey, m, hub.city)
+                    end)
+                end
             end
             if #methods == 0 then
                 AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+            end
+            if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
+                AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
+                    self:ClearPreferredHubPort(hub.hubKey, hub.city)
+                end)
             end
             AddMenuItem("Mark " .. (hub.city or "Stop") .. " Checked / Done", function()
                 self:ToggleHubChecked(hub.hubKey, true)
@@ -3427,20 +3670,33 @@ function FR:UpdateSpeedrunHUD(skipCollect)
 
     local hub, isTarget = self:GetDisplaySpeedrunHub()
     if not hub then
-        hud.stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
-        if isReconMode then
-            hud.hubTitle:SetText("|c59E08ARecon Pass Complete!|r")
-            hud.stallsLbl:SetText(string.format("All filtered stops scouted! Post-flip empty logged: %d (%d claimed).",
+        local hiddenEntrenched = tonumber(stats.entrenchedHiddenStalls) or 0
+        local hiddenHubs = tonumber(stats.entrenchedHiddenHubs) or 0
+        if self.speedrunFilter == "LIKELY" and hiddenEntrenched > 0 then
+            hud.stopBox:SetEdgeColor(0.25, 0.95, 0.55, 0.95)
+            hud.hubTitle:SetText("|c59E08A★ High-Yield Recon Complete!|r")
+            hud.stallsLbl:SetText(string.format("Remaining %d stall(s) in %d hub(s) are entrenched multi-week holders.", hiddenEntrenched, hiddenHubs))
+            hud.routeLbl:SetText("Click |cFFD700[Full Sweep]|r below to include low-churn entrenched stalls.")
+            hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed) • /fr vacant for report",
                 stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
-            hud.routeLbl:SetText("Type |c00FFCC/fr vacant|r or open Recon Vault -> Post-Flip Empty to inspect.")
+            hud.portBtn:SetText("Full Sweep (All)")
+            hud.portBtn:SetEnabled(true)
         else
-            hud.hubTitle:SetText("|c59E08AChecklist Complete!|r")
-            hud.stallsLbl:SetText("All filtered stops checked off or verified owned.")
-            hud.routeLbl:SetText("Click Checklist -> Reset Checks to run another pass.")
+            hud.stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)
+            if isReconMode then
+                hud.hubTitle:SetText("|c59E08ARecon Pass Complete!|r")
+                hud.stallsLbl:SetText(string.format("All filtered stops scouted! Post-flip empty logged: %d (%d claimed).",
+                    stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
+                hud.routeLbl:SetText("Type |c00FFCC/fr vacant|r or open Recon Vault -> Post-Flip Empty to inspect.")
+            else
+                hud.hubTitle:SetText("|c59E08AChecklist Complete!|r")
+                hud.stallsLbl:SetText("All filtered stops checked off or verified owned.")
+                hud.routeLbl:SetText("Click Checklist -> Reset Checks to run another pass.")
+            end
+            hud.hintLbl:SetText("")
+            hud.portBtn:SetText("No Stops Left")
+            hud.portBtn:SetEnabled(false)
         end
-        hud.hintLbl:SetText("")
-        hud.portBtn:SetText("No Stops Left")
-        hud.portBtn:SetEnabled(false)
         if hud.checkBtn then hud.checkBtn:SetText(isReconMode and "Mark Scouted" or "Checked / Skip") end
         self:UpdateSpeedrunGPS()
         return
@@ -3500,10 +3756,12 @@ function FR:UpdateSpeedrunHUD(skipCollect)
 end
 
 local function AttachSpeedrunHudScenes(fragment)
+    -- Keep Speedrun/Wayfinder HUD attached ONLY to HUD_SCENE & HUD_UI_SCENE (detached from WORLD_MAP_SCENE)
+    -- so worldMap -> hud fast-travel scene transitions never strand the fragment hidden!
     SafeAddSpeedrunFragment(HUD_SCENE, fragment)
     SafeAddSpeedrunFragment(HUD_UI_SCENE, fragment)
-    SafeAddSpeedrunFragment(WORLD_MAP_SCENE, fragment)
-    SafeAddSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
+    SafeRemoveSpeedrunFragment(WORLD_MAP_SCENE, fragment)
+    SafeRemoveSpeedrunFragment(GAMEPAD_WORLD_MAP_SCENE, fragment)
 end
 
 local function DetachSpeedrunHudScenes(fragment)
@@ -3517,8 +3775,25 @@ local function IsInSpeedrunHudVisibleScene()
     if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing then return true end
     return SCENE_MANAGER:IsShowing("hud")
         or SCENE_MANAGER:IsShowing("hudui")
-        or SCENE_MANAGER:IsShowing("worldMap")
-        or SCENE_MANAGER:IsShowing("gamepad_worldMap")
+end
+
+function FR:RestoreSpeedrunHudVisibility()
+    if not self._speedrunHudEnabled then return end
+    self:CreateSpeedrunHUD()
+    if not self.speedrunHud then return end
+    AttachSpeedrunHudScenes(self.speedrunHudFragment)
+    if IsInSpeedrunHudVisibleScene() then
+        local wasHidden = self.speedrunHud:IsHidden()
+        self.speedrunHud:SetHidden(false)
+        if not wasHidden then
+            if self.UpdateWayfinderHUD then
+                self:UpdateWayfinderHUD()
+            elseif self.UpdateSpeedrunHUD then
+                self:UpdateSpeedrunHUD()
+            end
+            self:StartSpeedrunGPSLoop()
+        end
+    end
 end
 
 function FR:ShowSpeedrunHUD()
@@ -3527,15 +3802,19 @@ function FR:ShowSpeedrunHUD()
     self._speedrunHudEnabled = true
     AttachSpeedrunHudScenes(self.speedrunHudFragment)
     self:EnsureCoopSpeedrunProbe()
+    -- Never call raw SetHidden(true) here during a worldMap -> hud fast-travel transition gap;
+    -- let HUD_SCENE/HUD_UI_SCENE fragment lifecycle restore visibility cleanly when hud resumes.
     if IsInSpeedrunHudVisibleScene() then
         local wasHidden = self.speedrunHud:IsHidden()
         self.speedrunHud:SetHidden(false)
         if not wasHidden then
-            self:UpdateSpeedrunHUD()
+            if self.UpdateWayfinderHUD then
+                self:UpdateWayfinderHUD()
+            else
+                self:UpdateSpeedrunHUD()
+            end
             self:StartSpeedrunGPSLoop()
         end
-    else
-        self.speedrunHud:SetHidden(true)
     end
 end
 
@@ -3558,11 +3837,13 @@ function FR:ToggleSpeedrunHUD(forceState)
             local wasHidden = self.speedrunHud:IsHidden()
             self.speedrunHud:SetHidden(false)
             if not wasHidden then
-                self:UpdateSpeedrunHUD()
+                if self.UpdateWayfinderHUD then
+                    self:UpdateWayfinderHUD()
+                else
+                    self:UpdateSpeedrunHUD()
+                end
                 self:StartSpeedrunGPSLoop()
             end
-        else
-            self.speedrunHud:SetHidden(true)
         end
     else
         DetachSpeedrunHudScenes(self.speedrunHudFragment)
@@ -3587,6 +3868,9 @@ function FR:InitializeSpeedrunEngine()
     end
     if EVENT_PLAYER_DEACTIVATED then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_SpeedrunZoneLeave", EVENT_PLAYER_DEACTIVATED, function()
+            if self.ClearTeleportInFlightLock then
+                self:ClearTeleportInFlightLock()
+            end
             self._speedrunMapPinCache = nil
             self:HideSpeedrun3DNav()
         end)

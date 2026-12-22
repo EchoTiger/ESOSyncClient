@@ -284,6 +284,161 @@ public sealed class FileWatcherServiceTests
         Assert.Equal("RaffleGold.lua", watcher.Jobs[0].FileName);
     }
 
+    [Fact]
+    public void GetBidPlanPollInterval_Polls60SecondsDuringTuesdayWindow_And10MinutesOtherwise()
+    {
+        // 2026-12-22 is a Tuesday
+        Assert.Equal(TimeSpan.FromSeconds(60), FileWatcherService.GetBidPlanPollInterval(new DateTime(2026, 12, 22, 11, 0, 0, DateTimeKind.Utc)));
+        Assert.Equal(TimeSpan.FromSeconds(60), FileWatcherService.GetBidPlanPollInterval(new DateTime(2026, 12, 22, 18, 59, 0, DateTimeKind.Utc)));
+        Assert.Equal(TimeSpan.FromMinutes(10), FileWatcherService.GetBidPlanPollInterval(new DateTime(2026, 12, 22, 10, 59, 0, DateTimeKind.Utc)));
+        Assert.Equal(TimeSpan.FromMinutes(10), FileWatcherService.GetBidPlanPollInterval(new DateTime(2026, 12, 22, 20, 0, 0, DateTimeKind.Utc)));
+        Assert.Equal(TimeSpan.FromMinutes(10), FileWatcherService.GetBidPlanPollInterval(new DateTime(2026, 12, 23, 15, 0, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public async Task EsoClientLogTouch_TriggersBidPlanPreSync_AndNotifiesReloadWhenEsoRunning()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var liveDir = temporaryDirectory.CreateDirectory("live");
+        var logsDir = Directory.CreateDirectory(Path.Combine(liveDir, "Logs")).FullName;
+        Directory.CreateDirectory(Path.Combine(liveDir, "AddOns", "FissalRelay"));
+        var spoolPath = temporaryDirectory.CreateDirectory("spool");
+
+        string bidPlanLua = "FissalRelay = FissalRelay or {}\nlocal FR = FissalRelay\nFR.ActiveBidPlan = { version = 1, targetFlipTs = 1797966000, entries = {} }\n";
+        string bidPlanHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bidPlanLua))).ToLowerInvariant();
+        string bidPlanJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            ok = true,
+            label = "Tuesday Pre-Flip Plan",
+            updatedAt = 1797960000000L,
+            hash = bidPlanHash,
+            lua = bidPlanLua
+        });
+
+        var bidPlanSynced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var statuses = new List<string>();
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/bid-plan/manifest", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(bidPlanJson, System.Text.Encoding.UTF8, "application/json")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":false}", System.Text.Encoding.UTF8, "application/json")
+            });
+        });
+
+        var config = new AppConfig
+        {
+            ServerUrl = "https://relay.invalid/upload",
+            DeviceToken = "rfr_owner_token",
+            DisplayName = "Echo"
+        };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(msg =>
+        {
+            lock (statuses) statuses.Add(msg);
+            if (msg.Contains("/reloadui", StringComparison.OrdinalIgnoreCase))
+                bidPlanSynced.TrySetResult();
+        }, config, uploader, spoolPath, _ => { })
+        {
+            WatchRootProvider = () => liveDir,
+            IsEsoRunningProvider = () => true,
+            EsoLaunchSyncCooldown = TimeSpan.FromSeconds(30),
+        };
+
+        watcher.OnEsoClientLogTouched(null, new FileSystemEventArgs(WatcherChangeTypes.Changed, logsDir, "client.log"));
+        await bidPlanSynced.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var writtenPath = Path.Combine(liveDir, "AddOns", "FissalRelay", "FissalRelay_BidPlan.lua");
+        Assert.True(File.Exists(writtenPath));
+        Assert.Contains("targetFlipTs = 1797966000", File.ReadAllText(writtenPath));
+        Assert.Contains(statuses, s => s.Contains("New Fissal Bid Plan synced", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task IncrementalSalesSync_UploadsOnlyMissingSales_AndSkipsFullFileWhenStaffUnchanged()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var spoolPath = temporaryDirectory.CreateDirectory("spool");
+        var sourcePath = temporaryDirectory.WriteFile("SavedVariables/FissalRelay.lua", @"
+FissalRelay_SavedVariables = {
+    [""sales""] = {
+        [""4739095250142756001""] = {
+            [""timestamp""] = 1797966100,
+            [""guildId""] = 788815,
+            [""seller""] = ""@EchoTiger"",
+            [""buyer""] = ""@BuyerA"",
+            [""itemLink""] = ""|H0:item:54173:30:1:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0|h[Dreugh Wax]|h"",
+            [""price""] = 22000,
+            [""quant""] = 1,
+            [""wasKiosk""] = true,
+        },
+        [""4739095250142756002""] = {
+            [""timestamp""] = 1797966200,
+            [""guildId""] = 788815,
+            [""seller""] = ""@EchoTiger"",
+            [""buyer""] = ""@BuyerB"",
+            [""itemLink""] = ""|H0:item:54173:30:1:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0|h[Dreugh Wax]|h"",
+            [""price""] = 24000,
+            [""quant""] = 1,
+            [""wasKiosk""] = true,
+        },
+    },
+}
+");
+
+        var hitPaths = new List<string>();
+        string? ingestBody = null;
+        var handler = new FakeHttpMessageHandler(async (req, ct) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            lock (hitPaths) hitPaths.Add(path);
+
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[\"4739095250142756002\"]}", System.Text.Encoding.UTF8, "application/json")
+                };
+            }
+            if (path.EndsWith("/sales/ingest", StringComparison.OrdinalIgnoreCase))
+            {
+                ingestBody = await req.Content!.ReadAsStringAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"ok\":true,\"salesInserted\":1}", System.Text.Encoding.UTF8, "application/json")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var config = new AppConfig
+        {
+            ServerUrl = "https://relay.invalid/upload",
+            DeviceToken = "rfr_fixture_token",
+            DisplayName = "Fixture"
+        };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { });
+
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs[0].Status == UploadStatus.Done);
+
+        Assert.Contains(hitPaths, p => p.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(hitPaths, p => p.EndsWith("/sales/ingest", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(hitPaths, p => p.EndsWith("/files", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(ingestBody);
+        Assert.Contains("4739095250142756002", ingestBody);
+        Assert.DoesNotContain("4739095250142756001", ingestBody);
+        Assert.Contains("Redfur Trading Post", ingestBody);
+    }
+
     private static async Task WaitForJobsAsync(FileWatcherService watcher, Func<IReadOnlyList<UploadJob>, bool> predicate)
     {
         if (predicate(watcher.Jobs.ToArray())) return;
