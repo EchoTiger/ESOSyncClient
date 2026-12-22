@@ -1626,7 +1626,7 @@ local function ExtractGuildNameFromCaption(caption)
     return cleanCap
 end
 
-local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, my, mapId)
+local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, my, mapId, unitTag)
     if not self.savedVars or not self.ResolveCanonicalKiosk then return end
     zoneId = tonumber(zoneId) or 0
     if zoneId <= 0 then return end
@@ -1635,6 +1635,21 @@ local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, 
     if not self.savedVars.kioskWorldCoords then
         self.savedVars.kioskWorldCoords = {}
     end
+
+    local isCloseInteract = (unitTag == "interact")
+    local existingSv = self.savedVars.kioskWorldCoords[res.trader]
+    local existingStatic = self.STATIC_KIOSK_WORLD_COORDS and self.STATIC_KIOSK_WORLD_COORDS[res.trader]
+
+    -- Anti-drift guard: a casual ranged reticleover glance (10-20m away) must NEVER overwrite
+    -- an existing close-up interact coordinate or a baked STATIC_KIOSK_WORLD_COORDS entry!
+    if not isCloseInteract then
+        local hasExistingSv = (type(existingSv) == "table" and tonumber(existingSv.z) == zoneId and existingSv.wx ~= nil and existingSv.wz ~= nil)
+        local hasExistingStatic = (type(existingStatic) == "table" and tonumber(existingStatic.z) == zoneId and existingStatic.wx ~= nil and existingStatic.wz ~= nil)
+        if hasExistingSv or hasExistingStatic then
+            return
+        end
+    end
+
     self.savedVars.kioskWorldCoords[res.trader] = {
         z = zoneId,
         wx = tonumber(wx) or 0,
@@ -1643,7 +1658,11 @@ local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, 
         mx = tonumber(mx) or 0,
         my = tonumber(my) or 0,
         mapId = tonumber(mapId) or 0,
+        q = isCloseInteract and "interact" or "reticle",
     }
+    if self.MarkSavedVarsDirty then
+        self:MarkSavedVarsDirty("kiosk_coords")
+    end
 end
 
 local function WarnUnmappedTraderOnce(self, unitName)
@@ -1728,6 +1747,7 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
                 wy = wy,
                 wz = wz,
                 mapId = mapId,
+                unitTag = unitTag,
                 silent = silent,
                 ts = GetTimeStamp(),
             }
@@ -1741,7 +1761,7 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
 
     local recorded, changed = self:RecordCanonicalKiosk(unitName, guildId, guildName, sourceTag or "Reticle Recon", x, y, silent)
     if recorded then
-        SaveInPersonWorldCoords(self, unitName, zoneId, wx, wy, wz, x, y, mapId)
+        SaveInPersonWorldCoords(self, unitName, zoneId, wx, wy, wz, x, y, mapId, unitTag)
     else
         WarnUnmappedTraderOnce(self, unitName)
     end
@@ -1767,7 +1787,7 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
             if gName ~= "" then
                 local ok, changed = self:RecordCanonicalKiosk(pending.trader, numId, gName, pending.source, pending.x, pending.y, pending.silent)
                 if ok then
-                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId)
+                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId, pending.unitTag)
                 else
                     WarnUnmappedTraderOnce(self, pending.trader)
                 end
@@ -1787,7 +1807,7 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
                 self._pendingReticleKiosks[pGuildId] = nil
                 local ok = self:RecordCanonicalKiosk(pending.trader, pGuildId, gName, pending.source, pending.x, pending.y, pending.silent)
                 if ok then
-                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId)
+                    SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId, pending.unitTag)
                 else
                     WarnUnmappedTraderOnce(self, pending.trader)
                 end

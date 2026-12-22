@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.1.0"
+FR.version = "2.1.1"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -4335,6 +4335,12 @@ function FR:HandleSlashCommand(arg)
             snapped, kiosksFound, bidCount, ColorText(tostring(saleCount), "00FFCC")))
         if self.UpdateHUD then self:UpdateHUD() end
         PlayFissalSound()
+    elseif cmd == "navlearn" or cmd == "navmap" then
+        if self.ToggleNavLearnMappingMode then
+            self:ToggleNavLearnMappingMode()
+        else
+            PrintChat("Nav3D Corridor module not loaded.")
+        end
     elseif cmd == "exportnav" or cmd == "navexport" then
         if self.ShowNavCorridorExportModal then
             self:ShowNavCorridorExportModal()

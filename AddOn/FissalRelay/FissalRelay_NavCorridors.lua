@@ -24,8 +24,14 @@ local CORRIDOR_SNAP_VERT_CM   = 900    -- ...and within 9m vertically (prevents 
 local CORRIDOR_END_MATCH_CM   = 4500   -- Corridor endpoint within 45m of target trader (covers multi-stall plazas)
 local WAYPOINT_ADVANCE_CM     = 360    -- Advance look-ahead corner once within 3.6m of vertex
 local MAX_SPAWNS_PER_HUB      = 4      -- Cap stored spawn variants per hub to keep SavedVars lean
+local MIN_AVG_SPEED_MPS       = 2.2    -- Filter out bank/writ/AFK errands (< 2.2 m/s avg travel speed)
 local RECORDER_TICK_MS        = 300    -- Lightweight 3.3 Hz breadcrumb sampling only while recording
 local RECORDER_TIMER_NAME     = "FissalRelay_NavCorridorRecorder"
+
+local function IsNamedSpawnKey(sk)
+    if type(sk) ~= "string" then return false end
+    return (sk:sub(1, 3) == "ws_") or (sk:sub(1, 6) == "house_")
+end
 
 -- Curated metadata profiles for multi-tier / walled / bridged hubs where obstacle-aware
 -- 3D corridors deliver the biggest routing win (zero fabricated coordinates!).
@@ -555,43 +561,69 @@ function FR:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, traderName, rawN
         return false, "too_short"
     end
 
-    -- Only store obstacle corridors that either bend meaningfully (> 3 nodes) OR traverse
-    -- elevation (> 3m) OR belong to a known multi-tier/walled hub OR cover >= 28m sprint!
+    -- 1. Speed filter: reject casual bank/writ/AFK errands (< 2.2 m/s average speed; normal ESO run/sprint is 6-13 m/s)
+    local avgSpeedMps = totalLenM / math.max(0.5, tonumber(durationSec) or 1)
+    if avgSpeedMps < MIN_AVG_SPEED_MPS then
+        return false, "errand_too_slow"
+    end
+
+    -- 2. Detour / tortuosity guard + trivial straightaway filter
     local startNode = cleanNodes[1]
     local endNode = cleanNodes[#cleanNodes]
     local directM = Dist2DCm(startNode[1], startNode[3], endNode[1], endNode[3]) / 100
     local elevDeltaM = math.abs((endNode[2] or 0) - (startNode[2] or 0)) / 100
     local isPriorityHub = (self.CURATED_HUB_CORRIDOR_PROFILES and self.CURATED_HUB_CORRIDOR_PROFILES[hubKey] ~= nil)
+
+    local maxDetourRatio = isPriorityHub and 3.0 or 2.2
+    local detourSlackM = isPriorityHub and 60 or 45
+    if directM > 1.0 and totalLenM > (directM * maxDetourRatio + detourSlackM) then
+        return false, "detour_too_long"
+    end
+
     if #cleanNodes <= 2 and elevDeltaM < 3.0 and not isPriorityHub and directM < 28 then
         return false, "trivial_straight"
     end
 
     sv[hubKey] = sv[hubKey] or {}
     local existing = sv[hubKey][spawnKey]
+    local baked = (self.STATIC_NAV_CORRIDORS and self.STATIC_NAV_CORRIDORS[hubKey]) and self.STATIC_NAV_CORRIDORS[hubKey][spawnKey] or nil
+    local baseline = (existing and type(existing.nodes) == "table" and #existing.nodes >= 2) and existing or baked
 
-    -- Fastest-clean-path policy: keep shortest clean corridor (or equal length & faster sprint)
-    if existing and type(existing.nodes) == "table" and #existing.nodes >= 2 then
-        local oldLen = tonumber(existing.len) or PolylineLengthMeters(existing.nodes)
-        local oldDur = tonumber(existing.dur) or 999
+    -- Fastest-clean-path policy: keep shortest clean corridor (never degrade a saved OR baked corridor)
+    if baseline and type(baseline.nodes) == "table" and #baseline.nodes >= 2 then
+        local oldLen = tonumber(baseline.len) or PolylineLengthMeters(baseline.nodes)
+        local oldDur = tonumber(baseline.dur) or 999
         local isShorter = (totalLenM < (oldLen - 2.0))
         local isFasterSame = (totalLenM <= (oldLen + 4.0)) and (durationSec < (oldDur - 0.5))
         if not isShorter and not isFasterSame then
             return false, "not_faster"
         end
     else
-        -- Enforce per-hub spawn cap (evict oldest unused spawn if > MAX_SPAWNS_PER_HUB)
+        -- Named-spawn eviction protection: NEVER let casual interior/generic pos_* spawns evict ws_* or house_* spawns!
+        local incomingIsNamed = IsNamedSpawnKey(spawnKey)
         local spawnCount = 0
-        local oldestKey, oldestTs = nil, 1e18
+        local oldestUnnamedKey, oldestUnnamedTs = nil, 1e18
+        local oldestAnyKey, oldestAnyTs = nil, 1e18
         for sk, rec in pairs(sv[hubKey]) do
             spawnCount = spawnCount + 1
             local ts = tonumber(rec and rec.ts) or 0
-            if ts < oldestTs then
-                oldestTs = ts
-                oldestKey = sk
+            if ts < oldestAnyTs then
+                oldestAnyTs = ts
+                oldestAnyKey = sk
+            end
+            if not IsNamedSpawnKey(sk) and ts < oldestUnnamedTs then
+                oldestUnnamedTs = ts
+                oldestUnnamedKey = sk
             end
         end
-        if spawnCount >= MAX_SPAWNS_PER_HUB and oldestKey then
-            sv[hubKey][oldestKey] = nil
+        if spawnCount >= MAX_SPAWNS_PER_HUB then
+            if oldestUnnamedKey then
+                sv[hubKey][oldestUnnamedKey] = nil
+            elseif incomingIsNamed and oldestAnyKey then
+                sv[hubKey][oldestAnyKey] = nil
+            else
+                return false, "named_slots_full"
+            end
         end
     end
 
@@ -616,7 +648,7 @@ function FR:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, traderName, rawN
     }
 end
 
-function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targetWz)
+function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targetWz, resolvedHubKey, resolvedCity)
     local rec = self._navRecorder
     if not rec or not rec.active then return false end
 
@@ -627,16 +659,17 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
     local durSec = math.max(0.5, (nowMs - (rec.startMs or nowMs)) / 1000)
 
-    local hubKey = rec.hubKey
+    local hubKey = resolvedHubKey or rec.hubKey
     local spawnKey = rec.spawnKey
     local zoneId = rec.zoneId
-    local cityLabel = rec.city or hubKey
+    local cityLabel = resolvedCity or rec.city or hubKey
     self:StopNavCorridorRecording("arrived")
+    if not hubKey or hubKey == "" then return false end
 
     local saved, info = self:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, arrivedTrader, nodes, durSec)
     if saved and type(info) == "table" then
         local hudActive = (self.wayfinderMode ~= "status") and self.hud and not self.hud:IsHidden()
-        if hudActive or (self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode) then
+        if self._navLearnMappingMode or hudActive or (self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode) then
             self.PrintChat(string.format(
                 "|c00FFCCNav3D Corridor %s:|r |cFFD700%s|r (%s) — |c59E08A%d pts|r, %.0fm in %.1fs",
                 info.improved and "Improved" or "Learned",
@@ -705,9 +738,27 @@ function FR:TickNavCorridorRecorder()
     end
 end
 
-function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity)
+function FR:ToggleNavLearnMappingMode(forceState)
+    local nxt
+    if forceState ~= nil then
+        nxt = (forceState == true)
+    else
+        nxt = not (self._navLearnMappingMode == true)
+    end
+    self._navLearnMappingMode = nxt
+    if nxt then
+        self.PrintChat("|c59E08ANav3D Mapping Mode: ON|r — Port to any Wayshrine/House & sprint straight to traders; both exact 3D spots & obstacle corridors (including unmapped hubs) will learn automatically. Type |c00FFCC/fr navlearn|r again when done.")
+        self:StartNavCorridorRecording(nil, nil, nil, true)
+    else
+        self:StopNavCorridorRecording("mapping_mode_off")
+        self.PrintChat("|cFFAA00Nav3D Mapping Mode: OFF|r — Casual play stays 100% quiet (corridors only learn during active Wayfinder runs or Fissal ports).")
+    end
+    return nxt
+end
+
+function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     local settings = (self.savedVars and self.savedVars.settings) or {}
-    if settings.navCorridorAutoLearn == false then return false end
+    if settings.navCorridorAutoLearn == false and not self._navLearnMappingMode then return false end
     if (IsUnitInCombat and IsUnitInCombat("player")) or (IsUnitDead and IsUnitDead("player")) then
         return false
     end
@@ -727,27 +778,38 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity)
         hub = foundHub
         hubKey = hub and hub.hubKey or hubKey
     end
-    if not hub or not hubKey or hub.isOutlaw then return false end
+    if hub and hub.isOutlaw then return false end
 
     -- Collect all known 3D stall coordinates in this hub (same zoneId)
     local hubStalls = {}
     local minStartDistM = 1e9
-    for _, t in ipairs(hub.traders or {}) do
-        local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(t.trader) or nil
-        if wc and wc.z == curZoneId and wc.wx and wc.wz then
-            local dM = Dist2DCm(pwx, pwz, wc.wx, wc.wz) / 100
-            if dM < minStartDistM then minStartDistM = dM end
-            hubStalls[#hubStalls + 1] = {
-                trader = t.trader,
-                wx = wc.wx,
-                wy = wc.wy or pwy,
-                wz = wc.wz,
-            }
+    if hub then
+        for _, t in ipairs(hub.traders or {}) do
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(t.trader) or nil
+            if wc and wc.z == curZoneId and wc.wx and wc.wz then
+                local dM = Dist2DCm(pwx, pwz, wc.wx, wc.wz) / 100
+                if dM < minStartDistM then minStartDistM = dM end
+                hubStalls[#hubStalls + 1] = {
+                    trader = t.trader,
+                    wx = wc.wx,
+                    wy = wc.wy or pwy,
+                    wz = wc.wz,
+                }
+            end
         end
     end
 
-    -- Skip recording if no 3D stall anchors exist in this zone, or already standing beside stalls, or too far away
-    if #hubStalls == 0 or minStartDistM < MIN_RECORD_DIST_M or minStartDistM > 450 then
+    -- If known stall coords exist, require sane 18m..450m start distance.
+    -- If NO 3D stall coords exist yet for this hub, only record "blind" when allowBlind == true
+    -- (so Visit #1 in /fr navlearn or active Wayfinder captures both exact trader coords & corridor!).
+    local blindMode = false
+    if #hubStalls > 0 then
+        if minStartDistM < MIN_RECORD_DIST_M or minStartDistM > 450 then
+            return false
+        end
+    elseif allowBlind == true then
+        blindMode = true
+    else
         return false
     end
 
@@ -755,18 +817,21 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity)
         spawnKey = string.format("pos_%d_%d", math.floor(pwx / 2500), math.floor(pwz / 2500))
     end
 
-    self._navLastArrival = {
-        hubKey = hubKey,
-        spawnKey = spawnKey,
-        zoneId = curZoneId,
-        ts = GetTimeStamp and GetTimeStamp() or 0,
-    }
+    if hubKey and hubKey ~= "" then
+        self._navLastArrival = {
+            hubKey = hubKey,
+            spawnKey = spawnKey,
+            zoneId = curZoneId,
+            ts = GetTimeStamp and GetTimeStamp() or 0,
+        }
+    end
 
     self:StopNavCorridorRecording("restart")
     self._navRecorder = {
         active = true,
+        blindMode = blindMode,
         hubKey = hubKey,
-        city = forceCity or hub.city or hubKey,
+        city = forceCity or (hub and hub.city) or hubKey or "",
         spawnKey = spawnKey,
         zoneId = curZoneId,
         startX = pwx,
@@ -793,19 +858,28 @@ function FR:OnNavCorridorPlayerActivated(initial)
 
     local nowTs = GetTimeStamp and GetTimeStamp() or 0
     local usePending = pending and pending.hubKey and (nowTs - (pending.startedAt or 0) <= 60)
+    local isWayfinderActive = (self.wayfinderMode == "speedrun" or self.wayfinderMode == "bidtrail" or self.wayfinderMode == "zonenav")
+        and self.hud and not self.hud:IsHidden()
+    local isMappingMode = (self._navLearnMappingMode == true)
+
+    -- Casual-play zero-pollution gate: NEVER record background corridors during casual [Status] play!
+    -- Only auto-record when arriving via Fissal Port, actively running Wayfinder HUD, or /fr navlearn mapping mode.
+    if not usePending and not isWayfinderActive and not isMappingMode then
+        return
+    end
 
     -- Slight 350ms settle delay so ESO finishes placing the player at the wayshrine/house spawn
     zo_callLater(function()
         if usePending then
-            self:StartNavCorridorRecording(pending.hubKey, pending.spawnKey)
+            self:StartNavCorridorRecording(pending.hubKey, pending.spawnKey, nil, true)
         elseif not initial then
-            -- Also auto-learn when arriving at any hub via manual wayshrine port or house port
-            self:StartNavCorridorRecording(nil, nil)
+            self:StartNavCorridorRecording(nil, nil, nil, isMappingMode or isWayfinderActive)
         end
     end, 350)
 end
 
 -- Hook kiosk interaction so talking directly to a trader completes any active sprint recording immediately
+-- (including blind Visit #1 recordings on previously unmapped hubs!)
 function FR:OnNavCorridorKioskInteract(traderName)
     local rec = self._navRecorder
     if not rec or not rec.active then return end
@@ -817,13 +891,28 @@ function FR:OnNavCorridorKioskInteract(traderName)
     end
     if curZoneId ~= rec.zoneId then return end
 
-    local wc = (traderName and self.GetKioskWorldCoord) and self:GetKioskWorldCoord(traderName) or nil
-    if wc and wc.z == curZoneId and wc.wx and wc.wz then
-        if Dist2DCm(pwx, pwz, wc.wx, wc.wz) <= 1200 then
-            self:CompleteNavCorridorRecording(traderName, wc.wx, wc.wy or pwy, wc.wz)
+    -- Resolve canonical hub from the interacted trader NPC
+    local res = (traderName and traderName ~= "" and self.ResolveCanonicalKiosk) and self:ResolveCanonicalKiosk(traderName) or nil
+    if res and res.matchedDirectory then
+        local dir = self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[res.trader]
+        if dir and dir.isOutlaw then
+            self:StopNavCorridorRecording("outlaw_interact")
             return
         end
+        local resolvedHubKey = (res.zone and res.city) and (string.lower(res.zone) .. "|" .. string.lower(res.city)) or rec.hubKey
+        local resolvedCity = res.city or rec.city
+        if rec.blindMode or not rec.hubKey or rec.hubKey == resolvedHubKey then
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(res.trader) or nil
+            local tx = (wc and wc.z == curZoneId and wc.wx) or pwx
+            local ty = (wc and wc.z == curZoneId and wc.wy) or pwy
+            local tz = (wc and wc.z == curZoneId and wc.wz) or pwz
+            if Dist2DCm(pwx, pwz, tx, tz) <= 1200 then
+                self:CompleteNavCorridorRecording(res.trader, tx, ty, tz, resolvedHubKey, resolvedCity)
+                return
+            end
+        end
     end
+
     -- Fallback: check if player is within 12m of any recorded hub stall
     for _, st in ipairs(rec.hubStalls or {}) do
         if Dist2DCm(pwx, pwz, st.wx, st.wz) <= 1200 then
