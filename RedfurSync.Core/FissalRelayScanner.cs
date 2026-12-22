@@ -67,6 +67,7 @@ namespace RedfurSync
             "sales",
             "kiosks",
             "kioskWorldCoords",
+            "navCorridors",
             "postFlipVacancies",
             "knownTradingGuilds",
             "bidTrail",
@@ -74,9 +75,26 @@ namespace RedfurSync
             "audit",
         };
 
+        private static readonly HashSet<string> MetadataParentKeys = new(StringComparer.Ordinal)
+        {
+            "audit",
+            "domains",
+            "categorySync",
+        };
+
         public static bool IsFissalRelayFile(string fileName)
         {
             return string.Equals(fileName, "FissalRelay.lua", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsValidSaleId(string? id)
+        {
+            if (string.IsNullOrEmpty(id) || id.Length > 20) return false;
+            for (int i = 0; i < id.Length; i++)
+            {
+                if (!char.IsAsciiDigit(id[i])) return false;
+            }
+            return true;
         }
 
         public static IReadOnlyList<string> ReadSaleIds(string filePath, int maxIds = 500_000, CancellationToken cancellationToken = default)
@@ -84,100 +102,123 @@ namespace RedfurSync
             var saleIds = new HashSet<string>(StringComparer.Ordinal);
             if (!File.Exists(filePath)) return new List<string>();
 
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
+            using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
+            var pathStack = new Stack<string>();
+            tok.NextToken();
 
-            bool inSales = false;
-            bool awaitingSalesBrace = false;
-            int depth = 0;
-            string? line;
-
-            while ((line = reader.ReadLine()) != null)
+            while (tok.CurrentKind != LuaTokenKind.Eof)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var span = line.AsSpan().Trim();
-                if (span.IsEmpty || span.StartsWith("--")) continue;
-
-                if (!inSales)
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
-                    if (awaitingSalesBrace)
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            awaitingSalesBrace = false;
-                            inSales = true;
-                            depth = 0;
-                            CountBraces(span.Slice(openIdx), ref depth);
-                            if (depth <= 0)
-                            {
-                                inSales = false;
-                                depth = 0;
-                            }
-                        }
-                        else if (!span.StartsWith("--"))
-                        {
-                            awaitingSalesBrace = false;
-                        }
-                        continue;
-                    }
-
-                    if (span.Contains("[\"sales\"]", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inSales = true;
-                            depth = 0;
-                            CountBraces(span.Slice(openIdx), ref depth);
-                            if (depth <= 0)
-                            {
-                                inSales = false;
-                                depth = 0;
-                            }
-                        }
-                        else
-                        {
-                            awaitingSalesBrace = true;
-                        }
-                    }
+                    if (pathStack.Count > 0) pathStack.Pop();
+                    tok.NextToken();
                     continue;
                 }
-
-                if (span.StartsWith("[\"id\"]"))
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
-                    var parsedId = TryReadQuotedValue(span.Slice(6));
-                    if (!string.IsNullOrEmpty(parsedId) && IsAllAsciiDigits(parsedId.AsSpan()))
+                    if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
-                        saleIds.Add(parsedId);
-                    }
-                }
-                else if (depth == 1 && span.StartsWith("[\""))
-                {
-                    int endQuote = span.Slice(2).IndexOf('"');
-                    if (endQuote != -1)
-                    {
-                        endQuote += 2;
-                        var idPart = span.Slice(2, endQuote - 2);
-                        if (IsAllAsciiDigits(idPart))
+                        if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            saleIds.Add(idPart.ToString());
+                            if (string.Equals(key, "sales", StringComparison.Ordinal) && !IsInsideMetadataParent(pathStack))
+                            {
+                                ReadSaleIdsFromSalesTable(tok, saleIds, maxIds, cancellationToken);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (SkippedLargeSections.Contains(key) && !string.Equals(key, "sales", StringComparison.Ordinal))
+                            {
+                                tok.SkipTableBody();
+                                tok.NextToken();
+                                continue;
+                            }
+                            pathStack.Push(key);
+                            tok.NextToken();
+                            continue;
                         }
+                        tok.SkipValue();
                     }
                 }
-
-                CountBraces(span, ref depth);
-                if (depth <= 0)
-                {
-                    inSales = false;
-                    depth = 0;
-                }
-
-                if (saleIds.Count > maxIds)
-                    throw new InvalidDataException($"FissalRelay file contains more than {maxIds:N0} sale IDs.");
+                tok.NextToken();
             }
 
             return new List<string>(saleIds);
+        }
+
+        private static bool IsInsideMetadataParent(Stack<string> pathStack)
+        {
+            foreach (var p in pathStack)
+            {
+                if (MetadataParentKeys.Contains(p)) return true;
+            }
+            return false;
+        }
+
+        private static void ReadSaleIdsFromSalesTable(
+            LuaSavedVarsTokenizer tok,
+            HashSet<string> saleIds,
+            int maxIds,
+            CancellationToken ct)
+        {
+            // tok is positioned at '{' of ["sales"]
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                    tok.TryReadEntryKeyAndEquals(out var outerKey, out _))
+                {
+                    if (IsValidSaleId(outerKey))
+                    {
+                        saleIds.Add(outerKey);
+                    }
+                    if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                    {
+                        // Also check legacy inner ["id"] field in case outer key differs or isn't numeric
+                        ReadInnerSaleIdIfPresent(tok, saleIds);
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                    if (saleIds.Count > maxIds)
+                        throw new InvalidDataException($"FissalRelay file contains more than {maxIds:N0} sale IDs.");
+                }
+                tok.NextToken();
+            }
+        }
+
+        private static void ReadInnerSaleIdIfPresent(LuaSavedVarsTokenizer tok, HashSet<string> saleIds)
+        {
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                    tok.TryReadEntryKeyAndEquals(out var fKey, out _))
+                {
+                    if (string.Equals(fKey, "id", StringComparison.Ordinal) &&
+                        (tok.CurrentKind == LuaTokenKind.String || tok.CurrentKind == LuaTokenKind.Number) &&
+                        IsValidSaleId(tok.CurrentText))
+                    {
+                        saleIds.Add(tok.CurrentText);
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                }
+                tok.NextToken();
+            }
         }
 
         public static IReadOnlyList<FissalSaleRecord> ReadSalesByIds(
@@ -192,166 +233,57 @@ namespace RedfurSync
             var guildNamesById = new Dictionary<int, string>(CanonicalGuildNames);
             var seenIds = new HashSet<string>(StringComparer.Ordinal);
 
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
+            using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
+            var pathStack = new Stack<string>();
+            tok.NextToken();
 
-            bool inSales = false;
-            bool awaitingSalesBrace = false;
-            int depth = 0;
-
-            FissalSaleRecord? currentSale = null;
-            string? pendingSaleKey = null;
-
-            int lastContextGuildId = 0;
-            string? line;
-
-            while ((line = reader.ReadLine()) != null)
+            while (tok.CurrentKind != LuaTokenKind.Eof)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var span = line.AsSpan().Trim();
-                if (span.IsEmpty || span.StartsWith("--")) continue;
-
-                if (!inSales)
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
-                    // Opportunistically learn guildId -> guildName mappings from categorySync/rosterSnapshots/knownTradingGuilds
-                    if (span.StartsWith("[") && span.Length > 3 && char.IsAsciiDigit(span[1]))
-                    {
-                        int closeBracket = span.IndexOf(']');
-                        if (closeBracket > 1 && int.TryParse(span.Slice(1, closeBracket - 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int numKey) && numKey > 0)
-                        {
-                            var rest = span.Slice(closeBracket + 1);
-                            var directName = TryReadQuotedValue(rest);
-                            if (!string.IsNullOrWhiteSpace(directName) && !guildNamesById.ContainsKey(numKey))
-                            {
-                                guildNamesById[numKey] = directName;
-                            }
-                            else
-                            {
-                                lastContextGuildId = numKey;
-                            }
-                        }
-                    }
-                    else if (span.StartsWith("[\"guildId\"]", StringComparison.Ordinal))
-                    {
-                        if (TryReadInt64Value(span.Slice(11), out long gid) && gid > 0 && gid <= int.MaxValue)
-                            lastContextGuildId = (int)gid;
-                    }
-                    else if (span.StartsWith("[\"guildName\"]", StringComparison.Ordinal) && lastContextGuildId > 0)
-                    {
-                        var gName = TryReadQuotedValue(span.Slice(13));
-                        if (!string.IsNullOrWhiteSpace(gName) && !guildNamesById.ContainsKey(lastContextGuildId))
-                            guildNamesById[lastContextGuildId] = gName;
-                    }
-
-                    if (awaitingSalesBrace)
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            awaitingSalesBrace = false;
-                            inSales = true;
-                            depth = 0;
-                            CountBraces(span.Slice(openIdx), ref depth);
-                            if (depth <= 0)
-                            {
-                                inSales = false;
-                                depth = 0;
-                            }
-                        }
-                        else
-                        {
-                            awaitingSalesBrace = false;
-                        }
-                        continue;
-                    }
-
-                    if (span.Contains("[\"sales\"]", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inSales = true;
-                            depth = 0;
-                            CountBraces(span.Slice(openIdx), ref depth);
-                            if (depth <= 0)
-                            {
-                                inSales = false;
-                                depth = 0;
-                            }
-                        }
-                        else
-                        {
-                            awaitingSalesBrace = true;
-                        }
-                    }
+                    if (pathStack.Count > 0) pathStack.Pop();
+                    tok.NextToken();
                     continue;
                 }
-
-                // Inside ["sales"]
-                if (depth == 1)
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
-                    if (pendingSaleKey != null && span.IndexOf('{') >= 0)
+                    if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
-                        if (targetSaleIds.Contains(pendingSaleKey) && !seenIds.Contains(pendingSaleKey))
+                        if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            currentSale = new FissalSaleRecord { Id = pendingSaleKey };
-                        }
-                        pendingSaleKey = null;
-                    }
-                    else if (span.StartsWith("[\""))
-                    {
-                        int endQuote = span.Slice(2).IndexOf('"');
-                        if (endQuote > 0)
-                        {
-                            var idSpan = span.Slice(2, endQuote);
-                            if (IsAllAsciiDigits(idSpan))
+                            if (string.Equals(key, "sales", StringComparison.Ordinal) && !IsInsideMetadataParent(pathStack))
                             {
-                                var idStr = idSpan.ToString();
-                                if (span.IndexOf('{') >= 0)
-                                {
-                                    if (targetSaleIds.Contains(idStr) && !seenIds.Contains(idStr))
-                                    {
-                                        currentSale = new FissalSaleRecord { Id = idStr };
-                                    }
-                                    pendingSaleKey = null;
-                                }
-                                else
-                                {
-                                    pendingSaleKey = idStr;
-                                }
+                                ReadSalesTableByIds(tok, targetSaleIds, seenIds, guildNamesById, records, cancellationToken);
+                                tok.NextToken();
+                                continue;
                             }
+                            if (string.Equals(key, "knownTradingGuilds", StringComparison.Ordinal))
+                            {
+                                HarvestKnownTradingGuilds(tok, guildNamesById);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (string.Equals(key, "categorySync", StringComparison.Ordinal) ||
+                                string.Equals(key, "rosterSnapshots", StringComparison.Ordinal))
+                            {
+                                HarvestGuildNamesFromGuildMap(tok, guildNamesById);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (SkippedLargeSections.Contains(key))
+                            {
+                                tok.SkipTableBody();
+                                tok.NextToken();
+                                continue;
+                            }
+                            pathStack.Push(key);
+                            tok.NextToken();
+                            continue;
                         }
+                        tok.SkipValue();
                     }
                 }
-                else if (currentSale != null && depth >= 2)
-                {
-                    ParseSaleField(span, currentSale);
-                }
-
-                int prevDepth = depth;
-                CountBraces(span, ref depth);
-
-                if (currentSale != null && prevDepth >= 2 && depth <= 1)
-                {
-                    if (currentSale.GuildId > 0 && !string.IsNullOrWhiteSpace(currentSale.GuildName) &&
-                        !guildNamesById.ContainsKey(currentSale.GuildId))
-                    {
-                        guildNamesById[currentSale.GuildId] = currentSale.GuildName;
-                    }
-                    if (currentSale.Price > 0 && currentSale.Timestamp > 0 && seenIds.Add(currentSale.Id))
-                    {
-                        records.Add(currentSale);
-                    }
-                    currentSale = null;
-                }
-
-                if (depth <= 0)
-                {
-                    inSales = false;
-                    depth = 0;
-                    pendingSaleKey = null;
-                    currentSale = null;
-                }
+                tok.NextToken();
             }
 
             foreach (var rec in records)
@@ -366,11 +298,218 @@ namespace RedfurSync
             return records;
         }
 
+        private static void HarvestKnownTradingGuilds(LuaSavedVarsTokenizer tok, Dictionary<int, string> guildNamesById)
+        {
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket &&
+                    tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
+                {
+                    if (isNumKey && int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gid) && gid > 0)
+                    {
+                        if (tok.CurrentKind == LuaTokenKind.String && !string.IsNullOrWhiteSpace(tok.CurrentText) &&
+                            !guildNamesById.ContainsKey(gid))
+                        {
+                            guildNamesById[gid] = tok.CurrentText;
+                        }
+                        else
+                        {
+                            tok.SkipValue();
+                        }
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                }
+                tok.NextToken();
+            }
+        }
+
+        private static void HarvestGuildNamesFromGuildMap(LuaSavedVarsTokenizer tok, Dictionary<int, string> guildNamesById)
+        {
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                    tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
+                {
+                    if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                    {
+                        int ctxGid = (isNumKey && int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0)
+                            ? parsed
+                            : 0;
+                        string? ctxName = null;
+                        tok.NextToken();
+                        while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+                        {
+                            if (tok.CurrentKind == LuaTokenKind.Comma)
+                            {
+                                tok.NextToken();
+                                continue;
+                            }
+                            if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                                tok.TryReadEntryKeyAndEquals(out var fKey, out _))
+                            {
+                                if (string.Equals(fKey, "guildId", StringComparison.Ordinal) &&
+                                    tok.CurrentKind == LuaTokenKind.Number &&
+                                    int.TryParse(tok.CurrentText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fgid) && fgid > 0)
+                                {
+                                    ctxGid = fgid;
+                                }
+                                else if (string.Equals(fKey, "guildName", StringComparison.Ordinal) &&
+                                         tok.CurrentKind == LuaTokenKind.String &&
+                                         !string.IsNullOrWhiteSpace(tok.CurrentText))
+                                {
+                                    ctxName = tok.CurrentText;
+                                }
+                                else
+                                {
+                                    tok.SkipValue();
+                                }
+                            }
+                            tok.NextToken();
+                        }
+                        if (ctxGid > 0 && !string.IsNullOrWhiteSpace(ctxName) && !guildNamesById.ContainsKey(ctxGid))
+                        {
+                            guildNamesById[ctxGid] = ctxName;
+                        }
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                }
+                tok.NextToken();
+            }
+        }
+
+        private static void ReadSalesTableByIds(
+            LuaSavedVarsTokenizer tok,
+            ISet<string> targetSaleIds,
+            HashSet<string> seenIds,
+            Dictionary<int, string> guildNamesById,
+            List<FissalSaleRecord> records,
+            CancellationToken ct)
+        {
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                    tok.TryReadEntryKeyAndEquals(out var outerKey, out _))
+                {
+                    if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                    {
+                        if (IsValidSaleId(outerKey) && targetSaleIds.Contains(outerKey) && !seenIds.Contains(outerKey))
+                        {
+                            var sale = ReadSingleSaleRecord(tok, outerKey);
+                            if (sale.GuildId > 0 && !string.IsNullOrWhiteSpace(sale.GuildName) &&
+                                !guildNamesById.ContainsKey(sale.GuildId))
+                            {
+                                guildNamesById[sale.GuildId] = sale.GuildName;
+                            }
+                            if (IsValidSaleId(sale.Id) && sale.Price > 0 && sale.Timestamp > 0 && seenIds.Add(sale.Id))
+                            {
+                                records.Add(sale);
+                            }
+                        }
+                        else
+                        {
+                            tok.SkipTableBody();
+                        }
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                }
+                tok.NextToken();
+            }
+        }
+
+        private static FissalSaleRecord ReadSingleSaleRecord(LuaSavedVarsTokenizer tok, string outerId)
+        {
+            var sale = new FissalSaleRecord { Id = outerId };
+            tok.NextToken();
+            while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+            {
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                    tok.TryReadEntryKeyAndEquals(out var fKey, out _))
+                {
+                    switch (fKey)
+                    {
+                        case "id":
+                            if ((tok.CurrentKind == LuaTokenKind.String || tok.CurrentKind == LuaTokenKind.Number) && IsValidSaleId(tok.CurrentText))
+                                sale.Id = tok.CurrentText;
+                            break;
+                        case "timestamp":
+                            if (tok.CurrentKind == LuaTokenKind.Number && TryParseInt64(tok.CurrentText, out long ts))
+                                sale.Timestamp = ts;
+                            break;
+                        case "guildId":
+                            if (tok.CurrentKind == LuaTokenKind.Number && TryParseInt64(tok.CurrentText, out long gid) && gid >= 0 && gid <= int.MaxValue)
+                                sale.GuildId = (int)gid;
+                            break;
+                        case "guildName":
+                            if (tok.CurrentKind == LuaTokenKind.String) sale.GuildName = tok.CurrentText;
+                            break;
+                        case "seller":
+                            if (tok.CurrentKind == LuaTokenKind.String) sale.Seller = tok.CurrentText;
+                            break;
+                        case "buyer":
+                            if (tok.CurrentKind == LuaTokenKind.String) sale.Buyer = tok.CurrentText;
+                            break;
+                        case "itemLink":
+                            if (tok.CurrentKind == LuaTokenKind.String) sale.ItemLink = tok.CurrentText;
+                            break;
+                        case "price":
+                            if (tok.CurrentKind == LuaTokenKind.Number && TryParseInt64(tok.CurrentText, out long price))
+                                sale.Price = price;
+                            break;
+                        case "quant":
+                            if (tok.CurrentKind == LuaTokenKind.Number && TryParseInt64(tok.CurrentText, out long qty) && qty >= 1 && qty <= int.MaxValue)
+                                sale.Quant = (int)qty;
+                            break;
+                        case "wasKiosk":
+                            if (tok.CurrentKind == LuaTokenKind.Identifier)
+                                sale.WasKiosk = string.Equals(tok.CurrentText, "true", StringComparison.OrdinalIgnoreCase);
+                            break;
+                        default:
+                            tok.SkipValue();
+                            break;
+                    }
+                }
+                tok.NextToken();
+            }
+            return sale;
+        }
+
         /// <summary>
         /// Computes a deterministic SHA-256 digest of server-ingested non-sales/non-kiosk sections
         /// (bankDeposits, bids, bidRefunds, rosterSnapshots, autoRanks, autoWelcome, categorySync)
-        /// so FileWatcherService can safely skip redundant multi-megabyte full-file uploads when
-        /// only sales or ground kiosk observations changed.
+        /// across ESO Live single-line minified, Allman multi-line, K&amp;R, and inline table formats.
         /// </summary>
         public static (bool HasStaffContent, string Digest) ComputeNonSalesSyncDigest(
             string filePath,
@@ -379,281 +518,141 @@ namespace RedfurSync
             if (!File.Exists(filePath)) return (false, string.Empty);
 
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-
+            using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
+            var hasherBuf = new StringBuilder(256);
             bool hasContent = false;
-            string? activeSection = null;
-            bool awaitingSectionBrace = false;
-            int activeDepth = 0;
+            tok.NextToken();
 
-            bool skippingLarge = false;
-            bool awaitingSkipBrace = false;
-            int skipDepth = 0;
-
-            string? line;
-            while ((line = reader.ReadLine()) != null)
+            while (tok.CurrentKind != LuaTokenKind.Eof)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var span = line.AsSpan().Trim();
-                if (span.IsEmpty || span.StartsWith("--")) continue;
-
-                if (skippingLarge)
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
-                    CountBraces(span, ref skipDepth);
-                    if (skipDepth <= 0)
+                    if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
-                        skippingLarge = false;
-                        skipDepth = 0;
-                    }
-                    continue;
-                }
-
-                if (awaitingSkipBrace)
-                {
-                    int openIdx = span.IndexOf('{');
-                    awaitingSkipBrace = false;
-                    if (openIdx >= 0)
-                    {
-                        skipDepth = 0;
-                        CountBraces(span.Slice(openIdx), ref skipDepth);
-                        skippingLarge = skipDepth > 0;
-                        continue;
-                    }
-                }
-
-                if (activeSection != null)
-                {
-                    if (awaitingSectionBrace)
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
+                        if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            awaitingSectionBrace = false;
-                            activeDepth = 0;
-                            CountBraces(span.Slice(openIdx), ref activeDepth);
-                            if (activeDepth <= 0)
+                            if (SkippedLargeSections.Contains(key))
                             {
-                                activeSection = null;
-                                activeDepth = 0;
+                                tok.SkipTableBody();
+                                tok.NextToken();
+                                continue;
                             }
-                        }
-                        else
-                        {
-                            awaitingSectionBrace = false;
-                            activeSection = null;
-                        }
-                        continue;
-                    }
-
-                    // Ignore volatile zero-change updatedAt timestamp stamps inside categorySync
-                    bool skipLine = activeSection == "categorySync" && span.StartsWith("[\"updatedAt\"]", StringComparison.Ordinal);
-                    if (!skipLine)
-                    {
-                        hasContent = true;
-                        var bytes = Encoding.UTF8.GetBytes(span.ToString());
-                        hasher.AppendData(bytes);
-                        hasher.AppendData(new byte[] { (byte)'\n' });
-                    }
-
-                    CountBraces(span, ref activeDepth);
-                    if (activeDepth <= 0)
-                    {
-                        activeSection = null;
-                        activeDepth = 0;
-                    }
-                    continue;
-                }
-
-                if (span.StartsWith("[\""))
-                {
-                    int endQuote = span.Slice(2).IndexOf('"');
-                    if (endQuote > 0)
-                    {
-                        var key = span.Slice(2, endQuote).ToString();
-                        if (SkippedLargeSections.Contains(key))
-                        {
-                            int openIdx = span.IndexOf('{');
-                            if (openIdx >= 0)
+                            if (NonSalesSyncSections.Contains(key))
                             {
-                                skipDepth = 0;
-                                CountBraces(span.Slice(openIdx), ref skipDepth);
-                                skippingLarge = skipDepth > 0;
+                                bool isCategorySync = string.Equals(key, "categorySync", StringComparison.Ordinal);
+                                AppendUtf8(hasher, $"\n##{key}\n");
+                                if (HashTableCanonical(tok, hasher, hasherBuf, isCategorySync, cancellationToken))
+                                {
+                                    hasContent = true;
+                                }
+                                tok.NextToken();
+                                continue;
                             }
-                            else if (span.IndexOf('=') >= 0)
-                            {
-                                awaitingSkipBrace = true;
-                            }
+                            // Continue recursing into account wrapper tables
                             continue;
                         }
-
-                        if (NonSalesSyncSections.Contains(key))
-                        {
-                            var headerBytes = Encoding.UTF8.GetBytes($"\n##{key}\n");
-                            hasher.AppendData(headerBytes);
-                            int openIdx = span.IndexOf('{');
-                            if (openIdx >= 0)
-                            {
-                                activeSection = key;
-                                awaitingSectionBrace = false;
-                                activeDepth = 0;
-                                CountBraces(span.Slice(openIdx), ref activeDepth);
-                                if (activeDepth <= 0)
-                                {
-                                    activeSection = null;
-                                    activeDepth = 0;
-                                }
-                            }
-                            else if (span.IndexOf('=') >= 0)
-                            {
-                                activeSection = key;
-                                awaitingSectionBrace = true;
-                            }
-                        }
+                        tok.SkipValue();
                     }
                 }
+                tok.NextToken();
             }
 
             if (!hasContent) return (false, string.Empty);
             return (true, Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant());
         }
 
-        private static void ParseSaleField(ReadOnlySpan<char> span, FissalSaleRecord sale)
+        private static bool HashTableCanonical(
+            LuaSavedVarsTokenizer tok,
+            IncrementalHash hasher,
+            StringBuilder scratch,
+            bool skipCategoryUpdatedAt,
+            CancellationToken ct)
         {
-            if (span.StartsWith("[\"timestamp\"]", StringComparison.Ordinal))
-            {
-                if (TryReadInt64Value(span.Slice(13), out long ts)) sale.Timestamp = ts;
-            }
-            else if (span.StartsWith("[\"guildId\"]", StringComparison.Ordinal))
-            {
-                if (TryReadInt64Value(span.Slice(11), out long gid) && gid >= 0 && gid <= int.MaxValue) sale.GuildId = (int)gid;
-            }
-            else if (span.StartsWith("[\"guildName\"]", StringComparison.Ordinal))
-            {
-                var val = TryReadQuotedValue(span.Slice(13));
-                if (val != null) sale.GuildName = val;
-            }
-            else if (span.StartsWith("[\"seller\"]", StringComparison.Ordinal))
-            {
-                var val = TryReadQuotedValue(span.Slice(10));
-                if (val != null) sale.Seller = val;
-            }
-            else if (span.StartsWith("[\"buyer\"]", StringComparison.Ordinal))
-            {
-                var val = TryReadQuotedValue(span.Slice(9));
-                if (val != null) sale.Buyer = val;
-            }
-            else if (span.StartsWith("[\"itemLink\"]", StringComparison.Ordinal))
-            {
-                var val = TryReadQuotedValue(span.Slice(12));
-                if (val != null) sale.ItemLink = val;
-            }
-            else if (span.StartsWith("[\"price\"]", StringComparison.Ordinal))
-            {
-                if (TryReadInt64Value(span.Slice(9), out long price)) sale.Price = price;
-            }
-            else if (span.StartsWith("[\"quant\"]", StringComparison.Ordinal))
-            {
-                if (TryReadInt64Value(span.Slice(9), out long quant) && quant >= 1 && quant <= int.MaxValue) sale.Quant = (int)quant;
-            }
-            else if (span.StartsWith("[\"wasKiosk\"]", StringComparison.Ordinal))
-            {
-                var rest = span.Slice(12);
-                int eq = rest.IndexOf('=');
-                if (eq >= 0)
-                {
-                    var valSpan = rest.Slice(eq + 1).Trim().TrimEnd(',');
-                    sale.WasKiosk = valSpan.Equals("true", StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            else if (span.StartsWith("[\"id\"]", StringComparison.Ordinal))
-            {
-                var val = TryReadQuotedValue(span.Slice(6));
-                if (!string.IsNullOrEmpty(val) && IsAllAsciiDigits(val.AsSpan())) sale.Id = val;
-            }
-        }
+            bool anyEntry = false;
+            int depth = 1;
+            tok.NextToken();
 
-        private static bool IsAllAsciiDigits(ReadOnlySpan<char> span)
-        {
-            if (span.IsEmpty) return false;
-            for (int i = 0; i < span.Length; i++)
+            while (tok.CurrentKind != LuaTokenKind.Eof && depth > 0)
             {
-                if (!char.IsAsciiDigit(span[i])) return false;
-            }
-            return true;
-        }
-
-        private static string? TryReadQuotedValue(ReadOnlySpan<char> span)
-        {
-            int startQuote = span.IndexOf('"');
-            if (startQuote < 0) return null;
-
-            var sb = new StringBuilder();
-            for (int i = startQuote + 1; i < span.Length; i++)
-            {
-                char c = span[i];
-                if (c == '\\' && i + 1 < span.Length)
-                {
-                    i++;
-                    char next = span[i];
-                    sb.Append(next switch
-                    {
-                        'n' => '\n',
-                        'r' => '\r',
-                        't' => '\t',
-                        '"' => '"',
-                        '\\' => '\\',
-                        _ => next
-                    });
-                    continue;
-                }
-                if (c == '"')
-                {
-                    return sb.ToString();
-                }
-                sb.Append(c);
-            }
-            return null;
-        }
-
-        private static bool TryReadInt64Value(ReadOnlySpan<char> span, out long result)
-        {
-            result = 0;
-            int eq = span.IndexOf('=');
-            if (eq < 0) return false;
-            var valSpan = span.Slice(eq + 1).Trim();
-            int end = 0;
-            while (end < valSpan.Length && (char.IsAsciiDigit(valSpan[end]) || (end == 0 && valSpan[end] == '-')))
-            {
-                end++;
-            }
-            if (end == 0) return false;
-            return long.TryParse(valSpan.Slice(0, end), NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
-        }
-
-        private static void CountBraces(ReadOnlySpan<char> span, ref int depth)
-        {
-            for (int i = 0; i < span.Length; i++)
-            {
-                char c = span[i];
-                if (c == '"')
-                {
-                    i++;
-                    while (i < span.Length)
-                    {
-                        if (span[i] == '\\') { i += 2; continue; }
-                        if (span[i] == '"') break;
-                        i++;
-                    }
-                    continue;
-                }
-                if (c == '{') depth++;
-                else if (c == '}')
+                ct.ThrowIfCancellationRequested();
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
                     depth--;
-                    if (depth <= 0) return;
+                    if (depth > 0) AppendUtf8(hasher, "}");
+                    tok.NextToken();
+                    continue;
                 }
+                if (tok.CurrentKind == LuaTokenKind.Comma)
+                {
+                    tok.NextToken();
+                    continue;
+                }
+                if (skipCategoryUpdatedAt && (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier))
+                {
+                    if (tok.TryReadEntryKeyAndEquals(out var k, out var isNum))
+                    {
+                        if (!isNum && string.Equals(k, "updatedAt", StringComparison.Ordinal) &&
+                            tok.CurrentKind != LuaTokenKind.LeftBrace)
+                        {
+                            tok.SkipValue();
+                            tok.NextToken();
+                            continue;
+                        }
+                        anyEntry = true;
+                        scratch.Clear();
+                        scratch.Append(isNum ? $"[{k}]=" : $"[\"{k}\"]=");
+                        AppendUtf8(hasher, scratch.ToString());
+                        if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                        {
+                            AppendUtf8(hasher, "{");
+                            depth++;
+                        }
+                        else
+                        {
+                            AppendUtf8(hasher, tok.CurrentKind == LuaTokenKind.String ? $"\"{tok.CurrentText}\";" : $"{tok.CurrentText};");
+                        }
+                        tok.NextToken();
+                        continue;
+                    }
+                }
+
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    anyEntry = true;
+                    depth++;
+                    AppendUtf8(hasher, "{");
+                }
+                else
+                {
+                    anyEntry = true;
+                    scratch.Clear();
+                    scratch.Append((int)tok.CurrentKind).Append(':').Append(tok.CurrentText).Append(';');
+                    AppendUtf8(hasher, scratch.ToString());
+                }
+                tok.NextToken();
             }
+
+            return anyEntry;
+        }
+
+        private static void AppendUtf8(IncrementalHash hasher, string text)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            hasher.AppendData(bytes);
+        }
+
+        private static bool TryParseInt64(string text, out long value)
+        {
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                return true;
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) &&
+                d >= long.MinValue && d <= long.MaxValue && Math.Abs(d - Math.Truncate(d)) < 0.0001)
+            {
+                value = (long)Math.Truncate(d);
+                return true;
+            }
+            value = 0;
+            return false;
         }
     }
 }

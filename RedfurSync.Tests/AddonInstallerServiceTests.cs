@@ -418,4 +418,26 @@ public sealed class AddonInstallerServiceTests
         Assert.True(File.Exists(targetFile));
         Assert.Equal(sampleLua, File.ReadAllText(targetFile).Trim());
     }
+
+    [Fact]
+    public void InstallOrUpdateAddon_PreservesExistingNonEmptyBidPlanAndRaffleData()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var liveDir = Path.Combine(tempDir.Path, "live");
+        var addonDir = Path.Combine(liveDir, "AddOns", "FissalRelay");
+        Directory.CreateDirectory(addonDir);
+
+        const string bidPlanSentinel = "-- ECHO LIVE BID PLAN SENTINEL\nFR.ActiveBidPlan = { preserved = true }\n";
+        const string raffleSentinel = "-- ECHO LIVE RAFFLE SENTINEL\nFR.OfficialRaffleLedger = { preserved = true }\n";
+        var bidPlanPath = Path.Combine(addonDir, "FissalRelay_BidPlan.lua");
+        var rafflePath = Path.Combine(addonDir, "FissalRelay_RaffleData.lua");
+        File.WriteAllText(bidPlanPath, bidPlanSentinel);
+        File.WriteAllText(rafflePath, raffleSentinel);
+
+        var ok = AddonInstallerService.InstallOrUpdateAddon(liveDir, out _);
+
+        Assert.True(ok);
+        Assert.Equal(bidPlanSentinel, File.ReadAllText(bidPlanPath));
+        Assert.Equal(raffleSentinel, File.ReadAllText(rafflePath));
+    }
 }

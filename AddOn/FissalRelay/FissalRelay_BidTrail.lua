@@ -384,6 +384,9 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
     if not forceReload and bt.lastManifestTs and bt.lastManifestTs >= mTs and #bt.entries > 0 then
         return false, #bt.entries
     end
+    if not forceReload and bt.clearedManifestTs and bt.clearedManifestTs >= mTs then
+        return false, 0
+    end
 
     local effectiveFlipTs = (manifestFlipTs > now) and manifestFlipTs or curWeekEnd
     local loaded = {}
@@ -404,9 +407,11 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
     end
 
     bt.entries = loaded
+    bt.placedKeys = {}
     bt.weekStart = curWeekStart
     bt.targetFlipTs = effectiveFlipTs
     bt.lastManifestTs = mTs
+    bt.clearedManifestTs = nil
     bt.planLabel = CleanStr(manifest.label or "Fissal Weekly Bid Set")
     if manifest.dryRunDefault ~= nil and self.savedVars and self.savedVars.settings and forceReload then
         self.savedVars.settings.bidTrailDryRun = (manifest.dryRunDefault == true)
@@ -468,8 +473,8 @@ function FR:AddBidPlanEntry(guildSpec, traderName, amountRaw, notes)
         table.insert(bt.entries, norm)
     end
 
-    -- If re-adding or editing an entry, ensure it isn't stuck manually checked off unless live ESO bid exists
-    if bt.placedKeys[norm.key] and bt.placedKeys[norm.key].manual then
+    -- If re-adding or editing an entry, ensure it isn't stuck manually/dry-run checked off unless live ESO bid exists
+    if bt.placedKeys[norm.key] and (bt.placedKeys[norm.key].manual or bt.placedKeys[norm.key].simulated) then
         bt.placedKeys[norm.key] = nil
     end
 
@@ -506,6 +511,7 @@ function FR:ClearBidPlanEntries()
     if not bt then return end
     bt.entries = {}
     bt.placedKeys = {}
+    bt.clearedManifestTs = bt.lastManifestTs or 0
     bt.planLabel = "Custom Bid Plan"
     self._bidTrailTargetKey = nil
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_plan_clear") end
@@ -614,7 +620,9 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
             if seen[norm.key] then
                 for idx, ex in ipairs(imported) do
                     if ex.key == norm.key then
+                        norm.priority = ex.priority or norm.priority
                         imported[idx] = norm
+                        bt.placedKeys[norm.key] = nil
                         break
                     end
                 end
@@ -831,6 +839,15 @@ function FR:CollectBidTrailData()
         byGuild = {},
     }
 
+    local activeInteractNpc = ""
+    if self._inKioskBidWindow == true and GetUnitName then
+        local rawNpc = CleanStr(GetUnitName("interact") or "")
+        if rawNpc ~= "" then
+            local npcRes = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawNpc) or nil
+            activeInteractNpc = (npcRes and npcRes.matchedDirectory and npcRes.trader) or rawNpc
+        end
+    end
+
     for i, entry in ipairs(bt.entries) do
         local liveMatch = liveBids[entry.key]
         local localMark = bt.placedKeys[entry.key]
@@ -855,10 +872,11 @@ function FR:CollectBidTrailData()
         end
 
         local kioskInfo = self:GetVerifiedGuildKioskInfo(entry.guildId)
+        local isInteractedTrader = (activeInteractNpc ~= "" and KioskNamesMatch(entry.trader, activeInteractNpc))
         local bankGold = kioskInfo and kioskInfo.bankGold or nil
-        local existingBidAmount = kioskInfo and kioskInfo.existingBidAmount or 0
-        local existingBidKioskName = kioskInfo and kioskInfo.existingBidKioskName or ""
-        local existingBidIsOnThisKiosk = kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true
+        local existingBidAmount = (isInteractedTrader and kioskInfo and kioskInfo.existingBidAmount) or 0
+        local existingBidKioskName = (isInteractedTrader and kioskInfo and kioskInfo.existingBidKioskName) or ""
+        local existingBidIsOnThisKiosk = (isInteractedTrader and kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or false
         local hasPerm = (not DoesPlayerHaveGuildPermission or not entry.guildId)
             or DoesPlayerHaveGuildPermission(entry.guildId, GUILD_PERMISSION_GUILD_KIOSK_BID)
 
@@ -1200,10 +1218,19 @@ function FR:AnchorBidCopilotBanner(isBidWindowOpen)
         if dlg and dlg.GetTop then
             local top = dlg:GetTop() or 0
             local banH = ban:GetHeight() or 94
-            if top >= (banH + 24) then
+            if top <= 0 or top >= (banH + 24) then
                 ban:SetAnchor(BOTTOM, dlg, TOP, 0, -12)
             else
                 ban:SetAnchor(TOP, dlg, BOTTOM, 0, 12)
+            end
+            if top <= 0 and zo_callLater and not self._bidBannerReanchorPending then
+                self._bidBannerReanchorPending = true
+                zo_callLater(function()
+                    self._bidBannerReanchorPending = false
+                    if self._inKioskBidWindow and self.bidCopilotBanner and not self.bidCopilotBanner:IsHidden() then
+                        self:AnchorBidCopilotBanner(true)
+                    end
+                end, 50)
             end
             return
         end
@@ -1274,6 +1301,7 @@ function FR:CreateBidCopilotBanner()
     closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
     closeBtn:SetText("×")
     closeBtn:SetHandler("OnClicked", function()
+        ban._activeStop = nil
         ban:SetHidden(true)
     end)
 
@@ -1504,8 +1532,9 @@ function FR:TryPrefillNativeBidDialog(stop)
             end
         end
 
-        if activeGid == stop.guildId
-            or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower)
+        local nameMismatch = (selectedGuildName and selectedGuildName ~= "" and targetNameLower ~= "" and string.lower(selectedGuildName) ~= targetNameLower)
+        if not nameMismatch and (activeGid == stop.guildId
+            or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower))
         then
             verified = true
             if win.SetBidAmount then
@@ -1822,7 +1851,10 @@ function FR:ShowBidPlanImportModal()
         eb:SetMultiLine(true)
         eb:SetMaxInputChars(3000)
         eb:SetMouseEnabled(true)
-        eb:SetHandler("OnEscape", function(ctrl) ctrl:LoseFocus() end)
+        eb:SetHandler("OnEscape", function(ctrl)
+            ctrl:LoseFocus()
+            modal:SetHidden(true)
+        end)
         modal.editBox = eb
 
         local replaceBtn = wm:CreateControl("$(parent)_ReplaceBtn", modal, CT_BUTTON)
@@ -1963,12 +1995,20 @@ function FR:InitializeBidTrailEngine()
     -- Native ESO Guild Kiosk Result (Bid Confirmed or Error with SI_GUILDKIOSKRESULT translation)
     if EVENT_GUILD_KIOSK_RESULT then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidKioskResult", EVENT_GUILD_KIOSK_RESULT, function(_, response)
-            local successCode = GUILD_KIOSK_BID_SUCCESSFUL or 0
+            local isSuccess = (GUILD_KIOSK_BID_SUCCESSFUL ~= nil and response == GUILD_KIOSK_BID_SUCCESSFUL)
             local inFlight = self._bidSubmitInFlight
             self._bidSubmitInFlight = nil
 
-            if response == successCode then
-                local stop = (inFlight and inFlight.stop) or (self.bidCopilotBanner and self.bidCopilotBanner._activeStop)
+            local bannerStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop) or nil
+            if bannerStop and not inFlight then
+                local winGid = (GUILD_KIOSK_BID_WINDOW and tonumber(GUILD_KIOSK_BID_WINDOW.guildId)) or 0
+                if winGid > 0 and bannerStop.guildId and winGid ~= bannerStop.guildId then
+                    bannerStop = nil
+                end
+            end
+
+            if isSuccess then
+                local stop = (inFlight and inFlight.stop) or bannerStop
                 if not stop then
                     local npc = GetUnitName and GetUnitName("interact") or ""
                     local matches = self:FindMatchingUnplacedBidsForTrader(npc, false)
@@ -1991,10 +2031,11 @@ function FR:InitializeBidTrailEngine()
                 if reasonText == "" then
                     reasonText = "Code " .. tostring(response)
                 end
-                local targetStop = (inFlight and inFlight.stop) or (self.bidCopilotBanner and self.bidCopilotBanner._activeStop)
+                local targetStop = (inFlight and inFlight.stop) or bannerStop
+                local lowerReason = string.lower(reasonText)
                 local isTooMany = (GUILD_KIOSK_TOO_MANY_BIDS ~= nil and response == GUILD_KIOSK_TOO_MANY_BIDS)
-                    or string.find(string.lower(reasonText), "maximum", 1, true) ~= nil
-                    or string.find(string.lower(reasonText), "too many", 1, true) ~= nil
+                    or string.find(lowerReason, "maximum number of", 1, true) ~= nil
+                    or string.find(lowerReason, "too many", 1, true) ~= nil
 
                 if isTooMany and targetStop and targetStop.guildId and targetStop.guildId > 0 then
                     local maxBids = self:GetMaxGuildKioskBids()

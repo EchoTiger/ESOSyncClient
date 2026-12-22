@@ -845,13 +845,43 @@ local function IsPlayerInsideTargetZoneOrRefuge(self, hub, curZoneId)
     return inZone, isInsideRefuge
 end
 
-function FR:ResolveNavTargetForHub(hub)
+-- Preallocated scratch tables for zero-GC 20 Hz UpdateWayfinderGPS / ResolveNavTargetForHub ticks
+local _navTargetScratch = {}
+local _singleCandScratch = { { trader = "" } }
+local _gpsLastState = {}
+local _gpsTextCache = { dist = nil, target = nil }
+
+local function ResetNavTargetScratch()
+    local t = _navTargetScratch
+    t.inZone = false
+    t.mode = nil
+    t.noCoords = false
+    t.isRefugeDoor = false
+    t.isVacant = false
+    t.label = nil
+    t.wx = nil
+    t.wy = nil
+    t.wz = nil
+    t.pwx = nil
+    t.pwy = nil
+    t.pwz = nil
+    t.curZoneId = nil
+    t.tx = nil
+    t.ty = nil
+    t.px = nil
+    t.py = nil
+    return t
+end
+
+function FR:ResolveNavTargetForHub(hub, curZoneId, pwx, pwy, pwz)
     if not hub then return nil end
-    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
-    if GetUnitRawWorldPosition then
-        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
-    elseif GetUnitWorldPosition then
-        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+    if curZoneId == nil then
+        curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
+        if GetUnitRawWorldPosition then
+            curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+        elseif GetUnitWorldPosition then
+            curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+        end
     end
     local px, py = 0, 0
     if GetMapPlayerPosition then
@@ -860,15 +890,21 @@ function FR:ResolveNavTargetForHub(hub)
     px = tonumber(px) or 0
     py = tonumber(py) or 0
 
+    local out = ResetNavTargetScratch()
     local inZone, isInsideRefuge = IsPlayerInsideTargetZoneOrRefuge(self, hub, curZoneId)
     if not inZone then
-        return { inZone = false, label = hub.city or "Off-Zone" }
+        out.inZone = false
+        out.label = hub.city or "Off-Zone"
+        return out
     end
 
     local pinCache = RefreshCurrentMapPinCache(self)
-    local candidates = hub.candidates or {}
-    if #candidates == 0 and hub.trader then
-        candidates = { { trader = hub.trader } }
+    local candidates = hub.candidates
+    if (not candidates or #candidates == 0) and hub.trader then
+        _singleCandScratch[1].trader = hub.trader
+        candidates = _singleCandScratch
+    elseif not candidates then
+        return out
     end
 
     -- Priority 1: Outlaw trader while player is still overland -> closest Outlaws Refuge entrance pin
@@ -882,16 +918,15 @@ function FR:ResolveNavTargetForHub(hub)
             end
         end
         if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                isRefugeDoor = true,
-                label = "Refuge Door",
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
+            out.inZone = true
+            out.mode = "2d"
+            out.isRefugeDoor = true
+            out.label = "Refuge Door"
+            out.tx = bestPin.x
+            out.ty = bestPin.y
+            out.px = px
+            out.py = py
+            return out
         end
     end
 
@@ -913,19 +948,18 @@ function FR:ResolveNavTargetForHub(hub)
             end
         end
         if bestCand and bestWc then
-            return {
-                inZone = true,
-                mode = "3d",
-                label = bestCand.trader,
-                isVacant = bestCand.isConfirmedOpen == true,
-                wx = bestWc.wx,
-                wy = bestWc.wy or pwy,
-                wz = bestWc.wz,
-                pwx = pwx,
-                pwy = pwy,
-                pwz = pwz,
-                curZoneId = curZoneId,
-            }
+            out.inZone = true
+            out.mode = "3d"
+            out.label = bestCand.trader
+            out.isVacant = bestCand.isConfirmedOpen == true
+            out.wx = bestWc.wx
+            out.wy = bestWc.wy or pwy
+            out.wz = bestWc.wz
+            out.pwx = pwx
+            out.pwy = pwy
+            out.pwz = pwz
+            out.curZoneId = curZoneId
+            return out
         end
     end
 
@@ -944,16 +978,15 @@ function FR:ResolveNavTargetForHub(hub)
             end
         end
         if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                label = (bestCand and bestCand.trader) or bestPin.trader,
-                isVacant = bestCand and bestCand.isConfirmedOpen == true,
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
+            out.inZone = true
+            out.mode = "2d"
+            out.label = (bestCand and bestCand.trader) or bestPin.trader
+            out.isVacant = bestCand and bestCand.isConfirmedOpen == true
+            out.tx = bestPin.x
+            out.ty = bestPin.y
+            out.px = px
+            out.py = py
+            return out
         end
     end
 
@@ -996,16 +1029,15 @@ function FR:ResolveNavTargetForHub(hub)
         end
     end
     if bestX and bestY then
-        return {
-            inZone = true,
-            mode = "2d",
-            label = (bestCand and bestCand.trader) or hub.city,
-            isVacant = bestCand and bestCand.isConfirmedOpen == true,
-            tx = bestX,
-            ty = bestY,
-            px = px,
-            py = py,
-        }
+        out.inZone = true
+        out.mode = "2d"
+        out.label = (bestCand and bestCand.trader) or hub.city
+        out.isVacant = bestCand and bestCand.isConfirmedOpen == true
+        out.tx = bestX
+        out.ty = bestY
+        out.px = px
+        out.py = py
+        return out
     end
 
     -- Priority 5: Generic guild kiosk pin on current map (only when not looking for a distant overland stall)
@@ -1019,19 +1051,21 @@ function FR:ResolveNavTargetForHub(hub)
             end
         end
         if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                label = (hub.city or "Town") .. " Stalls",
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
+            out.inZone = true
+            out.mode = "2d"
+            out.label = (hub.city or "Town") .. " Stalls"
+            out.tx = bestPin.x
+            out.ty = bestPin.y
+            out.px = px
+            out.py = py
+            return out
         end
     end
 
-    return { inZone = true, noCoords = true, label = "Walk / Open Map" }
+    out.inZone = true
+    out.noCoords = true
+    out.label = "Walk / Open Map"
+    return out
 end
 
 function FR:CreateWayfinder3DNav()
@@ -1102,6 +1136,11 @@ function FR:CreateWayfinder3DNav()
 
         if ZO_SimpleSceneFragment then
             local frag = ZO_SimpleSceneFragment:New(root)
+            if frag.SetConditional then
+                frag:SetConditional(function()
+                    return not (self._inCombatHudHidden == true)
+                end)
+            end
             self._wayfinder3dFragment = frag
             if HUD_SCENE then HUD_SCENE:AddFragment(frag) end
             if HUD_UI_SCENE then HUD_UI_SCENE:AddFragment(frag) end
@@ -1181,17 +1220,21 @@ function FR:UpdateWayfinderGPS()
     local inCombat = (self._inCombatHudHidden == true) or ((IsUnitInCombat and IsUnitInCombat("player")) == true)
     if mode == "status" or inCombat or not hud or hud:IsHidden() then
         self._wayfinderGpsLastState = nil
+        _gpsTextCache.dist = nil
+        _gpsTextCache.target = nil
         self:HideWayfinder3DNav()
         return
     end
 
     local hub = self:GetActiveWayfinderHub()
-    local curZoneId = 0
+    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
     if GetUnitRawWorldPosition then
-        curZoneId = GetUnitRawWorldPosition("player") or 0
+        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
     elseif GetUnitWorldPosition then
-        curZoneId = GetUnitWorldPosition("player") or 0
+        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
     end
+    curZoneId = curZoneId or 0
+    pwx, pwy, pwz = pwx or 0, pwy or 0, pwz or 0
     local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
     local nx, ny = 0, 0
     if GetMapPlayerPosition then
@@ -1204,15 +1247,22 @@ function FR:UpdateWayfinderGPS()
         and (SCENE_MANAGER:IsShowing("worldMap") or SCENE_MANAGER:IsShowing("gamepad_worldMap"))) == true
     local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
     local isDead = (IsUnitDead and IsUnitDead("player")) == true
-    local candHead = (hub and hub.candidates and hub.candidates[1] and hub.candidates[1].trader) or ""
-    local candCnt = (hub and hub.candidates and #hub.candidates) or 0
-    local targetKey = hub and string.format("%s|%s|%s|%s|%d",
-        hub.key or hub.hubKey or "", hub.trader or "", hub.city or "", candHead, candCnt) or "__none__"
+    local hasHub = (hub ~= nil)
+    local hubRawKey = (hasHub and (hub.key or hub.hubKey)) or ""
+    local hubTrader = (hasHub and hub.trader) or ""
+    local hubCity = (hasHub and hub.city) or ""
+    local candHead = (hasHub and hub.candidates and hub.candidates[1] and hub.candidates[1].trader) or ""
+    local candCnt = (hasHub and hub.candidates and #hub.candidates) or 0
 
     local prev = self._wayfinderGpsLastState
     if prev
         and prev.mode == mode
-        and prev.hubKey == targetKey
+        and prev.hasHub == hasHub
+        and prev.hubRawKey == hubRawKey
+        and prev.hubTrader == hubTrader
+        and prev.hubCity == hubCity
+        and prev.candHead == candHead
+        and prev.candCnt == candCnt
         and prev.zoneId == curZoneId
         and prev.mapId == curMapId
         and prev.isMapShowing == isMapShowing
@@ -1225,25 +1275,32 @@ function FR:UpdateWayfinderGPS()
         end
         if math.abs(nx - prev.nx) < 0.00005
             and math.abs(ny - prev.ny) < 0.00005
+            and math.abs(pwy - prev.pwy) < 25
             and dHeading < 0.005
         then
             return
         end
     end
-    self._wayfinderGpsLastState = {
-        mode = mode,
-        hubKey = targetKey,
-        zoneId = curZoneId,
-        mapId = curMapId,
-        nx = nx,
-        ny = ny,
-        heading = playerHeading,
-        isMapShowing = isMapShowing,
-        use3d = use3d,
-        isDead = isDead,
-    }
+    local st = _gpsLastState
+    st.mode = mode
+    st.hasHub = hasHub
+    st.hubRawKey = hubRawKey
+    st.hubTrader = hubTrader
+    st.hubCity = hubCity
+    st.candHead = candHead
+    st.candCnt = candCnt
+    st.zoneId = curZoneId
+    st.mapId = curMapId
+    st.nx = nx
+    st.ny = ny
+    st.pwy = pwy
+    st.heading = playerHeading
+    st.isMapShowing = isMapShowing
+    st.use3d = use3d
+    st.isDead = isDead
+    self._wayfinderGpsLastState = st
 
-    local target = self:ResolveNavTargetForHub(hub)
+    local target = self:ResolveNavTargetForHub(hub, curZoneId, pwx, pwy, pwz)
 
     if not hub or not target or not target.inZone or target.noCoords then
         if hud.gpsArrow then
@@ -1251,12 +1308,20 @@ function FR:UpdateWayfinderGPS()
             hud.gpsArrow:SetColor(0.35, 0.38, 0.44, 0.45)
         end
         if hud.gpsDistLbl then
-            hud.gpsDistLbl:SetText((target and target.noCoords) and "NO COORD" or "--")
+            local noCoordTxt = (target and target.noCoords) and "NO COORD" or "--"
+            if _gpsTextCache.dist ~= noCoordTxt then
+                _gpsTextCache.dist = noCoordTxt
+                hud.gpsDistLbl:SetText(noCoordTxt)
+            end
             hud.gpsDistLbl:SetColor(0.65, 0.68, 0.74, 1)
         end
         if hud.gpsTargetLbl then
-            hud.gpsTargetLbl:SetText((not hub and (mode == "zonenav" and "Pick One" or "Complete"))
-                or (target and target.inZone and "Walk/Map" or "Off-Zone"))
+            local noTargetTxt = (not hub and (mode == "zonenav" and "Pick One" or "Complete"))
+                or (target and target.inZone and "Walk/Map" or "Off-Zone")
+            if _gpsTextCache.target ~= noTargetTxt then
+                _gpsTextCache.target = noTargetTxt
+                hud.gpsTargetLbl:SetText(noTargetTxt)
+            end
         end
         self:HideWayfinder3DNav()
         return
@@ -1324,16 +1389,22 @@ function FR:UpdateWayfinderGPS()
         hud.gpsArrow:SetColor(r, g, b, 1.0)
     end
     if hud.gpsDistLbl then
-        hud.gpsDistLbl:SetText(distText)
+        if _gpsTextCache.dist ~= distText then
+            _gpsTextCache.dist = distText
+            hud.gpsDistLbl:SetText(distText)
+        end
         hud.gpsDistLbl:SetColor(r, g, b, 1.0)
     end
     if hud.gpsTargetLbl then
         local prefix = target.isRefugeDoor and "> " or (corridorMeta and "~" or "")
-        hud.gpsTargetLbl:SetText(prefix .. TruncateLabel(target.label, 11))
+        local tText = prefix .. TruncateLabel(target.label, 11)
+        if _gpsTextCache.target ~= tText then
+            _gpsTextCache.target = tText
+            hud.gpsTargetLbl:SetText(tText)
+        end
     end
 
-    local use3d = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrun3dNav ~= false)
-    if not use3d or isMapShowing or (IsUnitDead and IsUnitDead("player")) or not WorldPositionToGuiRender3DPosition then
+    if not use3d or isMapShowing or isDead or not WorldPositionToGuiRender3DPosition then
         self:HideWayfinder3DNav()
         return
     end
@@ -1342,13 +1413,7 @@ function FR:UpdateWayfinderGPS()
     local nav = self._wayfinder3dNav
     if not nav then return end
 
-    local _, pwx, pwy, pwz = 0, 0, 0, 0
-    if GetUnitRawWorldPosition then
-        _, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
-    elseif GetUnitWorldPosition then
-        _, pwx, pwy, pwz = GetUnitWorldPosition("player")
-    end
-    local pX, pY, pZ = WorldPositionToGuiRender3DPosition(pwx or 0, pwy or 0, pwz or 0)
+    local pX, pY, pZ = WorldPositionToGuiRender3DPosition(pwx, pwy, pwz)
     if not (pX and pY and pZ) then
         self:HideWayfinder3DNav()
         return
@@ -1509,29 +1574,6 @@ FR.UpdateSpeedrunGPS = FR.UpdateWayfinderGPS
 --[[ =========================================================================
      UNIFIED FISSAL WAYFINDER HUD (Speedrun | Bid Trail | Zone Nav)
 ========================================================================= ]]--
-
-local function StyleModeTabBtn(self, btn, active, rgb)
-    if not btn or not self.UpdateTactileTheme then return end
-    if active then
-        self:UpdateTactileTheme(btn, {
-            normalBg = { rgb[1] * 0.20, rgb[2] * 0.20, rgb[3] * 0.20, 0.96 },
-            hoverBg = { rgb[1] * 0.28, rgb[2] * 0.28, rgb[3] * 0.28, 1.0 },
-            normalEdge = { rgb[1], rgb[2], rgb[3], 1.0 },
-            hoverEdge = { 1, 1, 1, 1 },
-            normalTextColor = { math.min(1, rgb[1] + 0.25), math.min(1, rgb[2] + 0.25), math.min(1, rgb[3] + 0.25), 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    else
-        self:UpdateTactileTheme(btn, {
-            normalBg = { 0.06, 0.06, 0.09, 0.85 },
-            hoverBg = { 0.12, 0.13, 0.18, 0.95 },
-            normalEdge = { 0.28, 0.28, 0.34, 0.65 },
-            hoverEdge = { rgb[1], rgb[2], rgb[3], 0.85 },
-            normalTextColor = { 0.62, 0.65, 0.70, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    end
-end
 
 local function StyleWayfinderToggleBtn(self, btn, isOn, onColorRgb)
     if not btn or not self.UpdateTactileTheme then return end

@@ -133,6 +133,7 @@ namespace RedfurSync
             {
                 lock (_hashLock)
                 {
+                    Interlocked.Increment(ref _syncEpoch);
                     _lastFileHashes.Clear();
                     _lastKioskDigest = null;
                     _lastFissalStaffDigest = null;
@@ -150,21 +151,32 @@ namespace RedfurSync
         public async Task ForceSyncNowAsync()
         {
             if (_disposed) return;
-            lock (_hashLock)
-            {
-                _lastFileHashes.Clear();
-                _lastKioskDigest = null;
-                _lastFissalStaffDigest = null;
-            }
-            _config.WithLock(cfg => cfg.SyncedFileHashes.Clear());
-            _saveConfig(_config);
-            if (_watchers.Count == 0) SetupWatchers();
+            if (!await _forceSyncLock.WaitAsync(0).ConfigureAwait(false)) return;
             try
             {
-                await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                if (_disposed) return;
+                lock (_hashLock)
+                {
+                    Interlocked.Increment(ref _syncEpoch);
+                    _lastFileHashes.Clear();
+                    _lastKioskDigest = null;
+                    _lastFissalStaffDigest = null;
+                }
+                _config.WithLock(cfg => cfg.SyncedFileHashes.Clear());
+                _saveConfig(_config);
+                if (_watchers.Count == 0) SetupWatchers();
+                else TryEnsureEsoLogWatcher();
+                try
+                {
+                    await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                }
+                catch { /* best-effort owner bid plan refresh on manual Force Sync */ }
+                await ReconcileExistingFilesAsync().ConfigureAwait(false);
             }
-            catch { /* best-effort owner bid plan refresh on manual Force Sync */ }
-            await ReconcileExistingFilesAsync().ConfigureAwait(false);
+            finally
+            {
+                _forceSyncLock.Release();
+            }
         }
 
         public Task<(bool ok, string message, string model)> AskFissalAsync(string prompt, CancellationToken ct = default)
@@ -238,11 +250,18 @@ namespace RedfurSync
         private readonly SemaphoreSlim _uploadThrottle = new(3, 3); // Max 3 concurrent uploads
         private readonly SemaphoreSlim _diskScanThrottle = new(1, 1); // Max 1 concurrent file scan/snapshot on HDD
         private readonly SemaphoreSlim _startLock = new(1, 1);
+        private readonly SemaphoreSlim _forceSyncLock = new(1, 1);
         private string? _lastKioskDigest;
         private string? _lastFissalStaffDigest;
         private DateTime _lastEsoLaunchSyncUtc = DateTime.MinValue;
         private int _watcherRecoveryPending;
-        private volatile bool _disposed;
+        private long _syncEpoch;
+        private int _disposeState;
+        private bool _disposed
+        {
+            get => Volatile.Read(ref _disposeState) != 0;
+            set => Volatile.Write(ref _disposeState, value ? 1 : 0);
+        }
 
         /// <summary>Inject the ESO "live" watch root so tests can point watchers at a temp dir.</summary>
         internal Func<string> WatchRootProvider { get; set; } =
@@ -379,7 +398,11 @@ namespace RedfurSync
                 if (_disposed) return;
                 TrackTask(Task.Run(async () =>
                 {
-                    try { await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false); }
+                    try
+                    {
+                        TryEnsureEsoLogWatcher();
+                        await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                    }
                     finally
                     {
                         lock (_timerLock)
@@ -709,9 +732,26 @@ namespace RedfurSync
             _onStatus(count == 0 ? "Cannot find target directories!" : $"Monitoring {count} folder(s)");
         }
 
+        private void TryEnsureEsoLogWatcher()
+        {
+            if (_disposed) return;
+            lock (_watcherLock)
+            {
+                if (_disposed || _esoLogWatcher != null) return;
+                var esoBase = WatchRootProvider();
+                if (string.IsNullOrWhiteSpace(esoBase) || !Directory.Exists(esoBase)) return;
+                var logsDir = Path.Combine(esoBase, "Logs");
+                if (Directory.Exists(logsDir))
+                {
+                    TryAttachEsoLogWatcherLocked(logsDir);
+                }
+            }
+        }
+
         internal async Task ReconcileExistingFilesAsync()
         {
             if (_disposed) return;
+            TryEnsureEsoLogWatcher();
             bool configEmpty = _config.WithLock(cfg => cfg.SyncedFileHashes.Count == 0);
             if (configEmpty)
             {
@@ -805,6 +845,31 @@ namespace RedfurSync
                 logWatcher.Changed += OnEsoClientLogTouched;
                 logWatcher.Created += OnEsoClientLogTouched;
                 logWatcher.Renamed += OnEsoClientLogTouched;
+                logWatcher.Error += (_, e) =>
+                {
+                    Console.WriteLine($"[RedfurSync] ESO Logs watcher error: {e.GetException().Message}");
+                    if (_disposed) return;
+                    if (Interlocked.CompareExchange(ref _watcherRecoveryPending, 1, 0) != 0) return;
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(2000, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (_disposed) return;
+                            SetupWatchers();
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (ObjectDisposedException) { }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[RedfurSync] ESO Logs watcher recovery failed: {ex.Message}");
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _watcherRecoveryPending, 0);
+                        }
+                    }));
+                };
                 _esoLogWatcher = logWatcher;
             }
             catch (Exception ex)
@@ -821,26 +886,31 @@ namespace RedfurSync
             lock (_timerLock)
             {
                 if (_disposed) return;
-                if ((nowUtc - _lastEsoLaunchSyncUtc) < EsoLaunchSyncCooldown)
+                var elapsed = nowUtc - _lastEsoLaunchSyncUtc;
+                if (elapsed >= TimeSpan.Zero && elapsed < EsoLaunchSyncCooldown)
                     return;
                 _lastEsoLaunchSyncUtc = nowUtc;
-            }
-
-            TrackTask(Task.Run(async () =>
-            {
                 try
                 {
-                    if (_disposed) return;
-                    await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
-                    if (_disposed) return;
-                    await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            if (_disposed) return;
+                            await SyncBidPlanManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                            if (_disposed) return;
+                            await SyncRaffleManifestAsync(_lifetimeCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (ObjectDisposedException) { }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[RedfurSync] ESO launch pre-sync notice: {ex.Message}");
+                        }
+                    }));
                 }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RedfurSync] ESO launch pre-sync notice: {ex.Message}");
-                }
-            }));
+                catch (ObjectDisposedException) { }
+            }
         }
 
         private void OnFileChanged(object sender, FileSystemEventArgs e)
@@ -953,6 +1023,10 @@ namespace RedfurSync
             byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
             try
             {
+                var beforeInfo = new FileInfo(sourcePath);
+                long beforeLen = beforeInfo.Length;
+                DateTime beforeUtc = beforeInfo.LastWriteTimeUtc;
+
                 using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
                 using var destination = new FileStream(snapshotPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
@@ -965,6 +1039,13 @@ namespace RedfurSync
                     totalBytes += bytesRead;
                 }
                 destination.Flush();
+
+                var afterInfo = new FileInfo(sourcePath);
+                if (!afterInfo.Exists || afterInfo.Length != beforeLen || afterInfo.LastWriteTimeUtc != beforeUtc || totalBytes != beforeLen)
+                {
+                    throw new IOException("Source file changed while creating snapshot.");
+                }
+
                 var hashBytes = hasher.GetHashAndReset();
                 var hashHex = Convert.ToHexString(hashBytes).ToLowerInvariant();
                 return (snapshotPath, hashHex, totalBytes);
@@ -988,6 +1069,7 @@ namespace RedfurSync
 
         private void RecordSuccessfulSync(UploadJob job)
         {
+            if (job.SyncEpoch != Volatile.Read(ref _syncEpoch)) return;
             LastCompletedSyncUtc = DateTime.UtcNow;
             if (string.IsNullOrWhiteSpace(job.SourcePath)) return;
 
@@ -996,6 +1078,7 @@ namespace RedfurSync
 
             lock (_hashLock)
             {
+                if (job.SyncEpoch != Volatile.Read(ref _syncEpoch)) return;
                 _lastFileHashes[job.SourcePath] = syncedHash;
             }
             _config.WithLock(cfg => cfg.SyncedFileHashes[job.SourcePath] = syncedHash);
@@ -1020,7 +1103,16 @@ namespace RedfurSync
             }
 
             int lockWaitRetries = 0;
-            using var lockWaitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+            CancellationTokenSource lockWaitCts;
+            try
+            {
+                lockWaitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            using var _lockWaitDispose = lockWaitCts;
             lockWaitCts.CancelAfter(TimeSpan.FromSeconds(30));
             while (IsFileLocked(filePath) && lockWaitRetries < 5)
             {
@@ -1045,15 +1137,18 @@ namespace RedfurSync
                             if (!_disposed) await EnqueueUploadAsync(filePath, lockDeferAttempt + 1).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException) { }
+                        catch (ObjectDisposedException) { }
                     }));
                 }
                 else
                 {
                     Console.WriteLine($"[RedfurSync] File {Path.GetFileName(filePath)} remained locked after 3 deferred retries.");
+                    _onStatus($"Deferred sync paused: {Path.GetFileName(filePath)} remained locked.");
                 }
                 return;
             }
 
+            long jobEpoch = Volatile.Read(ref _syncEpoch);
             string snapshotPath;
             string currentHash;
             long snapshotSize;
@@ -1068,6 +1163,30 @@ namespace RedfurSync
                 {
                     _diskScanThrottle.Release();
                 }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (lockDeferAttempt < 3 && !_disposed)
+                {
+                    int backoffMs = 10000 * (lockDeferAttempt + 1);
+                    Console.WriteLine($"[RedfurSync] Snapshot retry for {Path.GetFileName(filePath)} in {backoffMs / 1000}s ({ex.Message}).");
+                    TrackTask(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(backoffMs, _lifetimeCts.Token).ConfigureAwait(false);
+                            if (!_disposed) await EnqueueUploadAsync(filePath, lockDeferAttempt + 1).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (ObjectDisposedException) { }
+                    }));
+                }
+                else
+                {
+                    Console.WriteLine($"[RedfurSync] Could not snapshot/hash {Path.GetFileName(filePath)}: {ex.Message}");
+                    _onStatus($"Deferred sync paused: {Path.GetFileName(filePath)} unreadable.");
+                }
+                return;
             }
             catch (Exception ex)
             {
@@ -1106,6 +1225,17 @@ namespace RedfurSync
                     }
                 }
 
+                CancellationTokenSource jobCts;
+                try
+                {
+                    jobCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+                }
+                catch (ObjectDisposedException)
+                {
+                    try { File.Delete(snapshotPath); } catch { }
+                    return;
+                }
+
                 job = new UploadJob
                 {
                     FilePath = snapshotPath,
@@ -1116,7 +1246,8 @@ namespace RedfurSync
                     FileSizeBytes = snapshotSize,
                     QueuedAt = DateTime.Now,
                     RetryCount = 0,
-                    Cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token)
+                    SyncEpoch = jobEpoch,
+                    Cts = jobCts
                 };
 
                 PruneOldJobs();
@@ -1139,31 +1270,63 @@ namespace RedfurSync
             await EnqueueUploadAsync(job.SourcePath).ConfigureAwait(false);
         }
 
+        private static void AppendLenPrefixed(StringBuilder sb, string? value)
+        {
+            var s = value ?? string.Empty;
+            sb.Append(s.Length).Append(':').Append(s).Append('|');
+        }
+
         private static string ComputeKioskPayloadDigest(
             IReadOnlyList<KioskObservation> kiosks,
             IReadOnlyDictionary<int, string>? knownGuilds,
             IReadOnlyList<PostFlipVacancyRecord>? postFlipVacancies = null)
         {
-            var sb = new StringBuilder(kiosks.Count * 64);
+            var sb = new StringBuilder(kiosks.Count * 128);
             foreach (var k in kiosks.OrderBy(x => x.Trader, StringComparer.OrdinalIgnoreCase))
             {
-                sb.Append(k.Trader).Append('|').Append(k.GuildId).Append('|').Append(k.GuildName)
-                  .Append('|').Append(k.Timestamp).Append('|').Append(k.FirstVacantAt ?? 0).Append('\n');
+                sb.Append("K:");
+                AppendLenPrefixed(sb, k.Trader);
+                sb.Append(k.GuildId).Append('|');
+                AppendLenPrefixed(sb, k.GuildName);
+                AppendLenPrefixed(sb, k.Zone);
+                AppendLenPrefixed(sb, k.City);
+                AppendLenPrefixed(sb, k.X);
+                AppendLenPrefixed(sb, k.Y);
+                sb.Append(k.Timestamp).Append('|');
+                AppendLenPrefixed(sb, k.ObservedBy);
+                AppendLenPrefixed(sb, k.Source);
+                sb.Append(k.FirstVacantAt ?? 0).Append('\n');
             }
             if (postFlipVacancies != null)
             {
                 foreach (var v in postFlipVacancies.OrderBy(x => x.WeekStart).ThenBy(x => x.Trader, StringComparer.OrdinalIgnoreCase))
                 {
-                    sb.Append("PFV:").Append(v.WeekStart).Append('|').Append(v.Trader).Append('|')
-                      .Append(v.Status).Append('|').Append(v.FirstVacantAt).Append('|')
-                      .Append(v.ClaimedAt).Append('|').Append(v.ClaimedByGuildName).Append('\n');
+                    sb.Append("PFV:").Append(v.WeekStart).Append('|');
+                    AppendLenPrefixed(sb, v.Trader);
+                    AppendLenPrefixed(sb, v.City);
+                    AppendLenPrefixed(sb, v.Zone);
+                    AppendLenPrefixed(sb, v.Status);
+                    sb.Append(v.FirstVacantAt).Append('|').Append(v.LastVacantAt).Append('|');
+                    AppendLenPrefixed(sb, v.VacantObservedBy);
+                    AppendLenPrefixed(sb, v.VacantSource);
+                    sb.Append(v.PriorGuildId).Append('|');
+                    AppendLenPrefixed(sb, v.PriorGuildName);
+                    sb.Append(v.ClaimedAt).Append('|').Append(v.ClaimedByGuildId).Append('|');
+                    AppendLenPrefixed(sb, v.ClaimedByGuildName);
+                    AppendLenPrefixed(sb, v.ClaimedObservedBy);
+                    AppendLenPrefixed(sb, v.ClaimSource);
+                    AppendLenPrefixed(sb, v.DisplacedFromTrader);
+                    AppendLenPrefixed(sb, v.DisplacedFromCity);
+                    sb.Append('\n');
                 }
             }
             if (knownGuilds != null)
             {
                 foreach (var kv in knownGuilds.OrderBy(x => x.Key))
                 {
-                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
+                    sb.Append("G:").Append(kv.Key).Append('=');
+                    AppendLenPrefixed(sb, kv.Value);
+                    sb.Append('\n');
                 }
             }
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
@@ -1304,13 +1467,22 @@ namespace RedfurSync
                                 bool kioskOk = await _uploader.UploadKioskObservationsAsync(kiosks, job.Cts.Token, knownGuilds, postFlipVacancies).ConfigureAwait(false);
                                 if (kioskOk)
                                 {
-                                    lock (_hashLock) _lastKioskDigest = digest;
+                                    lock (_hashLock)
+                                    {
+                                        if (job.SyncEpoch == Volatile.Read(ref _syncEpoch))
+                                            _lastKioskDigest = digest;
+                                    }
                                 }
                                 else
                                 {
                                     kioskStepOk = false;
                                 }
                             }
+                        }
+                        else if (knownGuilds.Count > 0 || postFlipVacancies.Count > 0)
+                        {
+                            // /v1/kiosks/ingest requires non-empty kiosks; fall back to /v1/files so vacancies/knownGuilds are never dropped
+                            kioskStepOk = false;
                         }
                     }
                     catch (OperationCanceledException) when (job.Cts.Token.IsCancellationRequested)
@@ -1369,7 +1541,7 @@ namespace RedfurSync
                                             _diskScanThrottle.Release();
                                         }
 
-                                        if (missingSales.Count > 0)
+                                        if (missingSales.Count == missing.Count)
                                         {
                                             _onStatus($"Uploading {missingSales.Count:N0} new Fissal sale(s) via delta sync...");
                                             salesDeltaOk = await _uploader.UploadSalesBatchAsync(missingSales, job.Cts.Token).ConfigureAwait(false);
@@ -1377,7 +1549,7 @@ namespace RedfurSync
                                         }
                                         else
                                         {
-                                            // Could not extract requested records cleanly — fall back to full file upload
+                                            // Partial or empty extraction — fall back to full /v1/files upload so no sales are dropped
                                             salesDeltaOk = false;
                                         }
                                     }
@@ -1491,9 +1663,13 @@ namespace RedfurSync
                 // ever sees a finished job whose snapshot is still on disk.
                 if (success)
                 {
-                    if (!string.IsNullOrEmpty(pendingFissalStaffDigest))
+                    if (!string.IsNullOrEmpty(pendingFissalStaffDigest) && job.SyncEpoch == Volatile.Read(ref _syncEpoch))
                     {
-                        lock (_hashLock) _lastFissalStaffDigest = pendingFissalStaffDigest;
+                        lock (_hashLock)
+                        {
+                            if (job.SyncEpoch == Volatile.Read(ref _syncEpoch))
+                                _lastFissalStaffDigest = pendingFissalStaffDigest;
+                        }
                     }
                     RecordSuccessfulSync(job);
                 }
@@ -1534,7 +1710,18 @@ namespace RedfurSync
                     shouldRetry = !_disposed && _pendingRetries.Remove(job);
                 }
                 if (shouldRetry)
+                {
                     RetryJob(job);
+                }
+                else if (!_disposed && !string.IsNullOrWhiteSpace(job.SourcePath))
+                {
+                    bool hasPending;
+                    lock (_jobLock) hasPending = _pendingSources.Contains(job.SourcePath);
+                    if (hasPending)
+                    {
+                        TrackTask(EnqueuePendingSourceAsync(job));
+                    }
+                }
             }
         }
 
@@ -1614,7 +1801,10 @@ namespace RedfurSync
         public async Task<bool> SyncBidPlanManifestAsync(CancellationToken ct = default)
         {
             if (_disposed) return false;
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            CancellationTokenSource linked;
+            try { linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct); }
+            catch (ObjectDisposedException) { return false; }
+            using var _linkedDispose = linked;
             if (!await _bidPlanSyncLock.WaitAsync(0, linked.Token).ConfigureAwait(false)) return false;
             try
             {
@@ -1641,7 +1831,10 @@ namespace RedfurSync
         public async Task<bool> SyncRaffleManifestAsync(CancellationToken ct = default)
         {
             if (_disposed) return false;
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct);
+            CancellationTokenSource linked;
+            try { linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, ct); }
+            catch (ObjectDisposedException) { return false; }
+            using var _linkedDispose = linked;
             if (!await _raffleSyncLock.WaitAsync(0, linked.Token).ConfigureAwait(false)) return false;
             try
             {
@@ -1713,7 +1906,7 @@ namespace RedfurSync
 
         public async ValueTask DisposeAsync()
         {
-            if (_disposed) return;
+            if (Interlocked.Exchange(ref _disposeState, 1) != 0) return;
             BeginShutdown();
 
             var pending = _trackedTasks.Keys.ToArray();
@@ -1732,7 +1925,7 @@ namespace RedfurSync
 
         public void Dispose()
         {
-            if (_disposed) return;
+            if (Interlocked.Exchange(ref _disposeState, 1) != 0) return;
             BeginShutdown();
 
             var pending = _trackedTasks.Keys.ToArray();

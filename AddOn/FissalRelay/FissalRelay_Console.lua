@@ -135,13 +135,14 @@ local function EnsureEscCloseHook()
             end
             if FR.bumperWindow and not FR.bumperWindow:IsHidden() then
                 FR._bumperManualPreview = false
+                FR._bumperDismissedThisVisit = true
                 if FR.isBumping and FR.CancelBump then
                     FR:CancelBump()
                 end
-                FR.bumperWindow:SetHidden(true)
                 if FR.bumperFragment and FR.bumperFragment.Refresh then
                     FR.bumperFragment:Refresh()
                 end
+                FR.bumperWindow:SetHidden(true)
                 return true
             end
             if FR.consoleWindow and not FR.consoleWindow:IsHidden() then
@@ -1933,10 +1934,6 @@ function FR:ToggleConsole(show)
     end
 
     if show then
-        -- Suppress standalone legacy MotD window to prevent overlapping dialogs
-        if self.motdWindow and not self.motdWindow:IsHidden() then
-            self.motdWindow:SetHidden(true)
-        end
         -- Activate cursor mode if toggled via keybind while in camera look mode
         if SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
             SetGameCameraUIMode(true)
@@ -1949,6 +1946,12 @@ function FR:ToggleConsole(show)
     else
         if self.confirmModal and not self.confirmModal:IsHidden() then
             self.confirmModal:SetHidden(true)
+        end
+        if self.bidImportModal and not self.bidImportModal:IsHidden() then
+            self.bidImportModal:SetHidden(true)
+        end
+        if self.navExportModal and not self.navExportModal:IsHidden() then
+            self.navExportModal:SetHidden(true)
         end
         if self.CloseRankConfigDrawer then self:CloseRankConfigDrawer() end
         if self.CloseAutoWelcomeDrawer then self:CloseAutoWelcomeDrawer() end

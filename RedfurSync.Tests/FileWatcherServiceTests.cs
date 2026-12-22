@@ -439,6 +439,250 @@ FissalRelay_SavedVariables = {
         Assert.Contains("Redfur Trading Post", ingestBody);
     }
 
+    [Fact]
+    public async Task IncrementalSalesSync_WhenReadSalesByIdsExtractsFewerThanMissing_FallsBackToFullUpload()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var lua = @"
+FissalRelay_SavedVariables = {
+    [""sales""] = {
+        [""4739095250142756001""] = { [""timestamp""] = 1797966100, [""guildId""] = 788815, [""price""] = 5000, [""seller""] = ""@A"" },
+        [""4739095250142756002""] = { [""timestamp""] = 1797966200, [""guildId""] = 788815, [""price""] = 0, [""seller""] = ""@B"" },
+    },
+}";
+        var sourcePath = tempDir.WriteFile("SavedVariables/FissalRelay.lua", lua);
+        var spoolPath = tempDir.CreateDirectory("spool");
+        var hitPaths = new List<string>();
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            lock (hitPaths) hitPaths.Add(path);
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[\"4739095250142756001\",\"4739095250142756002\"]}")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        });
+        var config = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_fixture_token", DisplayName = "Fixture" };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { });
+
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs[0].Status == UploadStatus.Done);
+
+        Assert.Contains(hitPaths, p => p.EndsWith("/files", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task PairDeviceAsync_WhileAnonymousUploadInFlight_DoesNotPoisonVerifiedFileHash()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var savedVars = tempDir.CreateDirectory("SavedVariables");
+        var sourcePath = tempDir.WriteFile("SavedVariables/FissalRelay.lua", "FissalRelay_SavedVariables={[\"sales\"]={[\"1\"]={[\"timestamp\"]=1797966100,[\"guildId\"]=788815,[\"price\"]=500}}}");
+        var spoolPath = tempDir.CreateDirectory("spool");
+        var firstUploadStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstUpload = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int uploadCount = 0;
+
+        var handler = new FakeHttpMessageHandler(async (req, ct) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/pair", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"token\":\"rfr_verified_token\",\"displayName\":\"Verified\",\"isAnonymous\":false}")
+                };
+            }
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[]}")
+                };
+            }
+            if (path.EndsWith("/files", StringComparison.OrdinalIgnoreCase))
+            {
+                int n = Interlocked.Increment(ref uploadCount);
+                var auth = req.Headers.Authorization?.Parameter ?? "";
+                if (n == 1)
+                {
+                    firstUploadStarted.TrySetResult(auth);
+                    return await releaseFirstUpload.Task.WaitAsync(ct);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") };
+        });
+
+        var config = new AppConfig
+        {
+            ServerUrl = "https://relay.invalid/upload",
+            DeviceToken = "rfr_anon_token",
+            PairingCode = "123456",
+            DisplayName = "Anon",
+        };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { })
+        {
+            WatchRootProvider = () => tempDir.Path
+        };
+
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await firstUploadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var pairRes = await watcher.PairDeviceAsync();
+        Assert.True(pairRes.ok);
+
+        releaseFirstUpload.TrySetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs[0].Status == UploadStatus.Done);
+
+        Assert.DoesNotContain(sourcePath, config.SyncedFileHashes.Keys);
+
+        await watcher.ReconcileExistingFilesAsync();
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 2 && jobs.All(j => j.Status == UploadStatus.Done));
+    }
+
+    [Fact]
+    public async Task IncrementalSalesSync_WhenVacanciesOrKnownGuildsPresentWithZeroKiosks_FallsBackToFullUpload()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var lua = "FissalRelay_SavedVariables={[\"sales\"]={[\"4739095250142756001\"]={[\"timestamp\"]=1797966100,[\"guildId\"]=788815,[\"price\"]=5000}},[\"postFlipVacancies\"]={[\"1797966000|Rubyn Denile\"]={[\"weekStart\"]=1797966000,[\"trader\"]=\"Rubyn Denile\",[\"status\"]=\"vacant\",[\"firstVacantAt\"]=1797966100}}}";
+        var sourcePath = tempDir.WriteFile("SavedVariables/FissalRelay.lua", lua);
+        var spoolPath = tempDir.CreateDirectory("spool");
+        var hitPaths = new List<string>();
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            lock (hitPaths) hitPaths.Add(path);
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[]}")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        });
+        var config = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_fixture_token", DisplayName = "Fixture" };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { });
+
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs[0].Status == UploadStatus.Done);
+
+        Assert.Contains(hitPaths, p => p.EndsWith("/files", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(hitPaths, p => p.EndsWith("/kiosks/ingest", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task IncrementalSalesSync_WhenVacancyDisplacedFromOrKioskSourceChanges_ReuploadsKiosks()
+    {
+        using var tempDir = new TemporaryDirectory();
+        string Build(string source, string displaced) =>
+            $"FissalRelay_SavedVariables={{[\"sales\"]={{[\"4739095250142756001\"]={{[\"timestamp\"]=1797966100,[\"guildId\"]=788815,[\"price\"]=5000}}}},[\"kiosks\"]={{[\"Nelvon Galen\"]={{[\"trader\"]=\"Nelvon Galen\",[\"guildId\"]=788815,[\"guildName\"]=\"Redfur Trading Post\",[\"timestamp\"]=1797966100,[\"source\"]=\"{source}\"}}}},[\"postFlipVacancies\"]={{[\"1797966000|Rubyn Denile\"]={{[\"weekStart\"]=1797966000,[\"trader\"]=\"Rubyn Denile\",[\"status\"]=\"vacant\",[\"firstVacantAt\"]=1797966100,[\"displacedFromTrader\"]=\"{displaced}\"}}}}}}";
+
+        var sourcePath = tempDir.WriteFile("SavedVariables/FissalRelay.lua", Build("Reticle", "OldA"));
+        var spoolPath = tempDir.CreateDirectory("spool");
+        int kioskIngestCount = 0;
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/kiosks/ingest", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref kioskIngestCount);
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[]}")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        });
+        var config = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_fixture_token", DisplayName = "Fixture" };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { });
+
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs[0].Status == UploadStatus.Done);
+        Assert.Equal(1, kioskIngestCount);
+
+        File.WriteAllText(sourcePath, Build("PostFlipVacant", "NewB"));
+        await watcher.EnqueueFileForTestAsync(sourcePath);
+        await WaitForJobsAsync(watcher, jobs => jobs.Count == 2 && jobs.All(j => j.Status == UploadStatus.Done));
+        Assert.Equal(2, kioskIngestCount);
+    }
+
+    [Fact]
+    public async Task SetupWatchers_WhenLogsDirCreatedAfterStart_AttachesLogWatcherAndTriggersPreSync()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var liveDir = tempDir.CreateDirectory("live");
+        var spoolPath = tempDir.CreateDirectory("spool");
+        int bidPlanHits = 0;
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            if (req.RequestUri?.AbsolutePath.Contains("bid-plan", StringComparison.OrdinalIgnoreCase) == true)
+                Interlocked.Increment(ref bidPlanHits);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var config = new AppConfig { ServerUrl = "https://relay.invalid/upload", UpdateUrl = string.Empty, DeviceToken = "rfr_fixture_token", DisplayName = "Fixture" };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { })
+        {
+            WatchRootProvider = () => liveDir
+        };
+
+        await watcher.StartAsync();
+        var logsDir = Path.Combine(liveDir, "Logs");
+        Directory.CreateDirectory(logsDir);
+        await watcher.ReconcileExistingFilesAsync();
+
+        File.WriteAllText(Path.Combine(logsDir, "client.log"), "eso launch");
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref bidPlanHits) == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.True(Volatile.Read(ref bidPlanHits) >= 1);
+    }
+
+    [Fact]
+    public async Task OnEsoClientLogTouched_ClockMovesBackward_StillTriggersSync()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var spoolPath = tempDir.CreateDirectory("spool");
+        int raffleHits = 0;
+        var currentNow = new DateTime(2026, 12, 22, 18, 0, 0, DateTimeKind.Utc);
+        var handler = new FakeHttpMessageHandler((req, _) =>
+        {
+            if (req.RequestUri?.AbsolutePath.Contains("raffle", StringComparison.OrdinalIgnoreCase) == true)
+                Interlocked.Increment(ref raffleHits);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var config = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_fixture_token", DisplayName = "Fixture" };
+        using var uploader = new UploadService(config, handler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolPath, _ => { })
+        {
+            WatchRootProvider = () => tempDir.Path,
+            UtcNowProvider = () => currentNow
+        };
+
+        watcher.OnEsoClientLogTouched(null, new FileSystemEventArgs(WatcherChangeTypes.Changed, tempDir.Path, "client.log"));
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (Volatile.Read(ref raffleHits) < 1 && DateTime.UtcNow < deadline) await Task.Delay(25, TestContext.Current.CancellationToken);
+        Assert.Equal(1, Volatile.Read(ref raffleHits));
+
+        // Simulate NTP backward jump; elapsed < 0 must NOT wedge cooldown forever
+        currentNow = currentNow.AddMinutes(-5);
+        watcher.OnEsoClientLogTouched(null, new FileSystemEventArgs(WatcherChangeTypes.Changed, tempDir.Path, "client.log"));
+        deadline = DateTime.UtcNow.AddSeconds(3);
+        while (Volatile.Read(ref raffleHits) < 2 && DateTime.UtcNow < deadline) await Task.Delay(25, TestContext.Current.CancellationToken);
+        Assert.Equal(2, Volatile.Read(ref raffleHits));
+    }
+
     private static async Task WaitForJobsAsync(FileWatcherService watcher, Func<IReadOnlyList<UploadJob>, bool> predicate)
     {
         if (predicate(watcher.Jobs.ToArray())) return;

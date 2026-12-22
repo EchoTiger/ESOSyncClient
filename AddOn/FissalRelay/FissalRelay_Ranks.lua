@@ -1061,7 +1061,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
 
     for i = 1, numMembers do
         local displayName, note, rankIndex, playerStatus, secsSinceLogoff = GetGuildMemberInfo(guildId, i)
-        local rawName = string.gsub(displayName, "^@", ""):lower()
+        local rawName = string.gsub(tostring(displayName or ""), "^@", ""):lower()
         local currentRankName = GetFinalGuildRankName(guildId, rankIndex)
         local cleanNote = note or ""
 
@@ -1584,7 +1584,7 @@ function FR:StartAutoRankBatch(guildId)
                 local p = FR.autoRankPending
                 local pGuildId = p.guildId or defaultGuildId
                 local mIdx = GetGuildMemberIndexFromDisplayName and GetGuildMemberIndexFromDisplayName(pGuildId, p.displayName)
-                local _, _, liveRank = (mIdx and mIdx > 0) and GetGuildMemberInfo(pGuildId, mIdx)
+                local liveRank = (mIdx and mIdx > 0) and select(3, GetGuildMemberInfo(pGuildId, mIdx)) or nil
                 if liveRank == p.targetRankIndex then
                     FR.autoRankSucceeded = (FR.autoRankSucceeded or 0) + 1
                 else
@@ -2868,7 +2868,7 @@ function FR:RefreshRankConfigDrawer()
 
                 -- Wire editbox lost focus / enter
                 rCtrl.sEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = tonumber(edit:GetText()) or 0
+                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
                     rCfg.minSales = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)
@@ -2881,7 +2881,7 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.sEdit:SetHandler("OnEnter", function(edit) edit:LoseFocus() end)
 
                 rCtrl.cEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = tonumber(edit:GetText()) or 0
+                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
                     rCfg.minSalesCount = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)
@@ -2894,7 +2894,7 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.cEdit:SetHandler("OnEnter", function(edit) edit:LoseFocus() end)
 
                 rCtrl.dEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = tonumber(edit:GetText()) or 0
+                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
                     rCfg.minDues = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)

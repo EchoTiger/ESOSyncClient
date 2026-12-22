@@ -1531,6 +1531,7 @@ function FR:CreateBumperUI()
         if self.bumperFragment.SetConditional then
             self.bumperFragment:SetConditional(function()
                 if self._bumperManualPreview == true then return true end
+                if self._bumperDismissedThisVisit == true then return false end
                 return self.savedVars and self.savedVars.settings
                     and self.savedVars.settings.showBumper == true
                     and TamrielTradeCentre ~= nil
@@ -1557,6 +1558,7 @@ function FR:CreateBumperUI()
                 end
             elseif newState == SCENE_HIDING or newState == SCENE_HIDDEN then
                 self._bumperManualPreview = false
+                self._bumperDismissedThisVisit = false
                 if self.isBumping or self.isWaitingForLibHistoireReload then
                     self:CancelBump("Guild Store closed")
                 end
@@ -1725,6 +1727,7 @@ function FR:ToggleBumperUI(show)
     end
 
     self._bumperManualPreview = (show == true)
+    self._bumperDismissedThisVisit = (show ~= true)
     if self.bumperFragment and self.bumperFragment.Refresh then
         pcall(function() self.bumperFragment:Refresh() end)
     end
@@ -1862,7 +1865,10 @@ function FR:CreateSettingsMenu()
                     msg = string.format("All records are fresh! No sales older than %d days found.",
                         FR.savedVars.historyDepthDays or 15)
                 end
-                ZO_Alert(UI_ALERT_CATEGORY_ALERT, SOUNDS.LOCKPICKING_UNLOCKED, "|cFF9900[Fissal]|r " .. msg)
+                ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "|cFF9900[Fissal]|r " .. msg)
+                if FR.PlayFissalSound then
+                    FR:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED)
+                end
             end,
             isDangerous = true,
             warning = "This will immediately remove stored sales older than your configured History Depth from SavedVariables.",
@@ -1882,7 +1888,7 @@ function FR:CreateSettingsMenu()
             tooltip = "Display the floating Fissal status meter widget on screen. You can also toggle it anytime using /fissal ui or /fissal hud.",
             getFunc = function() return FR.savedVars.settings.showHud end,
             setFunc = function(value) FR:ToggleHUD(value) end,
-            default = true,
+            default = false,
         },
         {
             type = "button",

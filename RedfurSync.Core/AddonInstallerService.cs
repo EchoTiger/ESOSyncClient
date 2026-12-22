@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "2.1.1";
-        public const int LatestAddonVersionCode = 21100;
+        public const string LatestAddonVersion = "2.2.0";
+        public const int LatestAddonVersionCode = 22000;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -774,31 +774,55 @@ namespace RedfurSync
                 var lua = GetAddonFileContent("FissalRelay.lua") ?? AddonLuaTemplate;
                 var ui = GetAddonFileContent("FissalRelay_UI.lua") ?? AddonUiTemplate;
 
-                File.WriteAllText(Path.Combine(addonDir, "FissalRelay.txt"), manifest);
-                File.WriteAllText(Path.Combine(addonDir, "FissalRelay.lua"), lua);
-                File.WriteAllText(Path.Combine(addonDir, "FissalRelay_UI.lua"), ui);
-
-                foreach (var addonFile in AddonFiles)
+                var stagedWrites = new List<(string tmpPath, string targetPath)>();
+                try
                 {
-                    if (addonFile.Equals("FissalRelay.txt", StringComparison.OrdinalIgnoreCase) ||
-                        addonFile.Equals("FissalRelay.lua", StringComparison.OrdinalIgnoreCase) ||
-                        addonFile.Equals("FissalRelay_UI.lua", StringComparison.OrdinalIgnoreCase))
+                    void StageWrite(string fileName, string content)
                     {
-                        continue;
+                        var target = Path.Combine(addonDir, fileName);
+                        var tmp = target + $".{Guid.NewGuid():N}.tmp";
+                        File.WriteAllText(tmp, content);
+                        stagedWrites.Add((tmp, target));
                     }
-                    if (addonFile.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase) ||
-                        addonFile.Equals("FissalRelay_BidPlan.lua", StringComparison.OrdinalIgnoreCase))
+
+                    StageWrite("FissalRelay.txt", manifest);
+                    StageWrite("FissalRelay.lua", lua);
+                    StageWrite("FissalRelay_UI.lua", ui);
+
+                    foreach (var addonFile in AddonFiles)
                     {
-                        var existingData = Path.Combine(addonDir, addonFile);
-                        if (File.Exists(existingData) && new FileInfo(existingData).Length > 0)
+                        if (addonFile.Equals("FissalRelay.txt", StringComparison.OrdinalIgnoreCase) ||
+                            addonFile.Equals("FissalRelay.lua", StringComparison.OrdinalIgnoreCase) ||
+                            addonFile.Equals("FissalRelay_UI.lua", StringComparison.OrdinalIgnoreCase))
                         {
-                            continue; // preserve live synced raffle ledger / owner bid plan
+                            continue;
+                        }
+                        if (addonFile.Equals("FissalRelay_RaffleData.lua", StringComparison.OrdinalIgnoreCase) ||
+                            addonFile.Equals("FissalRelay_BidPlan.lua", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var existingData = Path.Combine(addonDir, addonFile);
+                            if (File.Exists(existingData) && new FileInfo(existingData).Length > 0)
+                            {
+                                continue; // preserve live synced raffle ledger / owner bid plan
+                            }
+                        }
+                        var extraContent = GetAddonFileContent(addonFile);
+                        if (!string.IsNullOrWhiteSpace(extraContent))
+                        {
+                            StageWrite(addonFile, extraContent);
                         }
                     }
-                    var extraContent = GetAddonFileContent(addonFile);
-                    if (!string.IsNullOrWhiteSpace(extraContent))
+
+                    foreach (var (tmpPath, targetPath) in stagedWrites)
                     {
-                        File.WriteAllText(Path.Combine(addonDir, addonFile), extraContent);
+                        File.Move(tmpPath, targetPath, overwrite: true);
+                    }
+                }
+                finally
+                {
+                    foreach (var (tmpPath, _) in stagedWrites)
+                    {
+                        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                     }
                 }
 
@@ -1348,8 +1372,15 @@ namespace RedfurSync
                 }
 
                 var tmpPath = manifestFilePath + $".{Guid.NewGuid():N}.tmp";
-                await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
-                File.Move(tmpPath, manifestFilePath, overwrite: true);
+                try
+                {
+                    await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+                    File.Move(tmpPath, manifestFilePath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
 
                 log?.Invoke($"[Raffle Sync] ✓ Updated in-game raffle manifest ({weekLabel ?? "latest"}) at {manifestFilePath}");
                 return true;
@@ -1446,8 +1477,15 @@ namespace RedfurSync
                 }
 
                 var tmpPath = bidPlanFilePath + $".{Guid.NewGuid():N}.tmp";
-                await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
-                File.Move(tmpPath, bidPlanFilePath, overwrite: true);
+                try
+                {
+                    await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
+                    File.Move(tmpPath, bidPlanFilePath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
 
                 log?.Invoke($"[BidPlan Sync] ✓ Updated confidential owner Bid Plan ({label ?? "active"}) at {bidPlanFilePath}");
                 bool esoActive = isEsoRunningOverride != null ? isEsoRunningOverride() : IsEsoRunning();
@@ -1464,10 +1502,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.1.1|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.2.0|r
 ## Author: Echo & Fissal
-## Version: 2.1.1
-## AddOnVersion: 21100
+## Version: 2.2.0
+## AddOnVersion: 22000
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

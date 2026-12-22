@@ -1637,6 +1637,10 @@ local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, 
     end
 
     local isCloseInteract = (unitTag == "interact")
+    wx = tonumber(wx) or 0
+    wy = tonumber(wy) or 0
+    wz = tonumber(wz) or 0
+    if wx == 0 and wz == 0 then return end
     local existingSv = self.savedVars.kioskWorldCoords[res.trader]
     local existingStatic = self.STATIC_KIOSK_WORLD_COORDS and self.STATIC_KIOSK_WORLD_COORDS[res.trader]
 
@@ -1648,13 +1652,20 @@ local function SaveInPersonWorldCoords(self, rawTrader, zoneId, wx, wy, wz, mx, 
         if hasExistingSv or hasExistingStatic then
             return
         end
+    elseif type(existingSv) == "table" and existingSv.q == "interact" and tonumber(existingSv.z) == zoneId then
+        local dx = wx - (tonumber(existingSv.wx) or 0)
+        local dy = wy - (tonumber(existingSv.wy) or 0)
+        local dz = wz - (tonumber(existingSv.wz) or 0)
+        if (dx * dx + dy * dy + dz * dz) < 2500 then
+            return
+        end
     end
 
     self.savedVars.kioskWorldCoords[res.trader] = {
         z = zoneId,
-        wx = tonumber(wx) or 0,
-        wy = tonumber(wy) or 0,
-        wz = tonumber(wz) or 0,
+        wx = wx,
+        wy = wy,
+        wz = wz,
         mx = tonumber(mx) or 0,
         my = tonumber(my) or 0,
         mapId = tonumber(mapId) or 0,
@@ -1762,6 +1773,9 @@ function FR:InspectUnitKiosk(unitTag, sourceTag, silent)
     local recorded, changed = self:RecordCanonicalKiosk(unitName, guildId, guildName, sourceTag or "Reticle Recon", x, y, silent)
     if recorded then
         SaveInPersonWorldCoords(self, unitName, zoneId, wx, wy, wz, x, y, mapId, unitTag)
+        if unitTag == "interact" and self.OnNavCorridorKioskInteract and self._navRecorder and self._navRecorder.active then
+            self:OnNavCorridorKioskInteract(unitName)
+        end
     else
         WarnUnmappedTraderOnce(self, unitName)
     end
@@ -1788,6 +1802,9 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
                 local ok, changed = self:RecordCanonicalKiosk(pending.trader, numId, gName, pending.source, pending.x, pending.y, pending.silent)
                 if ok then
                     SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId, pending.unitTag)
+                    if pending.unitTag == "interact" and self.OnNavCorridorKioskInteract and self._navRecorder and self._navRecorder.active then
+                        self:OnNavCorridorKioskInteract(pending.trader)
+                    end
                 else
                     WarnUnmappedTraderOnce(self, pending.trader)
                 end
@@ -1808,6 +1825,9 @@ function FR:ResolvePendingReticleKiosk(guildId, eventGuildName)
                 local ok = self:RecordCanonicalKiosk(pending.trader, pGuildId, gName, pending.source, pending.x, pending.y, pending.silent)
                 if ok then
                     SaveInPersonWorldCoords(self, pending.trader, pending.zoneId, pending.wx, pending.wy, pending.wz, pending.x, pending.y, pending.mapId, pending.unitTag)
+                    if pending.unitTag == "interact" and self.OnNavCorridorKioskInteract and self._navRecorder and self._navRecorder.active then
+                        self:OnNavCorridorKioskInteract(pending.trader)
+                    end
                 else
                     WarnUnmappedTraderOnce(self, pending.trader)
                 end
@@ -2221,7 +2241,7 @@ function FR:StopKioskSweep(reason)
         local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
         if vacSum and type(vacSum.byTrader) == "table" then
             for traderName, rec in pairs(vacSum.byTrader) do
-                if rec and rec.status == "open" then
+                if rec and rec.status ~= "claimed" then
                     local loc = self.savedVars and self.savedVars.kiosks and self.savedVars.kiosks[traderName]
                     if not loc or (tonumber(loc.timestamp) or 0) < curWeekStart then
                         extraVacantCount = extraVacantCount + 1
@@ -3256,8 +3276,9 @@ function FR:InitializeKioskReconEngine()
     -- newly discovered Vacant stalls still announce once via OnSpeedrunReconUpdated). Only print non-vacant reticle recon
     -- when the Speedrun/Recon HUD is actively shown!
     local function IsPassiveReconSilent()
+        local isCollapsed = (self.savedVars and self.savedVars.settings and self.savedVars.settings.hudCollapsed == true)
         local isReconHudActive = (self.wayfinderMode == "speedrun")
-            and self.hud and not self.hud:IsHidden() and not self._hudCollapsed
+            and self.hud and not self.hud:IsHidden() and not isCollapsed
         return not isReconHudActive
     end
     if EVENT_RETICLE_TARGET_CHANGED then
@@ -3281,6 +3302,15 @@ function FR:InitializeKioskReconEngine()
     if EVENT_CHATTER_BEGIN then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ChatterKiosk", EVENT_CHATTER_BEGIN, function()
             self:InspectUnitKiosk("interact", "Chatter Recon", IsPassiveReconSilent())
+            -- Fallback completion after InspectUnitKiosk/SaveInPersonWorldCoords in case guild name is still resolving
+            if self._navRecorder and self._navRecorder.active and self.OnNavCorridorKioskInteract
+                and IsUnitGuildKiosk and IsUnitGuildKiosk("interact")
+            then
+                local npc = GetUnitName and GetUnitName("interact") or ""
+                if npc ~= "" then
+                    self:OnNavCorridorKioskInteract(npc)
+                end
+            end
         end)
     end
     if EVENT_GUILD_KIOSK_CONSIDER_BID_START then

@@ -20,10 +20,11 @@ local MIN_RECORD_DIST_M       = 18     -- Ignore trivial <18m walks right beside
 local MAX_RECORD_DIST_M       = 550    -- Auto-abort recording if player wanders >550m away
 local MAX_RECORD_DURATION_S   = 180    -- Auto-abort idle recording after 3 minutes
 local CORRIDOR_SNAP_HORIZ_CM  = 2400   -- Snap onto a corridor if player is within 24m horizontally
-local CORRIDOR_SNAP_VERT_CM   = 900    -- ...and within 9m vertically (prevents wrong-tier snapping!)
+local CORRIDOR_SNAP_VERT_CM   = 550    -- ...and within 5.5m vertically (prevents multi-deck wrong-floor snapping!)
 local CORRIDOR_END_MATCH_CM   = 4500   -- Corridor endpoint within 45m of target trader (covers multi-stall plazas)
+local CORRIDOR_END_VERT_CM    = 600    -- Corridor endpoint within 6m vertically of target trader
 local WAYPOINT_ADVANCE_CM     = 360    -- Advance look-ahead corner once within 3.6m of vertex
-local MAX_SPAWNS_PER_HUB      = 4      -- Cap stored spawn variants per hub to keep SavedVars lean
+local MAX_SPAWNS_PER_HUB      = 6      -- Cap stored spawn/cluster variants per hub to keep SavedVars lean
 local MIN_AVG_SPEED_MPS       = 2.2    -- Filter out bank/writ/AFK errands (< 2.2 m/s avg travel speed)
 local RECORDER_TICK_MS        = 300    -- Lightweight 3.3 Hz breadcrumb sampling only while recording
 local RECORDER_TIMER_NAME     = "FissalRelay_NavCorridorRecorder"
@@ -62,7 +63,9 @@ FR.CURATED_HUB_CORRIDOR_PROFILES = {
 --       trader = "PrimaryTargetTrader",
 --       nodes = { { wx, wy, wz }, ... }, -- <= 14 sparse world-cm vertices
 --   }
+-- BEGIN_STATIC_NAV_CORRIDORS
 FR.STATIC_NAV_CORRIDORS = FR.STATIC_NAV_CORRIDORS or {}
+-- END_STATIC_NAV_CORRIDORS
 
 local function NormSpawnKey(raw)
     local s = tostring(raw or ""):lower()
@@ -84,20 +87,101 @@ local function Dist2DCm(ax, az, bx, bz)
     return (dx * dx + dz * dz) ^ 0.5
 end
 
-local function PointToSegmentDist3DCm(px, py, pz, ax, ay, az, bx, by, bz)
+local function PointToSegmentDist2DAndVertCm(px, py, pz, ax, ay, az, bx, by, bz)
     local vx = bx - ax
-    local vy = by - ay
     local vz = bz - az
-    local lenSq = vx * vx + vy * vy + vz * vz
-    if lenSq <= 1e-6 then
-        return Dist3DCm(px, py, pz, ax, ay, az), 0, ax, ay, az
+    local lenSq2D = vx * vx + vz * vz
+    local t = 0
+    if lenSq2D > 1e-6 then
+        t = ((px - ax) * vx + (pz - az) * vz) / lenSq2D
+        if t < 0 then t = 0 elseif t > 1 then t = 1 end
     end
-    local t = ((px - ax) * vx + (py - ay) * vy + (pz - az) * vz) / lenSq
-    if t < 0 then t = 0 elseif t > 1 then t = 1 end
     local cx = ax + t * vx
-    local cy = ay + t * vy
+    local cy = (ay or py) + t * ((by or ay or py) - (ay or py))
     local cz = az + t * vz
-    return Dist3DCm(px, py, pz, cx, cy, cz), t, cx, cy, cz
+    local hD = Dist2DCm(px, pz, cx, cz)
+    local vD = math.abs(py - cy)
+    local d3 = (hD * hD + vD * vD) ^ 0.5
+    return d3, hD, vD
+end
+
+-- Preallocated scratch tables for zero-GC 20 Hz UpdateWayfinderGPS / BuildActiveNavPolyline ticks
+local _bestCorridorState = {
+    rec = nil,
+    source = nil,
+    spawnKey = nil,
+    segIdx = 1,
+    snapDistCm = 1e18,
+    score = 1e18,
+    activeSpawnKey = nil,
+    curZoneId = 0,
+    pwx = 0,
+    pwy = 0,
+    pwz = 0,
+    targetWx = 0,
+    targetWy = nil,
+    targetWz = 0,
+}
+local _corridorMetaScratch = {}
+local _fallbackPolyScratch = { { 0, 0, 0 }, { 0, 0, 0 } }
+local _activePolyPool = {}
+for i = 1, 18 do
+    _activePolyPool[i] = { 0, 0, 0 }
+end
+local _activePolyScratch = {}
+
+local function SpawnKeyMatchesActive(spawnKey, activeSpawnKey)
+    if not activeSpawnKey or activeSpawnKey == "" or not spawnKey then return false end
+    if spawnKey == activeSpawnKey then return true end
+    local prefix = activeSpawnKey .. "__"
+    return spawnKey:sub(1, #prefix) == prefix
+end
+
+local function ConsiderCorridorTable(hubSpawns, sourceTag)
+    if type(hubSpawns) ~= "table" then return end
+    local st = _bestCorridorState
+    local curZoneId = st.curZoneId
+    local pwx, pwy, pwz = st.pwx, st.pwy, st.pwz
+    local targetWx, targetWy, targetWz = st.targetWx, st.targetWy, st.targetWz
+    local activeSpawnKey = st.activeSpawnKey
+    local sourceBias = (sourceTag == "learned") and -400 or 0
+
+    for spawnKey, rec in pairs(hubSpawns) do
+        if type(rec) == "table" and rec.z == curZoneId and type(rec.nodes) == "table" and #rec.nodes >= 2 then
+            local nodes = rec.nodes
+            local lastNode = nodes[#nodes]
+            local endDistCm = Dist2DCm(lastNode[1], lastNode[3], targetWx, targetWz)
+            local endVertCm = (lastNode[2] ~= nil and targetWy ~= nil) and math.abs(lastNode[2] - targetWy) or 0
+            if endDistCm <= CORRIDOR_END_MATCH_CM and endVertCm <= CORRIDOR_END_VERT_CM then
+                local segBestDist = 1e18
+                local segBestVert = 1e18
+                local segBestIdx = 1
+                for i = 1, #nodes - 1 do
+                    local a, b = nodes[i], nodes[i + 1]
+                    local d3, hD, vD = PointToSegmentDist2DAndVertCm(pwx, pwy, pwz, a[1], a[2], a[3], b[1], b[2], b[3])
+                    if hD <= CORRIDOR_SNAP_HORIZ_CM and vD <= CORRIDOR_SNAP_VERT_CM and d3 < segBestDist then
+                        segBestDist = d3
+                        segBestVert = vD
+                        segBestIdx = i
+                    end
+                end
+
+                if segBestDist < 1e18 then
+                    -- Prefer user-learned corridors, matching spawnKey/cluster, tighter 2D snaps, and same floor elevation
+                    local spawnBias = SpawnKeyMatchesActive(spawnKey, activeSpawnKey) and -600 or 0
+                    local score = segBestDist + (segBestVert * 2.5) + sourceBias + spawnBias
+                    if score < st.score then
+                        st.score = score
+                        st.rec = rec
+                        st.source = sourceTag
+                        st.spawnKey = spawnKey
+                        st.segIdx = segBestIdx
+                        st.snapDistCm = segBestDist
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function PolylineLengthMeters(nodes)
@@ -297,105 +381,78 @@ function FR:GetNavCorridorStats()
 end
 
 -- Find the best matching corridor (user-learned overrides baked seed) for the player's current
--- 3D position and target trader in `hubKey`.
+-- 3D position and target trader in `hubKey` (zero allocations per 20 Hz tick).
 function FR:FindBestNavCorridor(hubKey, curZoneId, pwx, pwy, pwz, targetWx, targetWy, targetWz)
     if not hubKey or hubKey == "" or not curZoneId or curZoneId <= 0 then return nil end
 
-    local bestRec = nil
-    local bestSource = nil
-    local bestSpawnKey = nil
-    local bestSegIdx = 1
-    local bestSnapDistCm = 1e18
-    local bestScore = 1e18
-
-    local activeSpawnKey = (self._navLastArrival and self._navLastArrival.hubKey == hubKey)
+    local st = _bestCorridorState
+    st.rec = nil
+    st.source = nil
+    st.spawnKey = nil
+    st.segIdx = 1
+    st.snapDistCm = 1e18
+    st.score = 1e18
+    st.activeSpawnKey = (self._navLastArrival and self._navLastArrival.hubKey == hubKey)
         and self._navLastArrival.spawnKey or nil
-
-    local function ConsiderTable(hubSpawns, sourceTag)
-        if type(hubSpawns) ~= "table" then return end
-        for spawnKey, rec in pairs(hubSpawns) do
-            if type(rec) == "table" and rec.z == curZoneId and type(rec.nodes) == "table" and #rec.nodes >= 2 then
-                local nodes = rec.nodes
-                local lastNode = nodes[#nodes]
-                local endDistCm = Dist2DCm(lastNode[1], lastNode[3], targetWx, targetWz)
-                local endVertCm = math.abs((lastNode[2] or targetWy) - (targetWy or 0))
-                if endDistCm <= CORRIDOR_END_MATCH_CM and endVertCm <= 1200 then
-                    -- Find closest projection of player onto any segment of this corridor
-                    local segBestDist = 1e18
-                    local segBestVert = 1e18
-                    local segBestIdx = 1
-                    for i = 1, #nodes - 1 do
-                        local a, b = nodes[i], nodes[i + 1]
-                        local d3, _, cx, cy, cz = PointToSegmentDist3DCm(pwx, pwy, pwz, a[1], a[2], a[3], b[1], b[2], b[3])
-                        local hD = Dist2DCm(pwx, pwz, cx, cz)
-                        local vD = math.abs(pwy - cy)
-                        if hD <= CORRIDOR_SNAP_HORIZ_CM and vD <= CORRIDOR_SNAP_VERT_CM and d3 < segBestDist then
-                            segBestDist = d3
-                            segBestVert = vD
-                            segBestIdx = i
-                        end
-                    end
-
-                    if segBestDist < 1e18 then
-                        -- Prefer user-learned corridors, active spawnKey matches, and tighter snaps
-                        local sourceBias = (sourceTag == "learned") and -400 or 0
-                        local spawnBias = (activeSpawnKey and spawnKey == activeSpawnKey) and -600 or 0
-                        local score = segBestDist + sourceBias + spawnBias
-                        if score < bestScore then
-                            bestScore = score
-                            bestRec = rec
-                            bestSource = sourceTag
-                            bestSpawnKey = spawnKey
-                            bestSegIdx = segBestIdx
-                            bestSnapDistCm = segBestDist
-                        end
-                    end
-                end
-            end
-        end
-    end
+    st.curZoneId = curZoneId
+    st.pwx = pwx
+    st.pwy = pwy
+    st.pwz = pwz
+    st.targetWx = targetWx
+    st.targetWy = targetWy
+    st.targetWz = targetWz
 
     local sv = self.savedVars and self.savedVars.navCorridors
     if sv and sv[hubKey] then
-        ConsiderTable(sv[hubKey], "learned")
+        ConsiderCorridorTable(sv[hubKey], "learned")
     end
     if self.STATIC_NAV_CORRIDORS and self.STATIC_NAV_CORRIDORS[hubKey] then
-        ConsiderTable(self.STATIC_NAV_CORRIDORS[hubKey], "curated")
+        ConsiderCorridorTable(self.STATIC_NAV_CORRIDORS[hubKey], "curated")
     end
 
-    if not bestRec then return nil end
-    return bestRec, {
-        source = bestSource,
-        spawnKey = bestSpawnKey,
-        segIdx = bestSegIdx,
-        snapDistM = bestSnapDistCm / 100,
-        nodeCount = #(bestRec.nodes or {}),
-    }
+    if not st.rec then return nil end
+    local meta = _corridorMetaScratch
+    meta.source = st.source
+    meta.spawnKey = st.spawnKey
+    meta.segIdx = st.segIdx
+    meta.snapDistM = st.snapDistCm / 100
+    meta.nodeCount = #(st.rec.nodes or {})
+    meta.remainingWaypoints = 0
+    meta.pathLengthM = 0
+    return st.rec, meta
+end
+
+local function FillFallbackPoly(pwx, pwy, pwz, twx, twy, twz)
+    local p1 = _fallbackPolyScratch[1]
+    p1[1], p1[2], p1[3] = pwx, pwy, pwz
+    local p2 = _fallbackPolyScratch[2]
+    p2[1], p2[2], p2[3] = twx, twy, twz
+    return _fallbackPolyScratch, nil
 end
 
 -- Build the active look-ahead 3D polyline starting at the player and terminating at the target trader:
 --   { {pwx, pwy, pwz}, waypoint[k], waypoint[k+1], ..., {target.wx, target.wy, target.wz} }
--- Falls back to a clean 2-point direct ray if no obstacle corridor applies or player is already beside target.
+-- Uses preallocated scratch tables (zero GC churn at 20 Hz).
 function FR:BuildActiveNavPolyline(hub, target, pwx, pwy, pwz)
-    local fallback = {
-        { pwx, pwy, pwz },
-        { target.wx, target.wy or pwy, target.wz },
-    }
     if not hub or not target or target.mode ~= "3d" then
-        return fallback, nil
+        return FillFallbackPoly(pwx, pwy, pwz, (target and target.wx) or pwx, (target and target.wy) or pwy, (target and target.wz) or pwz)
     end
 
+    local targetWy = target.wy or pwy
     local directHorizCm = Dist2DCm(pwx, pwz, target.wx, target.wz)
-    local directVertCm = math.abs((target.wy or pwy) - pwy)
+    local directVertCm = math.abs(targetWy - pwy)
     -- When already right in front of the stall (< 12m horizontal, same elevation), go straight to NPC
     if directHorizCm <= 1200 and directVertCm <= 350 then
-        return fallback, nil
+        return FillFallbackPoly(pwx, pwy, pwz, target.wx, targetWy, target.wz)
     end
 
-    local hubKey = hub.hubKey or ((hub.zone and hub.city) and (string.lower(hub.zone) .. "|" .. string.lower(hub.city)) or nil)
-    local rec, meta = self:FindBestNavCorridor(hubKey, target.curZoneId, pwx, pwy, pwz, target.wx, target.wy or pwy, target.wz)
+    local hubKey = hub.hubKey
+    if not hubKey and hub.zone and hub.city then
+        hubKey = string.lower(hub.zone) .. "|" .. string.lower(hub.city)
+    end
+    local rec, meta = self:FindBestNavCorridor(hubKey, target.curZoneId, pwx, pwy, pwz, target.wx, targetWy, target.wz)
     if not rec or not rec.nodes or #rec.nodes < 2 then
-        return fallback, nil
+        return FillFallbackPoly(pwx, pwy, pwz, target.wx, targetWy, target.wz)
     end
 
     local nodes = rec.nodes
@@ -413,30 +470,54 @@ function FR:BuildActiveNavPolyline(hub, target, pwx, pwy, pwz)
         end
     end
 
-    -- Build polyline: player -> remaining corridor vertices -> exact target stall
-    local poly = { { pwx, pwy, pwz } }
+    -- Build polyline in preallocated pool: player -> remaining corridor vertices -> exact target stall
+    local poly = _activePolyScratch
+    local n = 1
+    local slot = _activePolyPool[n]
+    slot[1], slot[2], slot[3] = pwx, pwy, pwz
+    poly[n] = slot
+
     for idx = nextIdx, #nodes do
         local wn = nodes[idx]
         -- Skip the final recorded endpoint if it's almost identical to the exact target trader
         if idx == #nodes and Dist2DCm(wn[1], wn[3], target.wx, target.wz) <= 600 then
             break
         end
-        poly[#poly + 1] = { wn[1], wn[2] or pwy, wn[3] }
+        n = n + 1
+        slot = _activePolyPool[n]
+        if not slot then
+            slot = { 0, 0, 0 }
+            _activePolyPool[n] = slot
+        end
+        slot[1], slot[2], slot[3] = wn[1], wn[2] or pwy, wn[3]
+        poly[n] = slot
     end
-    poly[#poly + 1] = { target.wx, target.wy or pwy, target.wz }
 
-    if #poly <= 2 then
-        return fallback, nil
+    n = n + 1
+    slot = _activePolyPool[n]
+    if not slot then
+        slot = { 0, 0, 0 }
+        _activePolyPool[n] = slot
+    end
+    slot[1], slot[2], slot[3] = target.wx, targetWy, target.wz
+    poly[n] = slot
+
+    for k = n + 1, #poly do
+        poly[k] = nil
+    end
+
+    if n <= 2 then
+        return FillFallbackPoly(pwx, pwy, pwz, target.wx, targetWy, target.wz)
     end
 
     -- Guard: never steer along a corridor that is wildly longer (>2.6x + 60m) than direct when on the same plane
     local polyLenM = PolylineLengthMeters(poly)
     local directM = directHorizCm / 100
     if directVertCm <= 300 and polyLenM > (directM * 2.6 + 60) then
-        return fallback, nil
+        return FillFallbackPoly(pwx, pwy, pwz, target.wx, targetWy, target.wz)
     end
 
-    meta.remainingWaypoints = #poly - 2
+    meta.remainingWaypoints = n - 2
     meta.pathLengthM = polyLenM
     return poly, meta
 end
@@ -561,21 +642,23 @@ function FR:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, traderName, rawN
         return false, "too_short"
     end
 
-    -- 1. Speed filter: reject casual bank/writ/AFK errands (< 2.2 m/s average speed; normal ESO run/sprint is 6-13 m/s)
-    local avgSpeedMps = totalLenM / math.max(0.5, tonumber(durationSec) or 1)
-    if avgSpeedMps < MIN_AVG_SPEED_MPS then
-        return false, "errand_too_slow"
-    end
-
-    -- 2. Detour / tortuosity guard + trivial straightaway filter
+    -- Compute geometry before filtering so stairs & short hops use appropriate thresholds
     local startNode = cleanNodes[1]
     local endNode = cleanNodes[#cleanNodes]
     local directM = Dist2DCm(startNode[1], startNode[3], endNode[1], endNode[3]) / 100
     local elevDeltaM = math.abs((endNode[2] or 0) - (startNode[2] or 0)) / 100
     local isPriorityHub = (self.CURATED_HUB_CORRIDOR_PROFILES and self.CURATED_HUB_CORRIDOR_PROFILES[hubKey] ~= nil)
 
-    local maxDetourRatio = isPriorityHub and 3.0 or 2.2
-    local detourSlackM = isPriorityHub and 60 or 45
+    -- 1. Speed filter: reject casual bank/writ/AFK errands (relax slightly on steep stairs or short <30m hops)
+    local minSpeed = (elevDeltaM >= 4.0 or directM < 30) and 1.8 or MIN_AVG_SPEED_MPS
+    local avgSpeedMps = totalLenM / math.max(0.5, tonumber(durationSec) or 1)
+    if avgSpeedMps < minSpeed then
+        return false, "errand_too_slow"
+    end
+
+    -- 2. Detour / tortuosity guard + trivial straightaway filter
+    local maxDetourRatio = isPriorityHub and 3.0 or 2.5
+    local detourSlackM = isPriorityHub and 60 or 50
     if directM > 1.0 and totalLenM > (directM * maxDetourRatio + detourSlackM) then
         return false, "detour_too_long"
     end
@@ -588,6 +671,20 @@ function FR:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, traderName, rawN
     local existing = sv[hubKey][spawnKey]
     local baked = (self.STATIC_NAV_CORRIDORS and self.STATIC_NAV_CORRIDORS[hubKey]) and self.STATIC_NAV_CORRIDORS[hubKey][spawnKey] or nil
     local baseline = (existing and type(existing.nodes) == "table" and #existing.nodes >= 2) and existing or baked
+
+    -- Sprawling hub cluster protection: never let a closer stall overwrite a corridor whose endpoint is >45m away!
+    if baseline and type(baseline.nodes) == "table" and #baseline.nodes >= 2 then
+        local bEnd = baseline.nodes[#baseline.nodes]
+        if Dist2DCm(bEnd[1], bEnd[3], endNode[1], endNode[3]) > CORRIDOR_END_MATCH_CM then
+            local tSlug = NormSpawnKey(traderName):sub(1, 16)
+            if tSlug ~= "" then
+                spawnKey = spawnKey .. "__" .. tSlug
+                existing = sv[hubKey][spawnKey]
+                baked = (self.STATIC_NAV_CORRIDORS and self.STATIC_NAV_CORRIDORS[hubKey]) and self.STATIC_NAV_CORRIDORS[hubKey][spawnKey] or nil
+                baseline = (existing and type(existing.nodes) == "table" and #existing.nodes >= 2) and existing or baked
+            end
+        end
+    end
 
     -- Fastest-clean-path policy: keep shortest clean corridor (never degrade a saved OR baked corridor)
     if baseline and type(baseline.nodes) == "table" and #baseline.nodes >= 2 then
@@ -657,7 +754,7 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
         nodes[#nodes + 1] = { targetWx, targetWy or rec.lastY or 0, targetWz }
     end
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
-    local durSec = math.max(0.5, (nowMs - (rec.startMs or nowMs)) / 1000)
+    local durSec = math.max(0.5, (nowMs - (rec.moveStartMs or rec.startMs or nowMs)) / 1000)
 
     local hubKey = resolvedHubKey or rec.hubKey
     local spawnKey = rec.spawnKey
@@ -676,6 +773,8 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
                 cityLabel, spawnKey, info.nodes, info.lengthM, info.durationSec
             ))
         end
+    elseif self._navLearnMappingMode and info and info ~= "not_faster" then
+        self.PrintChat(string.format("|cFFAA00Nav3D Learn skipped (%s):|r %s", tostring(cityLabel), tostring(info)))
     end
     return saved
 end
@@ -711,6 +810,9 @@ function FR:TickNavCorridorRecorder()
     end
 
     local distFromStartM = Dist2DCm(rec.startX, rec.startZ, pwx, pwz) / 100
+    if not rec.moveStartMs and distFromStartM >= 1.5 then
+        rec.moveStartMs = nowMs
+    end
     if distFromStartM > MAX_RECORD_DIST_M then
         self:StopNavCorridorRecording("wandered_far")
         return
@@ -747,7 +849,7 @@ function FR:ToggleNavLearnMappingMode(forceState)
     end
     self._navLearnMappingMode = nxt
     if nxt then
-        self.PrintChat("|c59E08ANav3D Mapping Mode: ON|r — Port to any Wayshrine/House & sprint straight to traders; both exact 3D spots & obstacle corridors (including unmapped hubs) will learn automatically. Type |c00FFCC/fr navlearn|r again when done.")
+        self.PrintChat("|c59E08ANav3D Mapping Mode: ON|r — Port to any Wayshrine/House & sprint straight to traders (overland/city hubs; instanced Outlaws Refuges skipped). Type |c00FFCC/fr navlearn|r again when done.")
         self:StartNavCorridorRecording(nil, nil, nil, true)
     else
         self:StopNavCorridorRecording("mapping_mode_off")
@@ -771,6 +873,7 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     end
     if not curZoneId or curZoneId <= 0 then return false end
 
+    local pinnedByPort = (hubKey ~= nil and hubKey ~= "")
     local cat = self.EnsureZoneTraderCatalog and self:EnsureZoneTraderCatalog() or nil
     local hub = (hubKey and cat and cat.hubsByKey) and cat.hubsByKey[hubKey] or nil
     if not hub then
@@ -800,12 +903,18 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     end
 
     -- If known stall coords exist, require sane 18m..450m start distance.
-    -- If NO 3D stall coords exist yet for this hub, only record "blind" when allowBlind == true
-    -- (so Visit #1 in /fr navlearn or active Wayfinder captures both exact trader coords & corridor!).
+    -- In blind/mapping mode when not pinned by a Fissal port, standing near an unrelated mapped hub
+    -- switches to blind mode instead of aborting so Visit #1 on an unmapped hub within 400m still records!
     local blindMode = false
     if #hubStalls > 0 then
         if minStartDistM < MIN_RECORD_DIST_M or minStartDistM > 450 then
-            return false
+            if allowBlind == true and not pinnedByPort then
+                blindMode = true
+                hubKey = nil
+                hubStalls = {}
+            else
+                return false
+            end
         end
     elseif allowBlind == true then
         blindMode = true
@@ -830,8 +939,9 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     self._navRecorder = {
         active = true,
         blindMode = blindMode,
+        pinnedByPort = pinnedByPort,
         hubKey = hubKey,
-        city = forceCity or (hub and hub.city) or hubKey or "",
+        city = forceCity or (not blindMode and hub and hub.city) or hubKey or "",
         spawnKey = spawnKey,
         zoneId = curZoneId,
         startX = pwx,
@@ -841,6 +951,7 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
         lastY = pwy,
         lastZ = pwz,
         startMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0,
+        moveStartMs = nil,
         crumbs = { { pwx, pwy, pwz } },
         hubStalls = hubStalls,
     }
@@ -868,12 +979,20 @@ function FR:OnNavCorridorPlayerActivated(initial)
         return
     end
 
-    -- Slight 350ms settle delay so ESO finishes placing the player at the wayshrine/house spawn
+    -- Generation guard ensures toggling /fr navlearn OFF during the 350ms settle never starts a stale recording
+    self._navActGen = (self._navActGen or 0) + 1
+    local gen = self._navActGen
     zo_callLater(function()
+        if self._navActGen ~= gen then return end
         if usePending then
             self:StartNavCorridorRecording(pending.hubKey, pending.spawnKey, nil, true)
         elseif not initial then
-            self:StartNavCorridorRecording(nil, nil, nil, isMappingMode or isWayfinderActive)
+            local stillMapping = (self._navLearnMappingMode == true)
+            local stillWayfinder = (self.wayfinderMode == "speedrun" or self.wayfinderMode == "bidtrail" or self.wayfinderMode == "zonenav")
+                and self.hud and not self.hud:IsHidden()
+            if stillMapping or stillWayfinder then
+                self:StartNavCorridorRecording(nil, nil, nil, stillMapping or stillWayfinder)
+            end
         end
     end, 350)
 end
@@ -901,7 +1020,7 @@ function FR:OnNavCorridorKioskInteract(traderName)
         end
         local resolvedHubKey = (res.zone and res.city) and (string.lower(res.zone) .. "|" .. string.lower(res.city)) or rec.hubKey
         local resolvedCity = res.city or rec.city
-        if rec.blindMode or not rec.hubKey or rec.hubKey == resolvedHubKey then
+        if rec.blindMode or not rec.pinnedByPort or not rec.hubKey or rec.hubKey == resolvedHubKey then
             local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(res.trader) or nil
             local tx = (wc and wc.z == curZoneId and wc.wx) or pwx
             local ty = (wc and wc.z == curZoneId and wc.wy) or pwy
@@ -1163,14 +1282,5 @@ if EVENT_PLAYER_DEACTIVATED then
     end)
 end
 
-if EVENT_CHATTER_BEGIN then
-    EVENT_MANAGER:RegisterForEvent("FissalRelay_NavCorridorChatter", EVENT_CHATTER_BEGIN, function()
-        if IsUnitGuildKiosk and IsUnitGuildKiosk("interact") then
-            local npc = GetUnitName and GetUnitName("interact") or ""
-            local cleanNpc = npc:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-            local res = (cleanNpc ~= "" and FR.ResolveCanonicalKiosk) and FR:ResolveCanonicalKiosk(cleanNpc) or nil
-            local canon = (res and res.matchedDirectory and res.trader) or cleanNpc
-            FR:OnNavCorridorKioskInteract(canon)
-        end
-    end)
-end
+-- NOTE: Kiosk interaction completion is invoked cleanly from FissalRelay_KioskRecon.lua (after SaveInPersonWorldCoords)
+-- and FissalRelay.lua OnOpenTradingHouse so Visit #1 world coords are persisted before corridor completion.

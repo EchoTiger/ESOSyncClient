@@ -1,6 +1,6 @@
 -- FissalRelay_KioskCoords3D.lua
--- Auto-baked static 3D world coordinates for 223 ESO Guild Traders (zoneId + world cm + mapId/mx/my).
--- Runtime SavedVariables (savedVars.kioskWorldCoords) override any static entry when fresher coords are learned.
+-- Auto-baked static 3D world coordinates for 224 ESO Guild Traders (zoneId + world cm + mapId/mx/my + optional q).
+-- Runtime SavedVariables (savedVars.kioskWorldCoords) override any static entry when fresher/higher-quality coords are learned.
 local FR = FissalRelay
 if not FR then return end
 
@@ -32,6 +32,7 @@ FR.STATIC_KIOSK_WORLD_COORDS = {
     ["Bredromathor"] = { z = 1160, wx = 511379, wy = 32825, wz = 368971, mapId = 1773, mx = 0.338533, my = 0.335966 },
     ["Camyaale"] = { z = 108, wx = 291499, wy = 13625, wz = 245286, mapId = 387, mx = 0.62846, my = 0.542265 },
     ["Canda"] = { z = 382, wx = 126865, wy = 15424, wz = 192389, mapId = 312, mx = 0.411441, my = 0.502476 },
+    ["Carillda"] = { z = 381, wx = 241705, wy = 10144, wz = 408229, mapId = 243, mx = 0.54107, my = 0.548977 },
     ["Cerweriell"] = { z = 381, wx = 238095, wy = 13218, wz = 235735, mapId = 545, mx = 0.149553, my = 0.406509 },
     ["Commerce Delegate"] = { z = 981, wx = 73140, wy = 38650, wz = 94427, mapId = 1348, mx = 0.477118, my = 0.603887 },
     ["Dandras Omayn"] = { z = 1261, wx = 493036, wy = 26745, wz = 306787, mapId = 1940, mx = 0.424076, my = 0.664597 },

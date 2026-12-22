@@ -1,50 +1,435 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace RedfurSync;
 
+internal enum LuaTokenKind
+{
+    Eof,
+    LeftBrace,
+    RightBrace,
+    LeftBracket,
+    RightBracket,
+    Equals,
+    Comma,
+    String,
+    Number,
+    Identifier,
+    Other,
+}
+
+/// <summary>
+/// Streaming, constant-memory tokenizer for ESO Lua SavedVariables files.
+/// Uses a 32 KB char buffer (64 KB, below LOH threshold) so 20–100 MB single-line minified files
+/// (ESO Live format), Allman multi-line files, K&amp;R files, and inline tables all parse identically
+/// without allocating whole lines or files on the managed heap.
+/// </summary>
+internal sealed class LuaSavedVarsTokenizer : IDisposable
+{
+    private const int BufferSize = 32 * 1024;
+    private readonly FileStream _stream;
+    private readonly StreamReader _reader;
+    private readonly char[] _buffer = new char[BufferSize];
+    private int _bufPos;
+    private int _bufLen;
+    private bool _eof;
+    private readonly StringBuilder _sb = new(128);
+    private readonly CancellationToken _cancellationToken;
+    private int _tokenCount;
+
+    public LuaTokenKind CurrentKind { get; private set; }
+    public string CurrentText { get; private set; } = string.Empty;
+
+    public LuaSavedVarsTokenizer(string filePath, CancellationToken cancellationToken = default)
+    {
+        _cancellationToken = cancellationToken;
+        _stream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            BufferSize,
+            FileOptions.SequentialScan);
+        _reader = new StreamReader(_stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, BufferSize);
+    }
+
+    private bool FillBuffer()
+    {
+        if (_eof) return false;
+        _bufPos = 0;
+        _bufLen = _reader.Read(_buffer, 0, _buffer.Length);
+        if (_bufLen == 0)
+        {
+            _eof = true;
+            return false;
+        }
+        return true;
+    }
+
+    private int PeekChar()
+    {
+        if (_bufPos < _bufLen) return _buffer[_bufPos];
+        return FillBuffer() ? _buffer[_bufPos] : -1;
+    }
+
+    private int ReadChar()
+    {
+        if (_bufPos < _bufLen) return _buffer[_bufPos++];
+        return FillBuffer() ? _buffer[_bufPos++] : -1;
+    }
+
+    private void SkipWhitespaceAndComments()
+    {
+        while (true)
+        {
+            int ch = PeekChar();
+            if (ch < 0) return;
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v')
+            {
+                ReadChar();
+                continue;
+            }
+            if (ch == '-')
+            {
+                ReadChar();
+                if (PeekChar() == '-')
+                {
+                    ReadChar();
+                    // Check for long block comment --[[ ... ]] or --[=[ ... ]=]
+                    if (PeekChar() == '[')
+                    {
+                        ReadChar();
+                        int eqCount = 0;
+                        while (PeekChar() == '=') { ReadChar(); eqCount++; }
+                        if (PeekChar() == '[')
+                        {
+                            ReadChar();
+                            SkipLongBracket(eqCount);
+                            continue;
+                        }
+                    }
+                    // Line comment until newline
+                    int lc;
+                    while ((lc = ReadChar()) >= 0 && lc != '\n' && lc != '\r') { }
+                    continue;
+                }
+                // Single minus sign belongs to a negative number literal — handle in caller via pending char!
+                _pendingMinus = true;
+                return;
+            }
+            return;
+        }
+    }
+
+    private bool _pendingMinus;
+
+    private void SkipLongBracket(int eqCount)
+    {
+        int ch;
+        while ((ch = ReadChar()) >= 0)
+        {
+            if (ch == ']')
+            {
+                int matched = 0;
+                while (matched < eqCount && PeekChar() == '=') { ReadChar(); matched++; }
+                if (matched == eqCount && PeekChar() == ']')
+                {
+                    ReadChar();
+                    return;
+                }
+            }
+        }
+    }
+
+    private string ReadLongBracketString(int eqCount)
+    {
+        _sb.Clear();
+        bool first = true;
+        int ch;
+        while ((ch = ReadChar()) >= 0)
+        {
+            if (first)
+            {
+                first = false;
+                if (ch == '\r')
+                {
+                    if (PeekChar() == '\n') ReadChar();
+                    continue;
+                }
+                if (ch == '\n') continue;
+            }
+            if (ch == ']')
+            {
+                int matched = 0;
+                while (matched < eqCount && PeekChar() == '=') { ReadChar(); matched++; }
+                if (matched == eqCount && PeekChar() == ']')
+                {
+                    ReadChar();
+                    return _sb.ToString();
+                }
+                _sb.Append(']');
+                for (int i = 0; i < matched; i++) _sb.Append('=');
+                continue;
+            }
+            _sb.Append((char)ch);
+        }
+        return _sb.ToString();
+    }
+
+    private string ReadQuotedString(char quote)
+    {
+        _sb.Clear();
+        int ch;
+        while ((ch = ReadChar()) >= 0)
+        {
+            if (ch == '\\')
+            {
+                int esc = ReadChar();
+                if (esc < 0) break;
+                _sb.Append(esc switch
+                {
+                    '\\' => '\\',
+                    '"' => '"',
+                    '\'' => '\'',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'a' => '\a',
+                    'b' => '\b',
+                    'f' => '\f',
+                    'v' => '\v',
+                    _ => (char)esc,
+                });
+                continue;
+            }
+            if (ch == quote)
+            {
+                return _sb.ToString();
+            }
+            _sb.Append((char)ch);
+        }
+        return _sb.ToString();
+    }
+
+    public LuaTokenKind NextToken()
+    {
+        if ((++_tokenCount & 0x3FF) == 0)
+            _cancellationToken.ThrowIfCancellationRequested();
+
+        _pendingMinus = false;
+        SkipWhitespaceAndComments();
+
+        if (_pendingMinus)
+        {
+            _pendingMinus = false;
+            int next = PeekChar();
+            if (next >= '0' && next <= '9')
+            {
+                CurrentText = ReadNumber(negative: true);
+                CurrentKind = LuaTokenKind.Number;
+                return CurrentKind;
+            }
+            CurrentText = "-";
+            CurrentKind = LuaTokenKind.Other;
+            return CurrentKind;
+        }
+
+        int ch = ReadChar();
+        if (ch < 0)
+        {
+            CurrentText = string.Empty;
+            CurrentKind = LuaTokenKind.Eof;
+            return CurrentKind;
+        }
+
+        switch (ch)
+        {
+            case '{': CurrentText = "{"; CurrentKind = LuaTokenKind.LeftBrace; return CurrentKind;
+            case '}': CurrentText = "}"; CurrentKind = LuaTokenKind.RightBrace; return CurrentKind;
+            case '[':
+                if (PeekChar() == '[' || PeekChar() == '=')
+                {
+                    // Check for Lua long string [[ ... ]] vs bracketed key [ ["..."] ]
+                    if (PeekChar() == '[')
+                    {
+                        ReadChar();
+                        CurrentText = ReadLongBracketString(0);
+                        CurrentKind = LuaTokenKind.String;
+                        return CurrentKind;
+                    }
+                }
+                CurrentText = "[";
+                CurrentKind = LuaTokenKind.LeftBracket;
+                return CurrentKind;
+            case ']': CurrentText = "]"; CurrentKind = LuaTokenKind.RightBracket; return CurrentKind;
+            case '=': CurrentText = "="; CurrentKind = LuaTokenKind.Equals; return CurrentKind;
+            case ',': CurrentText = ","; CurrentKind = LuaTokenKind.Comma; return CurrentKind;
+            case '"':
+            case '\'':
+                CurrentText = ReadQuotedString((char)ch);
+                CurrentKind = LuaTokenKind.String;
+                return CurrentKind;
+        }
+
+        if (ch >= '0' && ch <= '9')
+        {
+            CurrentText = ReadNumber(negative: false, firstChar: (char)ch);
+            CurrentKind = LuaTokenKind.Number;
+            return CurrentKind;
+        }
+
+        if (IsIdentStart(ch))
+        {
+            _sb.Clear();
+            _sb.Append((char)ch);
+            while (true)
+            {
+                int p = PeekChar();
+                if (p < 0 || !IsIdentPart(p)) break;
+                _sb.Append((char)ReadChar());
+            }
+            CurrentText = _sb.ToString();
+            CurrentKind = LuaTokenKind.Identifier;
+            return CurrentKind;
+        }
+
+        CurrentText = ((char)ch).ToString();
+        CurrentKind = LuaTokenKind.Other;
+        return CurrentKind;
+    }
+
+    private string ReadNumber(bool negative, char? firstChar = null)
+    {
+        _sb.Clear();
+        if (negative) _sb.Append('-');
+        if (firstChar.HasValue) _sb.Append(firstChar.Value);
+        while (true)
+        {
+            int p = PeekChar();
+            if (p >= '0' && p <= '9') { _sb.Append((char)ReadChar()); continue; }
+            if (p == '.' || p == 'e' || p == 'E' || p == 'x' || p == 'X'
+                || (p >= 'a' && p <= 'f') || (p >= 'A' && p <= 'F'))
+            {
+                _sb.Append((char)ReadChar());
+                if ((p == 'e' || p == 'E') && (PeekChar() == '+' || PeekChar() == '-'))
+                    _sb.Append((char)ReadChar());
+                continue;
+            }
+            break;
+        }
+        return _sb.ToString();
+    }
+
+    private static bool IsIdentStart(int ch)
+        => (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+
+    private static bool IsIdentPart(int ch)
+        => IsIdentStart(ch) || (ch >= '0' && ch <= '9');
+
+    /// <summary>
+    /// Reads a table key assuming CurrentKind is LeftBracket ([) or Identifier.
+    /// Advances past the key and its closing ']' + '=' when bracketed.
+    /// Returns false if not a valid key assignment.
+    /// </summary>
+    public bool TryReadEntryKeyAndEquals(out string key, out bool isNumericKey)
+    {
+        key = string.Empty;
+        isNumericKey = false;
+        if (CurrentKind == LuaTokenKind.LeftBracket)
+        {
+            var k = NextToken();
+            if (k == LuaTokenKind.String)
+            {
+                key = CurrentText;
+                isNumericKey = false;
+            }
+            else if (k == LuaTokenKind.Number)
+            {
+                key = CurrentText;
+                isNumericKey = true;
+            }
+            else
+            {
+                return false;
+            }
+            if (NextToken() != LuaTokenKind.RightBracket) return false;
+            if (NextToken() != LuaTokenKind.Equals) return false;
+            NextToken(); // position on value token
+            return true;
+        }
+        if (CurrentKind == LuaTokenKind.Identifier)
+        {
+            key = CurrentText;
+            if (NextToken() != LuaTokenKind.Equals) return false;
+            NextToken();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Assumes CurrentKind == LeftBrace. Consumes tokens until the matching RightBrace is consumed,
+    /// leaving CurrentKind on RightBrace.
+    /// </summary>
+    public void SkipTableBody()
+    {
+        int depth = 1;
+        while (depth > 0)
+        {
+            var k = NextToken();
+            if (k == LuaTokenKind.Eof) return;
+            if (k == LuaTokenKind.LeftBrace) depth++;
+            else if (k == LuaTokenKind.RightBrace) depth--;
+        }
+    }
+
+    /// <summary>
+    /// Assumes CurrentKind is positioned at the start of a value (scalar or '{').
+    /// Skips the entire value and leaves CurrentKind at its final token.
+    /// </summary>
+    public void SkipValue()
+    {
+        if (CurrentKind == LuaTokenKind.LeftBrace)
+        {
+            SkipTableBody();
+        }
+    }
+
+    public void Dispose()
+    {
+        _reader.Dispose();
+        _stream.Dispose();
+    }
+}
+
 /// <summary>
 /// High-performance, streaming Lua table reader for ESO SavedVariables files.
-/// Scans table hierarchies line-by-line with a 32 KB char buffer (64 KB, below LOH threshold)
-/// without loading 50–100 MB files into memory. Supports both K&amp;R (["kiosks"] = {),
-/// ESO native Allman multi-line (["kiosks"] =\n{), and inline single-line table entries.
+/// Supports ESO Live single-line minified files, Allman multi-line, K&amp;R, and inline table entries identically.
 /// </summary>
 public static class LuaStreamingReader
 {
-    private const int BufferSize = 32 * 1024;
-
-    /// <summary>
-    /// Stream-reads kiosk observations from a SavedVariables file across all account profiles.
-    /// </summary>
     public static List<KioskObservation> ReadKioskObservations(string filePath)
     {
         var (kiosks, _, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: false, wantVacancies: false);
         return kiosks;
     }
 
-    /// <summary>
-    /// Stream-reads knownTradingGuilds ([guildId] = "Guild Name") from a SavedVariables file.
-    /// </summary>
     public static Dictionary<int, string> ReadKnownTradingGuilds(string filePath)
     {
         var (_, guilds, _) = ReadFileCore(filePath, wantKiosks: false, wantKnownGuilds: true, wantVacancies: false);
         return guilds;
     }
 
-    /// <summary>
-    /// Single-pass stream reader that extracts both kiosk observations and knownTradingGuilds in one sequential file scan.
-    /// </summary>
     public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadKiosksAndKnownGuilds(string filePath)
     {
         var (kiosks, guilds, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: false);
         return (kiosks, guilds);
     }
 
-    /// <summary>
-    /// Single-pass stream reader that extracts kiosk observations, knownTradingGuilds, and postFlipVacancies.
-    /// </summary>
     public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadKiosksKnownGuildsAndVacancies(string filePath)
     {
         return ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: true);
@@ -60,165 +445,42 @@ public static class LuaStreamingReader
 
         try
         {
-            using var fileStream = new FileStream(
-                filePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                BufferSize,
-                FileOptions.SequentialScan);
+            using var tok = new LuaSavedVarsTokenizer(filePath);
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            tok.NextToken();
 
-            using var reader = new StreamReader(fileStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, BufferSize);
-
-            string? line;
-            bool inKiosks = false;
-            bool awaitingKiosksBrace = false;
-            bool inVacancies = false;
-            bool awaitingVacanciesBrace = false;
-            bool inKnownGuilds = false;
-            bool awaitingKnownBrace = false;
-            int depth = 0;
-            string pendingTraderKey = "";
-            string currentTraderKey = "";
-            Dictionary<string, string> currentFields = new(StringComparer.OrdinalIgnoreCase);
-
-            while ((line = reader.ReadLine()) != null)
+            while (tok.CurrentKind != LuaTokenKind.Eof)
             {
-                var span = StripTrailingLineComment(line.AsSpan()).Trim();
-                if (span.IsEmpty) continue;
-
-                if (!inKiosks && !inKnownGuilds && !inVacancies)
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
-                    if (awaitingKiosksBrace)
+                    if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
-                        awaitingKiosksBrace = false;
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
+                        if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            inKiosks = true;
-                            depth = 0;
-                            pendingTraderKey = "";
-                            currentTraderKey = "";
-                            ProcessKioskLine(span.Slice(openIdx), ref inKiosks, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byTrader);
-                        }
-                        continue;
-                    }
-
-                    if (awaitingVacanciesBrace)
-                    {
-                        awaitingVacanciesBrace = false;
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inVacancies = true;
-                            depth = 0;
-                            pendingTraderKey = "";
-                            currentTraderKey = "";
-                            ProcessVacancyLine(span.Slice(openIdx), ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
-                        }
-                        continue;
-                    }
-
-                    if (awaitingKnownBrace)
-                    {
-                        awaitingKnownBrace = false;
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inKnownGuilds = true;
-                            depth = 0;
-                            CountBracesOnLine(span.Slice(openIdx), ref depth);
-                            if (depth <= 0) { inKnownGuilds = false; depth = 0; }
-                        }
-                        continue;
-                    }
-
-                    if (wantKiosks && span.Contains("[\"kiosks\"]", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inKiosks = true;
-                            depth = 0;
-                            pendingTraderKey = "";
-                            currentTraderKey = "";
-                            ProcessKioskLine(span.Slice(openIdx), ref inKiosks, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byTrader);
-                        }
-                        else
-                        {
-                            awaitingKiosksBrace = true;
-                        }
-                    }
-                    else if (wantVacancies && span.Contains("[\"postFlipVacancies\"]", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inVacancies = true;
-                            depth = 0;
-                            pendingTraderKey = "";
-                            currentTraderKey = "";
-                            ProcessVacancyLine(span.Slice(openIdx), ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
-                        }
-                        else
-                        {
-                            awaitingVacanciesBrace = true;
-                        }
-                    }
-                    else if (wantKnownGuilds && span.Contains("[\"knownTradingGuilds\"]", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int openIdx = span.IndexOf('{');
-                        if (openIdx >= 0)
-                        {
-                            inKnownGuilds = true;
-                            depth = 0;
-                            CountBracesOnLine(span.Slice(openIdx), ref depth);
-                            if (depth <= 0) { inKnownGuilds = false; depth = 0; }
-                        }
-                        else
-                        {
-                            awaitingKnownBrace = true;
-                        }
-                    }
-                    continue;
-                }
-
-                if (inKiosks)
-                {
-                    ProcessKioskLine(span, ref inKiosks, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byTrader);
-                }
-                else if (inVacancies)
-                {
-                    ProcessVacancyLine(span, ref inVacancies, ref depth, ref pendingTraderKey, ref currentTraderKey, currentFields, byVacancyKey);
-                }
-                else if (inKnownGuilds)
-                {
-                    if (depth == 1 && span.StartsWith("[") && !span.StartsWith("[\""))
-                    {
-                        int closeBracket = span.IndexOf(']');
-                        if (closeBracket > 1 && int.TryParse(span.Slice(1, closeBracket - 1), out int guildId) && guildId > 0)
-                        {
-                            var afterBracket = span.Slice(closeBracket + 1);
-                            int eqIdx = afterBracket.IndexOf('=');
-                            if (eqIdx >= 0)
+                            if (wantKiosks && string.Equals(key, "kiosks", StringComparison.OrdinalIgnoreCase))
                             {
-                                var valSpan = afterBracket.Slice(eqIdx + 1).Trim();
-                                if (valSpan.EndsWith(",")) valSpan = valSpan.Slice(0, valSpan.Length - 1).Trim();
-                                if (TryReadLuaQuotedString(valSpan, out var gName) && !string.IsNullOrWhiteSpace(gName))
-                                {
-                                    guilds[guildId] = gName;
-                                }
+                                ParseKiosksTable(tok, fields, byTrader);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (wantVacancies && string.Equals(key, "postFlipVacancies", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ParseVacanciesTable(tok, fields, byVacancyKey);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (wantKnownGuilds && string.Equals(key, "knownTradingGuilds", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ParseKnownGuildsTable(tok, guilds);
+                                tok.NextToken();
+                                continue;
                             }
                         }
-                    }
-
-                    CountBracesOnLine(span, ref depth);
-                    if (depth <= 0)
-                    {
-                        inKnownGuilds = false;
-                        depth = 0;
+                        // For unmatched table keys, continue walking into nested tables (accounts / $AccountWide)
+                        continue;
                     }
                 }
+                tok.NextToken();
             }
         }
         catch (Exception ex)
@@ -229,85 +491,138 @@ public static class LuaStreamingReader
         return (new List<KioskObservation>(byTrader.Values), guilds, new List<PostFlipVacancyRecord>(byVacancyKey.Values));
     }
 
-    private static void ProcessKioskLine(
-        ReadOnlySpan<char> span,
-        ref bool inKiosks,
-        ref int depth,
-        ref string pendingTraderKey,
-        ref string currentTraderKey,
-        Dictionary<string, string> currentFields,
+    private static void ParseKiosksTable(
+        LuaSavedVarsTokenizer tok,
+        Dictionary<string, string> fields,
         Dictionary<string, KioskObservation> byTrader)
     {
-        if (depth == 1)
+        // tok is at '{' of ["kiosks"]
+        tok.NextToken();
+        while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
         {
-            var keyOnLine = ExtractBracketKey(span);
-            if (!string.IsNullOrEmpty(keyOnLine))
+            if (tok.CurrentKind == LuaTokenKind.Comma)
             {
-                pendingTraderKey = keyOnLine;
-            }
-        }
-
-        int depthBeforeLine = depth;
-        int entryBodyStart = -1;
-
-        for (int i = 0; i < span.Length; i++)
-        {
-            char c = span[i];
-            if (c == '"')
-            {
-                i = SkipLuaQuotedString(span, i);
+                tok.NextToken();
                 continue;
             }
-
-            if (c == '{')
+            if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                tok.TryReadEntryKeyAndEquals(out var traderKey, out _))
             {
-                depth++;
-                if (depth == 2)
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
                 {
-                    var inlineKey = ExtractBracketKey(span.Slice(0, i));
-                    currentTraderKey = !string.IsNullOrEmpty(inlineKey) ? inlineKey : pendingTraderKey;
-                    pendingTraderKey = "";
-                    currentFields.Clear();
-                    entryBodyStart = i + 1;
-                }
-            }
-            else if (c == '}')
-            {
-                if (depth == 2 && !string.IsNullOrWhiteSpace(currentTraderKey))
-                {
-                    // Support single-line inline kiosk entries: ["Shuzug"] = { ["guildName"] = "Foo", ["zone"] = "Deshaan" },
-                    if (entryBodyStart >= 0 && i > entryBodyStart)
-                    {
-                        ExtractInlineKeyValuePairs(span.Slice(entryBodyStart, i - entryBodyStart), currentFields);
-                        entryBodyStart = -1;
-                    }
-
-                    var obs = MaterializeKiosk(currentTraderKey, currentFields);
+                    ReadFlatStringFields(tok, fields);
+                    var obs = MaterializeKiosk(traderKey, fields);
                     if (obs != null)
                     {
                         UpsertLatestKiosk(byTrader, obs);
                     }
-                    currentTraderKey = "";
-                    pendingTraderKey = "";
-                    currentFields.Clear();
+                    tok.NextToken();
+                    continue;
                 }
+                tok.SkipValue();
+            }
+            tok.NextToken();
+        }
+    }
 
-                depth--;
-                if (depth <= 0)
+    private static void ParseVacanciesTable(
+        LuaSavedVarsTokenizer tok,
+        Dictionary<string, string> fields,
+        Dictionary<string, PostFlipVacancyRecord> byVacancyKey)
+    {
+        tok.NextToken();
+        while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+        {
+            if (tok.CurrentKind == LuaTokenKind.Comma)
+            {
+                tok.NextToken();
+                continue;
+            }
+            if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                tok.TryReadEntryKeyAndEquals(out var vacKey, out _))
+            {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
                 {
-                    inKiosks = false;
-                    depth = 0;
-                    pendingTraderKey = "";
-                    currentTraderKey = "";
-                    return;
+                    ReadFlatStringFields(tok, fields);
+                    var rec = MaterializePostFlipVacancy(vacKey, fields);
+                    if (rec != null)
+                    {
+                        var mapKey = $"{rec.WeekStart}|{rec.Trader}";
+                        if (!byVacancyKey.TryGetValue(mapKey, out var prev) ||
+                            Math.Max(rec.ClaimedAt, rec.LastVacantAt) >= Math.Max(prev.ClaimedAt, prev.LastVacantAt))
+                        {
+                            byVacancyKey[mapKey] = rec;
+                        }
+                    }
+                    tok.NextToken();
+                    continue;
+                }
+                tok.SkipValue();
+            }
+            tok.NextToken();
+        }
+    }
+
+    private static void ParseKnownGuildsTable(LuaSavedVarsTokenizer tok, Dictionary<int, string> guilds)
+    {
+        tok.NextToken();
+        while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
+        {
+            if (tok.CurrentKind == LuaTokenKind.Comma)
+            {
+                tok.NextToken();
+                continue;
+            }
+            if (tok.CurrentKind == LuaTokenKind.LeftBracket &&
+                tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
+            {
+                if (isNumKey && int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out int guildId) && guildId > 0)
+                {
+                    if (tok.CurrentKind == LuaTokenKind.String && !string.IsNullOrWhiteSpace(tok.CurrentText))
+                    {
+                        guilds[guildId] = tok.CurrentText;
+                    }
+                    else
+                    {
+                        tok.SkipValue();
+                    }
+                }
+                else
+                {
+                    tok.SkipValue();
                 }
             }
+            tok.NextToken();
         }
+    }
 
-        // Only extract direct fields of the kiosk table (depth == 2), ignoring nested subtables (depth >= 3)
-        if (inKiosks && depthBeforeLine == 2 && depth == 2)
+    private static void ReadFlatStringFields(LuaSavedVarsTokenizer tok, Dictionary<string, string> fields)
+    {
+        fields.Clear();
+        // tok is at '{'
+        tok.NextToken();
+        while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
         {
-            ExtractKeyValuePair(span, currentFields);
+            if (tok.CurrentKind == LuaTokenKind.Comma)
+            {
+                tok.NextToken();
+                continue;
+            }
+            if ((tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier) &&
+                tok.TryReadEntryKeyAndEquals(out var fKey, out _))
+            {
+                if (tok.CurrentKind == LuaTokenKind.String ||
+                    tok.CurrentKind == LuaTokenKind.Number ||
+                    tok.CurrentKind == LuaTokenKind.Identifier)
+                {
+                    fields[fKey] = tok.CurrentText;
+                }
+                else if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    tok.SkipTableBody();
+                }
+            }
+            tok.NextToken();
         }
     }
 
@@ -317,180 +632,6 @@ public static class LuaStreamingReader
         {
             byTrader[obs.Trader] = obs;
         }
-    }
-
-    private static int SkipLuaQuotedString(ReadOnlySpan<char> span, int openQuoteIdx)
-    {
-        int i = openQuoteIdx + 1;
-        while (i < span.Length)
-        {
-            if (span[i] == '\\')
-            {
-                i += 2;
-                continue;
-            }
-            if (span[i] == '"') return i;
-            i++;
-        }
-        return span.Length - 1;
-    }
-
-    private static ReadOnlySpan<char> StripTrailingLineComment(ReadOnlySpan<char> span)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            char c = span[i];
-            if (c == '"')
-            {
-                i = SkipLuaQuotedString(span, i);
-                continue;
-            }
-            if (c == '-' && i + 1 < span.Length && span[i + 1] == '-')
-            {
-                return span.Slice(0, i);
-            }
-        }
-        return span;
-    }
-
-    private static void CountBracesOnLine(ReadOnlySpan<char> span, ref int depth)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            char c = span[i];
-            if (c == '-' && i + 1 < span.Length && span[i + 1] == '-')
-            {
-                break;
-            }
-            if (c == '"')
-            {
-                i = SkipLuaQuotedString(span, i);
-                continue;
-            }
-            if (c == '{') depth++;
-            else if (c == '}') depth--;
-        }
-    }
-
-    private static string ExtractBracketKey(ReadOnlySpan<char> span)
-    {
-        int startBracket = span.IndexOf("[\"", StringComparison.Ordinal);
-        if (startBracket < 0) return "";
-        int openQuote = startBracket + 1;
-        int closeQuote = SkipLuaQuotedString(span, openQuote);
-        if (closeQuote > openQuote && closeQuote < span.Length && span[closeQuote] == '"')
-        {
-            return UnescapeLuaString(span.Slice(openQuote + 1, closeQuote - openQuote - 1));
-        }
-        return "";
-    }
-
-    private static void ExtractInlineKeyValuePairs(ReadOnlySpan<char> body, Dictionary<string, string> fields)
-    {
-        int pos = 0;
-        while (pos < body.Length)
-        {
-            int relBracket = body.Slice(pos).IndexOf("[\"", StringComparison.Ordinal);
-            if (relBracket < 0) break;
-            int openQuote = pos + relBracket + 1;
-            int closeQuote = SkipLuaQuotedString(body, openQuote);
-            if (closeQuote <= openQuote || closeQuote >= body.Length || body[closeQuote] != '"') break;
-
-            var key = UnescapeLuaString(body.Slice(openQuote + 1, closeQuote - openQuote - 1));
-            int afterKey = closeQuote + 1;
-            int eqRel = body.Slice(afterKey).IndexOf('=');
-            if (eqRel < 0) break;
-
-            int valStart = afterKey + eqRel + 1;
-            while (valStart < body.Length && char.IsWhiteSpace(body[valStart])) valStart++;
-            if (valStart >= body.Length) break;
-
-            if (body[valStart] == '"')
-            {
-                int valEnd = SkipLuaQuotedString(body, valStart);
-                if (valEnd < body.Length && body[valEnd] == '"')
-                {
-                    fields[key] = UnescapeLuaString(body.Slice(valStart + 1, valEnd - valStart - 1));
-                    pos = valEnd + 1;
-                    continue;
-                }
-                break;
-            }
-
-            int commaRel = body.Slice(valStart).IndexOf(',');
-            var rawVal = (commaRel >= 0 ? body.Slice(valStart, commaRel) : body.Slice(valStart)).Trim();
-            if (!rawVal.StartsWith("{"))
-            {
-                fields[key] = rawVal.ToString();
-            }
-            pos = commaRel >= 0 ? valStart + commaRel + 1 : body.Length;
-        }
-    }
-
-    private static void ExtractKeyValuePair(ReadOnlySpan<char> span, Dictionary<string, string> fields)
-    {
-        int startBracket = span.IndexOf("[\"", StringComparison.Ordinal);
-        if (startBracket < 0) return;
-
-        int openQuote = startBracket + 1;
-        int closeQuote = SkipLuaQuotedString(span, openQuote);
-        if (closeQuote <= openQuote || closeQuote >= span.Length || span[closeQuote] != '"') return;
-
-        var key = UnescapeLuaString(span.Slice(openQuote + 1, closeQuote - openQuote - 1));
-        var afterKey = span.Slice(closeQuote + 1);
-
-        int eqIdx = afterKey.IndexOf('=');
-        if (eqIdx < 0) return;
-
-        var valSpan = afterKey.Slice(eqIdx + 1).Trim();
-        if (valSpan.EndsWith(",")) valSpan = valSpan.Slice(0, valSpan.Length - 1).Trim();
-
-        if (TryReadLuaQuotedString(valSpan, out var strVal))
-        {
-            fields[key] = strVal;
-        }
-        else if (!valSpan.StartsWith("{"))
-        {
-            fields[key] = valSpan.ToString();
-        }
-    }
-
-    private static bool TryReadLuaQuotedString(ReadOnlySpan<char> span, out string value)
-    {
-        value = "";
-        if (span.Length < 2 || span[0] != '"') return false;
-        int closeQuote = SkipLuaQuotedString(span, 0);
-        if (closeQuote != span.Length - 1 || span[closeQuote] != '"') return false;
-        value = UnescapeLuaString(span.Slice(1, closeQuote - 1));
-        return true;
-    }
-
-    private static string UnescapeLuaString(ReadOnlySpan<char> raw)
-    {
-        if (raw.IndexOf('\\') < 0) return raw.ToString();
-        var sb = new StringBuilder(raw.Length);
-        for (int i = 0; i < raw.Length; i++)
-        {
-            if (raw[i] == '\\' && i + 1 < raw.Length)
-            {
-                i++;
-                sb.Append(raw[i] switch
-                {
-                    '\\' => '\\',
-                    '"' => '"',
-                    '\'' => '\'',
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    _ => raw[i]
-                });
-            }
-            else
-            {
-                sb.Append(raw[i]);
-            }
-        }
-        return sb.ToString();
     }
 
     private static KioskObservation? MaterializeKiosk(string key, Dictionary<string, string> fields)
@@ -534,91 +675,6 @@ public static class LuaStreamingReader
             Source = source ?? "",
             FirstVacantAt = firstVacantAt,
         };
-    }
-
-    private static void ProcessVacancyLine(
-        ReadOnlySpan<char> span,
-        ref bool inVacancies,
-        ref int depth,
-        ref string pendingVacancyKey,
-        ref string currentVacancyKey,
-        Dictionary<string, string> currentFields,
-        Dictionary<string, PostFlipVacancyRecord> byVacancyKey)
-    {
-        if (depth == 1)
-        {
-            var keyOnLine = ExtractBracketKey(span);
-            if (!string.IsNullOrEmpty(keyOnLine))
-            {
-                pendingVacancyKey = keyOnLine;
-            }
-        }
-
-        int depthBeforeLine = depth;
-        int entryBodyStart = -1;
-
-        for (int i = 0; i < span.Length; i++)
-        {
-            char c = span[i];
-            if (c == '"')
-            {
-                i = SkipLuaQuotedString(span, i);
-                continue;
-            }
-
-            if (c == '{')
-            {
-                depth++;
-                if (depth == 2)
-                {
-                    var inlineKey = ExtractBracketKey(span.Slice(0, i));
-                    currentVacancyKey = !string.IsNullOrEmpty(inlineKey) ? inlineKey : pendingVacancyKey;
-                    pendingVacancyKey = "";
-                    currentFields.Clear();
-                    entryBodyStart = i + 1;
-                }
-            }
-            else if (c == '}')
-            {
-                if (depth == 2 && !string.IsNullOrWhiteSpace(currentVacancyKey))
-                {
-                    if (entryBodyStart >= 0 && i > entryBodyStart)
-                    {
-                        ExtractInlineKeyValuePairs(span.Slice(entryBodyStart, i - entryBodyStart), currentFields);
-                        entryBodyStart = -1;
-                    }
-
-                    var rec = MaterializePostFlipVacancy(currentVacancyKey, currentFields);
-                    if (rec != null)
-                    {
-                        var mapKey = $"{rec.WeekStart}|{rec.Trader}";
-                        if (!byVacancyKey.TryGetValue(mapKey, out var prev) ||
-                            Math.Max(rec.ClaimedAt, rec.LastVacantAt) >= Math.Max(prev.ClaimedAt, prev.LastVacantAt))
-                        {
-                            byVacancyKey[mapKey] = rec;
-                        }
-                    }
-                    currentVacancyKey = "";
-                    pendingVacancyKey = "";
-                    currentFields.Clear();
-                }
-
-                depth--;
-                if (depth <= 0)
-                {
-                    inVacancies = false;
-                    depth = 0;
-                    pendingVacancyKey = "";
-                    currentVacancyKey = "";
-                    return;
-                }
-            }
-        }
-
-        if (inVacancies && depthBeforeLine == 2 && depth == 2)
-        {
-            ExtractKeyValuePair(span, currentFields);
-        }
     }
 
     private static PostFlipVacancyRecord? MaterializePostFlipVacancy(string key, Dictionary<string, string> fields)

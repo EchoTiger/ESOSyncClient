@@ -1537,6 +1537,20 @@ function FR:CreateRaffleMailUI()
         end)
     end
 
+    -- Auto-hide manually opened /fr raffle window when ESO opens full-screen scenes
+    if SCENE_MANAGER and SCENE_MANAGER.GetScene then
+        for _, sceneName in ipairs({ "worldMap", "inventory", "gameMenuInGame" }) do
+            local sc = SCENE_MANAGER:GetScene(sceneName)
+            if sc and sc.RegisterCallback then
+                sc:RegisterCallback("StateChange", function(_, newState)
+                    if newState == SCENE_SHOWING and win and not win:IsHidden() then
+                        win:SetHidden(true)
+                    end
+                end)
+            end
+        end
+    end
+
     self:RefreshRaffleMailUI()
 end
 

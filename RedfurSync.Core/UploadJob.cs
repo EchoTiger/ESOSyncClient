@@ -32,7 +32,8 @@ namespace RedfurSync
         public string FileName    { get; init; } = string.Empty;
         public long   FileSizeBytes { get; set; } = 0;
         public DateTime QueuedAt  { get; init; } = DateTime.Now;
-        public int    RetryCount  { get; set; } = 0; 
+        public int    RetryCount  { get; set; } = 0;
+        public long   SyncEpoch   { get; init; } = 0; 
 
         public bool IsUpdate { get; init; } = false;
         public string CurrentVersion { get; init; } = string.Empty;

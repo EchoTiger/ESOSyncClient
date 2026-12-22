@@ -2179,7 +2179,6 @@ function FR:OnSpeedrunPlayerActivated(initial)
         self._travelCache.builtAt = 0
         self._travelCache.playersBuiltAt = 0
     end
-    self._speedrunMapPinCache = nil
     if self._speedrunPortPendingHubKey and not initial then
         self._speedrunArrivedHubKey = self._speedrunPortPendingHubKey
         self._speedrunPortPendingHubKey = nil
@@ -2293,22 +2292,6 @@ end
 --[[ =========================================================================
      PASSIVE RETICLE / SWEEP AUTO-ADVANCE & VACANT ALERT HOOK
 ========================================================================= ]]--
-
-local function SafeAddSpeedrunFragment(scene, fragment)
-    if scene and fragment then
-        if not scene.HasFragment or not scene:HasFragment(fragment) then
-            scene:AddFragment(fragment)
-        end
-    end
-end
-
-local function SafeRemoveSpeedrunFragment(scene, fragment)
-    if scene and fragment then
-        if not scene.HasFragment or scene:HasFragment(fragment) then
-            scene:RemoveFragment(fragment)
-        end
-    end
-end
 
 local function InspectHubVerificationCounts(self, checkHubKey)
     if not checkHubKey or not self.EnsureReconMasterCache then return 0, 0, 0, 0 end
@@ -2632,326 +2615,12 @@ end
      ESO-NATIVE GPS ARROW & 3D IN-WORLD GUIDANCE ENGINE
 ========================================================================= ]]--
 
-local FENCE_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_fence.dds"
-local THIEVES_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_thievesguild.dds"
-local KIOSK_PIN_ICON = "/esoui/art/icons/servicemappins/servicepin_guildkiosk.dds"
-local KIOSK_TIP_ICON = "/esoui/art/icons/servicetooltipicons/servicetooltipicon_guildkiosk.dds"
-
-local function SanitizeMapPinTooltipName(raw)
-    local s = CleanEsoStr(raw or "")
-    s = s:gsub("|[cC]%x%x%x%x%x%x", ""):gsub("|[rR]", "")
-    s = s:gsub("%s*%b()", "")
-    s = s:gsub("^%s+", ""):gsub("%s+$", "")
-    return s
-end
-
 function FR:ComputeSpeedrunBearing(dx, dy, playerHeading)
     local worldAngle = math.atan2(dx, dy)
     local relAngle = (-worldAngle) + (playerHeading or 0)
     while relAngle > math.pi do relAngle = relAngle - (2 * math.pi) end
     while relAngle < -math.pi do relAngle = relAngle + (2 * math.pi) end
     return worldAngle, relAngle
-end
-
-local function RefreshCurrentMapPinCache(self)
-    local mapId = GetCurrentMapId and GetCurrentMapId() or 0
-    if self._speedrunMapPinCache and self._speedrunMapPinCache.mapId == mapId then
-        return self._speedrunMapPinCache
-    end
-    local cache = {
-        mapId = mapId,
-        refugePins = {},
-        kioskByTrader = {},
-        genericKioskPins = {},
-    }
-    if GetNumMapLocations and GetMapLocationIcon then
-        local totalLoc = GetNumMapLocations() or 0
-        for locIdx = 1, totalLoc do
-            local icon, lx, ly = GetMapLocationIcon(locIdx)
-            if lx and ly and lx > 0 and ly > 0 then
-                local locName = GetMapLocationName and CleanEsoStr(GetMapLocationName(locIdx) or "") or ""
-                local lowerLoc = string.lower(locName)
-                if icon == FENCE_PIN_ICON or icon == THIEVES_PIN_ICON or string.find(lowerLoc, "outlaws refuge", 1, true) or string.find(lowerLoc, "thieves den", 1, true) then
-                    table.insert(cache.refugePins, { name = locName, x = lx, y = ly })
-                end
-                local isKiosk = (icon == KIOSK_PIN_ICON)
-                if GetNumMapLocationTooltipLines and GetMapLocationTooltipLineInfo and IsMapLocationTooltipLineVisible then
-                    local numLines = GetNumMapLocationTooltipLines(locIdx) or 0
-                    for lineIdx = 1, numLines do
-                        if IsMapLocationTooltipLineVisible(locIdx, lineIdx) then
-                            local tipIcon, tipText = GetMapLocationTooltipLineInfo(locIdx, lineIdx)
-                            if tipIcon == KIOSK_TIP_ICON then
-                                isKiosk = true
-                                local cleanTrader = SanitizeMapPinTooltipName(tipText)
-                                local res = (cleanTrader ~= "" and self.ResolveCanonicalKiosk) and self:ResolveCanonicalKiosk(cleanTrader) or nil
-                                local keyName = (res and res.matchedDirectory and res.trader) or cleanTrader
-                                if keyName ~= "" then
-                                    cache.kioskByTrader[string.lower(keyName)] = { trader = keyName, x = lx, y = ly }
-                                end
-                            end
-                        end
-                    end
-                end
-                if isKiosk then
-                    table.insert(cache.genericKioskPins, { name = locName, x = lx, y = ly })
-                end
-            end
-        end
-    end
-    self._speedrunMapPinCache = cache
-    return cache
-end
-
-local function IsPlayerInsideHubZoneOrRefuge(self, hub, curZoneId)
-    if not hub then return false, false end
-    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
-    local hubKey = hub.hubKey or ((hub.zone or "") .. "|" .. (hub.city or ""))
-    local zc = self._speedrunZoneMatchCache
-    if zc
-        and (curZoneId ~= 0 or curMapId ~= 0)
-        and zc.zoneId == curZoneId
-        and zc.mapId == curMapId
-        and zc.hubKey == hubKey
-    then
-        return zc.inZone, zc.isInsideRefuge
-    end
-
-    local mapName = GetMapName and CleanEsoStr(GetMapName() or "") or ""
-    local mapNorm = NormKey(mapName)
-    local unitZone = GetUnitZone and CleanEsoStr(GetUnitZone("player") or "") or ""
-    local unitZoneNorm = NormKey(unitZone)
-
-    local mapContentDungeon = (GetMapContentType and MAP_CONTENT_DUNGEON and GetMapContentType() == MAP_CONTENT_DUNGEON) or false
-    local isInsideRefuge = mapContentDungeon
-        or (string.find(mapNorm, "refuge", 1, true) ~= nil)
-        or (string.find(mapNorm, "thieves den", 1, true) ~= nil)
-
-    local inZone = false
-    if curZoneId and curZoneId > 0 then
-        for _, cand in ipairs(hub.candidates or {}) do
-            local wc = self:GetKioskWorldCoord(cand.trader)
-            if wc and wc.z == curZoneId then
-                inZone = true
-                break
-            end
-        end
-    end
-
-    if not inZone then
-        local hubBaseCity = string.lower(hub.city or ""):gsub("%s*%-*%s*refuge$", ""):gsub("%s*%-*%s*thieves den$", ""):gsub("^%s+", ""):gsub("%s+$", "")
-        local cityNorm = NormKey(hubBaseCity)
-        if cityNorm ~= "" and (string.find(mapNorm, cityNorm, 1, true) or string.find(unitZoneNorm, cityNorm, 1, true)) then
-            inZone = true
-        end
-    end
-
-    if not inZone then
-        local aliases = self.ZONE_ESO_ALIASES and self.ZONE_ESO_ALIASES[string.upper(hub.zone or "")] or { hub.zone or "" }
-        for _, al in ipairs(aliases) do
-            local aNorm = NormKey(al)
-            if aNorm ~= "" and (mapNorm == aNorm or unitZoneNorm == aNorm or string.find(mapNorm, aNorm, 1, true) or string.find(unitZoneNorm, aNorm, 1, true)) then
-                inZone = true
-                break
-            end
-        end
-    end
-
-    if curZoneId ~= 0 or curMapId ~= 0 then
-        self._speedrunZoneMatchCache = {
-            zoneId = curZoneId,
-            mapId = curMapId,
-            hubKey = hubKey,
-            inZone = inZone,
-            isInsideRefuge = isInsideRefuge,
-        }
-    end
-    return inZone, isInsideRefuge
-end
-
-function FR:ResolveSpeedrunGpsTarget(hub)
-    if not hub then return nil end
-    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
-    if GetUnitRawWorldPosition then
-        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
-    elseif GetUnitWorldPosition then
-        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
-    end
-    local px, py = 0, 0
-    if GetMapPlayerPosition then
-        px, py = GetMapPlayerPosition("player")
-    end
-    px = tonumber(px) or 0
-    py = tonumber(py) or 0
-
-    local inZone, isInsideRefuge = IsPlayerInsideHubZoneOrRefuge(self, hub, curZoneId)
-    if not inZone then
-        return { inZone = false, label = hub.city or "Out of Zone" }
-    end
-
-    local pinCache = RefreshCurrentMapPinCache(self)
-    local candidates = hub.candidates or {}
-
-    -- Priority 1: If target hub is an Outlaws Refuge and player is still overland outside, guide to closest Refuge door
-    if hub.isOutlaw and not isInsideRefuge and #(pinCache.refugePins or {}) > 0 then
-        local bestPin, bestDist = nil, 999
-        for _, pin in ipairs(pinCache.refugePins) do
-            local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
-            if d < bestDist then
-                bestDist = d
-                bestPin = pin
-            end
-        end
-        if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                isRefugeDoor = true,
-                label = "Refuge Door",
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
-        end
-    end
-
-    -- Priority 2: Exact learned / baked static 3D world coords in the current zone (meters + elevation + 3D world beacon)
-    if curZoneId and curZoneId > 0 then
-        local bestCand, bestWc, bestDistCm = nil, nil, 1e18
-        for _, cand in ipairs(candidates) do
-            local wc = self:GetKioskWorldCoord(cand.trader)
-            if wc and wc.z == curZoneId and wc.wx and wc.wz then
-                local dx = pwx - wc.wx
-                local dz = pwz - wc.wz
-                local dy = pwy - (wc.wy or pwy)
-                local distSq = dx * dx + dy * dy + dz * dz
-                if distSq < bestDistCm then
-                    bestDistCm = distSq
-                    bestCand = cand
-                    bestWc = wc
-                end
-            end
-        end
-        if bestCand and bestWc then
-            return {
-                inZone = true,
-                mode = "3d",
-                label = bestCand.trader,
-                isVacant = bestCand.isConfirmedOpen == true,
-                wx = bestWc.wx,
-                wy = bestWc.wy or pwy,
-                wz = bestWc.wz,
-                pwx = pwx,
-                pwy = pwy,
-                pwz = pwz,
-                curZoneId = curZoneId,
-            }
-        end
-    end
-
-    -- Priority 3: Live native ESO map pins for any candidate stall on current map
-    if pinCache.kioskByTrader then
-        local bestCand, bestPin, bestDist = nil, nil, 999
-        for _, cand in ipairs(candidates) do
-            local pin = pinCache.kioskByTrader[string.lower(cand.trader or "")]
-            if pin then
-                local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
-                if d < bestDist then
-                    bestDist = d
-                    bestCand = cand
-                    bestPin = pin
-                end
-            end
-        end
-        if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                label = (bestCand and bestCand.trader) or bestPin.trader,
-                isVacant = bestCand and bestCand.isConfirmedOpen == true,
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
-        end
-    end
-
-    -- Priority 4: SavedVars / Static / Server KioskCoords 2D map coordinates (strictly mapId-guarded)
-    local localKiosks = (self.savedVars and self.savedVars.kiosks) or {}
-    local serverCoords = self.KioskCoords or {}
-    local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
-    local bestCand, bestX, bestY, bestDist = nil, nil, nil, 999
-    for _, cand in ipairs(candidates) do
-        local wc = self:GetKioskWorldCoord(cand.trader)
-        local sx, sy = 0, 0
-        local allowSaved = true
-        local wcMapId = wc and tonumber(wc.mapId) or 0
-        if wc and wc.mx and wc.mx > 0 and wc.my and wc.my > 0 then
-            if curMapId > 0 and wcMapId > 0 and wcMapId == curMapId then
-                sx, sy = wc.mx, wc.my
-            elseif curMapId == 0 and wcMapId == 0 then
-                sx, sy = wc.mx, wc.my
-            else
-                -- Stall belongs to a different mapId (e.g. city sub-map vs overland) — never project mismatched 2D coords
-                allowSaved = false
-            end
-        else
-            local lk = localKiosks[cand.trader]
-            local sc = serverCoords[cand.trader]
-            sx = tonumber((lk and lk.x) or (sc and sc.x)) or 0
-            sy = tonumber((lk and lk.y) or (sc and sc.y)) or 0
-            if hub.isOutlaw and not isInsideRefuge then
-                allowSaved = false
-            end
-        end
-        if allowSaved and sx > 0 and sx <= 1 and sy > 0 and sy <= 1 then
-            local d = ((px - sx)^2 + (py - sy)^2)^0.5
-            if d < bestDist then
-                bestDist = d
-                bestCand = cand
-                bestX = sx
-                bestY = sy
-            end
-        end
-    end
-    if bestX and bestY then
-        return {
-            inZone = true,
-            mode = "2d",
-            label = (bestCand and bestCand.trader) or hub.city,
-            isVacant = bestCand and bestCand.isConfirmedOpen == true,
-            tx = bestX,
-            ty = bestY,
-            px = px,
-            py = py,
-        }
-    end
-
-    -- Priority 5: Any generic guild kiosk pin on current map
-    if #(pinCache.genericKioskPins or {}) > 0 and (not hub.isOutlaw or isInsideRefuge) then
-        local bestPin, bestDist = nil, 999
-        for _, pin in ipairs(pinCache.genericKioskPins) do
-            local d = ((px - pin.x)^2 + (py - pin.y)^2)^0.5
-            if d < bestDist then
-                bestDist = d
-                bestPin = pin
-            end
-        end
-        if bestPin then
-            return {
-                inZone = true,
-                mode = "2d",
-                label = (hub.city or "Town") .. " Stalls",
-                tx = bestPin.x,
-                ty = bestPin.y,
-                px = px,
-                py = py,
-            }
-        end
-    end
-
-    return { inZone = true, noCoords = true, label = "Scan Map/Zone" }
 end
 
 local function TruncateGpsLabel(str, maxLen)
@@ -2962,7 +2631,6 @@ end
 
 function FR:StartSpeedrunGPSLoop()
     self._wayfinderGpsLastState = nil
-    self._speedrunZoneMatchCache = nil
     EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
     if (self.wayfinderMode or "status") == "status" then return end
     if self._inCombatHudHidden or (IsUnitInCombat and IsUnitInCombat("player")) then
@@ -2981,7 +2649,6 @@ end
 
 function FR:StopSpeedrunGPSLoop()
     self._wayfinderGpsLastState = nil
-    self._speedrunZoneMatchCache = nil
     EVENT_MANAGER:UnregisterForUpdate("FissalRelay_SpeedrunGPS")
     if self.HideWayfinder3DNav then
         self:HideWayfinder3DNav()
@@ -3296,16 +2963,7 @@ function FR:InitializeSpeedrunEngine()
             if self.ClearTeleportInFlightLock then
                 self:ClearTeleportInFlightLock()
             end
-            self._speedrunMapPinCache = nil
             if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
-        end)
-    end
-    if CALLBACK_MANAGER and CALLBACK_MANAGER.RegisterCallback then
-        CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function()
-            self._speedrunMapPinCache = nil
-            if self._speedrunHudEnabled and self.UpdateWayfinderGPS then
-                self:UpdateWayfinderGPS()
-            end
         end)
     end
 end

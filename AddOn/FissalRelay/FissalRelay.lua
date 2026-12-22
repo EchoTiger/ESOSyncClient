@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.1.1"
+FR.version = "2.2.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -30,7 +30,7 @@ end
 local DEFAULT_SAVED_VARS = {
     version = 3,
     historyDepthDays = 15,
-    svDietVersion = 1,
+    svDietVersion = 0,
     lastSeenEventId = {},
     lastLinkedEventTs = {},
     sales = {},
@@ -45,7 +45,7 @@ local DEFAULT_SAVED_VARS = {
         guildSettings = {},
         autoSendWhenMailOpen = false,
         initialized = false,
-        mailDelay = 2500,
+        mailDelay = 3200,
     },
     audit = {
         schemaVersion = 3,
@@ -764,13 +764,13 @@ function FR:AddKioskBid(event, guildId)
     local amount = info.amount or 0
     local kioskName = info.kioskName or "Unknown Kiosk"
 
-    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, trade week, and amount
+    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, and trade week (even if amount was raised)
     if not tostring(eventIdStr):find("^active_") then
         local evWeek = self:GetTuesdayTradeWeek(eventTime)
         for k, existingBid in pairs(self.savedVars.staff.bids) do
             if tostring(k):find("^active_")
+                and type(existingBid) == "table"
                 and existingBid.guildId == guildId
-                and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0)
                 and KioskNamesMatch(existingBid.kioskName, kioskName)
                 and self:GetTuesdayTradeWeek(tonumber(existingBid.timestamp) or eventTime) == evWeek
             then
@@ -887,13 +887,13 @@ function FR:AddKioskPurchase(event, guildId)
     local amount = info.amount or 0
     local kioskName = info.kioskName or "Unknown Kiosk"
 
-    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, trade week, and amount
+    -- Remove any synthetic "active_*" bid entry matching the same guildId, kioskName, and trade week (even if amount was raised)
     if not tostring(eventIdStr):find("^active_") then
         local evWeek = self:GetTuesdayTradeWeek(eventTime)
         for k, existingBid in pairs(self.savedVars.staff.bids) do
             if tostring(k):find("^active_")
+                and type(existingBid) == "table"
                 and existingBid.guildId == guildId
-                and (tonumber(existingBid.amount) or 0) == (tonumber(amount) or 0)
                 and KioskNamesMatch(existingBid.kioskName, kioskName)
                 and self:GetTuesdayTradeWeek(tonumber(existingBid.timestamp) or eventTime) == evWeek
             then
@@ -1022,7 +1022,7 @@ function FR:PruneExpiredData(isManual)
     local prunedSalesGold = 0
 
     for id, sale in pairs(self.savedVars.sales) do
-        local ts = tonumber(sale.timestamp)
+        local ts = tonumber(sale and sale.timestamp)
         if ts and ts < cutoff then
             prunedSalesGold = prunedSalesGold + (tonumber(sale.price) or 0)
             self.savedVars.sales[id] = nil
@@ -1676,7 +1676,7 @@ function FR:GetMemberDetailedSales(guildId, memberName)
             if sale.seller then
                 local sName = string.gsub(string.lower(sale.seller), "^@", "")
                 if sName == clean then
-                    local ts = tonumber(sale.timestamp) or 0
+                    local ts = tonumber(sale and sale.timestamp) or 0
                     local price = tonumber(sale.price) or 0
                     totalCount = totalCount + 1
                     totalGold = totalGold + price
@@ -1906,10 +1906,14 @@ function FR:FixLibHistoire()
                 local lastEvent = self:GetEvent(lastIndex)
                 if not firstEvent or not lastEvent then return nil, nil end
 
-                local firstEventId = firstEvent:GetEventId()
-                local lastEventId = lastEvent:GetEventId()
-                if eventId == firstEventId then return firstEventId, firstIndex end
-                if eventId == lastEventId then return lastEventId, lastIndex end
+                local firstEventId = tonumber(firstEvent:GetEventId())
+                local lastEventId = tonumber(lastEvent:GetEventId())
+                local numEventId = tonumber(eventId)
+                if not (firstEventId and lastEventId and numEventId) then
+                    return nil, nil
+                end
+                if numEventId == firstEventId then return firstEvent:GetEventId(), firstIndex end
+                if numEventId == lastEventId then return lastEvent:GetEventId(), lastIndex end
 
                 if lastIndex - firstIndex < 2 then
                     return nil, nil
@@ -1918,39 +1922,40 @@ function FR:FixLibHistoire()
                 local isDescending = (firstEventId > lastEventId)
                 local distanceFromFirst
                 if isDescending then
-                    if eventId > firstEventId or eventId < lastEventId then
+                    if numEventId > firstEventId or numEventId < lastEventId then
                         return nil, nil
                     end
                     local span = firstEventId - lastEventId
-                    distanceFromFirst = (span ~= 0) and ((firstEventId - eventId) / span) or 0.5
+                    distanceFromFirst = (span ~= 0) and ((firstEventId - numEventId) / span) or 0.5
                 else
-                    if eventId < firstEventId or eventId > lastEventId then
+                    if numEventId < firstEventId or numEventId > lastEventId then
                         return nil, nil
                     end
                     local span = lastEventId - firstEventId
-                    distanceFromFirst = (span ~= 0) and ((eventId - firstEventId) / span) or 0.5
+                    distanceFromFirst = (span ~= 0) and ((numEventId - firstEventId) / span) or 0.5
                 end
 
                 local index = firstIndex + math.floor(distanceFromFirst * (lastIndex - firstIndex))
-                if index <= firstIndex or index >= lastIndex then
+                if not (index > firstIndex and index < lastIndex) then
                     index = firstIndex + math.floor(0.5 * (lastIndex - firstIndex))
                 end
 
                 local event = self:GetEvent(index)
                 if not event then return nil, nil end
-                local foundEventId = event:GetEventId()
-                if eventId == foundEventId then
-                    return foundEventId, index
+                local foundEventId = tonumber(event:GetEventId())
+                if not foundEventId then return nil, nil end
+                if numEventId == foundEventId then
+                    return event:GetEventId(), index
                 end
 
                 if isDescending then
-                    if eventId > foundEventId then
+                    if numEventId > foundEventId then
                         return self:SearchEventIdInInterval(eventId, firstIndex, index)
                     else
                         return self:SearchEventIdInInterval(eventId, index, lastIndex)
                     end
                 else
-                    if eventId > foundEventId then
+                    if numEventId > foundEventId then
                         return self:SearchEventIdInInterval(eventId, index, lastIndex)
                     else
                         return self:SearchEventIdInInterval(eventId, firstIndex, index)
@@ -2180,7 +2185,7 @@ function FR:GetBumpTelemetryDetails()
 
         if self.savedVars and self.savedVars.sales then
             for _, sale in pairs(self.savedVars.sales) do
-                local ts = tonumber(sale.timestamp)
+                local ts = tonumber(sale and sale.timestamp)
                 local gId = sale.guildId
                 if ts and gId then
                     local price = tonumber(sale.price) or 0
@@ -3934,8 +3939,16 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal audit              - Open Inactivity & Dues Auditor table.")
         PrintChat("/fissal bids               - Open Kiosk Recon & Bids Vault.")
         PrintChat("/fissal bidplan (or /fr bidtrail) - Open In-Game Bid Planner & Auto-Bid Navigator.")
+        PrintChat("/fissal bidnav [port]       - Activate Bid Trail HUD (optional auto-port to next stop).")
+        PrintChat("/fissal bidimport          - Open FBP1/CSV Bid Plan import modal.")
+        PrintChat("/fissal loadbids           - Load synced FissalRelay_BidPlan.lua manifest.")
         PrintChat("/fissal traders (or /fr zonenav)  - Quick-Nav 3D trail to current zone's Town / Overland / Outlaw traders.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
+        PrintChat("/fissal probe              - Run Guild ID probe pass only (no Guild Finder sweep).")
+        PrintChat("/fissal navlearn           - Toggle Nav3D Mapping Mode (Visit #1 coords & corridor learning).")
+        PrintChat("/fissal exportnav          - Open copy-paste modal to export learned Nav3D corridors.")
+        PrintChat("/fissal navclear [all]     - Clear learned Nav3D corridors for current hub or all hubs.")
+        PrintChat("/fissal navstats           - Show learned & baked Nav3D corridor counts.")
         PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
         PrintChat("/fissal vacant (or /fr empty)  - Report confirmed post-flip empty stalls & guilds that claimed them.")
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
@@ -3993,7 +4006,7 @@ function FR:HandleSlashCommand(arg)
             if SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
                 SetGameCameraUIMode(true)
             end
-            self:ShowZoneTradersMenu(self.hud or GuiRoot)
+            self:ShowZoneTradersMenu((self.hud and not self.hud:IsHidden()) and self.hud or GuiRoot)
         else
             PrintChat("Zone Traders Quick-Nav module not ready.")
         end
@@ -4378,6 +4391,12 @@ local function OnOpenTradingHouse(eventCode)
     if FR:RecordKioskObservation() then
         FR._kioskRecordedThisVisit = true
     end
+    if FR.OnNavCorridorKioskInteract and FR._navRecorder and FR._navRecorder.active then
+        local npc = (GetUnitName and GetUnitName("interact")) or ""
+        if npc ~= "" then
+            FR:OnNavCorridorKioskInteract(npc)
+        end
+    end
 end
 
 local function OnCloseTradingHouse(eventCode)
@@ -4614,8 +4633,11 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.preferredHubPorts then FR.savedVars.preferredHubPorts = {} end
     if not FR.savedVars.kioskWorldCoords then FR.savedVars.kioskWorldCoords = {} end
 
-    -- One-time v1.10.0 SavedVariables Diet Migration (37.7 MB -> ~6 MB)
-    if (tonumber(FR.savedVars.svDietVersion) or 0) < 1 then
+    -- One-time v2.2.0 SavedVariables Diet Migration (uses rawget so DEFAULT_SAVED_VARS.__index never shadows existing accounts)
+    -- CRITICAL: Keep ZO_SavedVars:NewAccountWide API version at 3 so ESO never wipes existing SavedVariables!
+    local rawDietVer = tonumber(rawget(FR.savedVars, "svDietVersion")) or 0
+    local didDietMigration = false
+    if rawDietVer < 2 then
         if tonumber(FR.savedVars.historyDepthDays) == 30 or FR.savedVars.historyDepthDays == nil then
             FR.savedVars.historyDepthDays = 15
         end
@@ -4642,8 +4664,9 @@ local function OnAddOnLoaded(eventCode, addOnName)
                 end
             end
         end
-        FR.savedVars.svDietVersion = 1
+        FR.savedVars.svDietVersion = 2
         FR._svDirty = true
+        didDietMigration = true
     end
     if not FR.savedVars.autoWelcome then
         FR.savedVars.autoWelcome = {
@@ -4652,7 +4675,7 @@ local function OnAddOnLoaded(eventCode, addOnName)
             guildSettings = {},
             autoSendWhenMailOpen = false,
             initialized = false,
-            mailDelay = 2500,
+            mailDelay = 3200,
         }
     end
     if FR.ReconcileOfficialStaffConfig then
@@ -4722,6 +4745,11 @@ local function OnAddOnLoaded(eventCode, addOnName)
                 FR:BeginRebuild("deposits")
             end
         end, 3000)
+    end
+
+    if didDietMigration and FR.PruneExpiredData then
+        FR:PruneExpiredData(false)
+        FR.lastPruneTime = GetTimeStamp()
     end
 
     -- Schedule background shadow reconciliation at 60s post-login
