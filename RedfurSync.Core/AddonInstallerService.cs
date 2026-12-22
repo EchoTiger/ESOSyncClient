@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "2.2.0";
-        public const int LatestAddonVersionCode = 22000;
+        public const string LatestAddonVersion = "2.3.0";
+        public const int LatestAddonVersionCode = 23000;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -1306,13 +1306,24 @@ namespace RedfurSync
 
         public static async Task<bool> SyncRaffleManifestAsync(UploadService uploader, string? esoLiveDir = null, Action<string>? log = null, CancellationToken cancellationToken = default)
         {
+            var (ok, _) = await SyncRaffleManifestWithResultAsync(uploader, esoLiveDir, log, null, cancellationToken).ConfigureAwait(false);
+            return ok;
+        }
+
+        public static async Task<(bool ok, bool changed)> SyncRaffleManifestWithResultAsync(
+            UploadService uploader,
+            string? esoLiveDir = null,
+            Action<string>? log = null,
+            Func<bool>? isEsoRunningOverride = null,
+            CancellationToken cancellationToken = default)
+        {
             try
             {
                 var liveDir = !string.IsNullOrWhiteSpace(esoLiveDir) ? esoLiveDir : FindEsoLiveDirectory();
                 if (string.IsNullOrWhiteSpace(liveDir))
                 {
                     log?.Invoke("[Raffle Sync] ESO live directory not found.");
-                    return false;
+                    return (false, false);
                 }
 
                 var addonDir = Path.Combine(liveDir, "AddOns", AddonDirectoryName);
@@ -1323,24 +1334,24 @@ namespace RedfurSync
 
                 var manifestFilePath = Path.Combine(addonDir, "FissalRelay_RaffleData.lua");
 
-                var (ok, luaContent, weekLabel, _, expectedHash, signature, err) = await uploader.FetchLatestRaffleManifestAsync(cancellationToken);
+                var (ok, luaContent, weekLabel, _, expectedHash, signature, err) = await uploader.FetchLatestRaffleManifestAsync(cancellationToken).ConfigureAwait(false);
                 if (!ok || string.IsNullOrWhiteSpace(luaContent))
                 {
                     log?.Invoke($"[Raffle Sync] Could not fetch raffle manifest: {err ?? "Empty payload"}");
-                    return false;
+                    return (false, false);
                 }
 
                 if (!luaContent.Contains("FR.OfficialRaffleLedger", StringComparison.Ordinal))
                 {
                     log?.Invoke("[Raffle Sync] Rejected raffle manifest: unexpected payload structure.");
-                    return false;
+                    return (false, false);
                 }
 
                 // Fail closed: require SHA-256 digest on every manifest payload
                 if (string.IsNullOrWhiteSpace(expectedHash))
                 {
                     log?.Invoke("[Raffle Sync] Rejected raffle manifest: missing required SHA-256 hash.");
-                    return false;
+                    return (false, false);
                 }
 
                 var payloadBytes = Encoding.UTF8.GetBytes(luaContent);
@@ -1348,7 +1359,7 @@ namespace RedfurSync
                 if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     log?.Invoke("[Raffle Sync] Rejected raffle manifest: SHA-256 digest mismatch.");
-                    return false;
+                    return (false, false);
                 }
 
                 if (!string.IsNullOrWhiteSpace(signature))
@@ -1357,24 +1368,24 @@ namespace RedfurSync
                     if (!sigOk)
                     {
                         log?.Invoke($"[Raffle Sync] Rejected raffle manifest: {sigErr}");
-                        return false;
+                        return (false, false);
                     }
                 }
 
+                luaContent = luaContent.TrimStart('\uFEFF');
                 if (File.Exists(manifestFilePath))
                 {
-                    luaContent = luaContent.TrimStart('\uFEFF');
-                    var existingContent = (await File.ReadAllTextAsync(manifestFilePath, cancellationToken)).TrimStart('\uFEFF');
+                    var existingContent = (await File.ReadAllTextAsync(manifestFilePath, cancellationToken).ConfigureAwait(false)).TrimStart('\uFEFF');
                     if (string.Equals(existingContent.Trim(), luaContent.Trim(), StringComparison.Ordinal))
                     {
-                        return true;
+                        return (true, false);
                     }
                 }
 
                 var tmpPath = manifestFilePath + $".{Guid.NewGuid():N}.tmp";
                 try
                 {
-                    await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+                    await File.WriteAllTextAsync(tmpPath, luaContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
                     File.Move(tmpPath, manifestFilePath, overwrite: true);
                 }
                 finally
@@ -1383,12 +1394,17 @@ namespace RedfurSync
                 }
 
                 log?.Invoke($"[Raffle Sync] ✓ Updated in-game raffle manifest ({weekLabel ?? "latest"}) at {manifestFilePath}");
-                return true;
+                bool esoActive = isEsoRunningOverride != null ? isEsoRunningOverride() : IsEsoRunning();
+                if (esoActive)
+                {
+                    log?.Invoke($"[Raffle Sync] New raffle draw synced ({weekLabel ?? "latest"}) — run /reloadui in ESO to load winners!");
+                }
+                return (true, true);
             }
             catch (Exception ex)
             {
                 log?.Invoke($"[Raffle Sync] Error updating manifest: {ex.Message}");
-                return false;
+                return (false, false);
             }
         }
 
@@ -1502,10 +1518,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.2.0|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.3.0|r
 ## Author: Echo & Fissal
-## Version: 2.2.0
-## AddOnVersion: 22000
+## Version: 2.3.0
+## AddOnVersion: 23000
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

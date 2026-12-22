@@ -1778,7 +1778,9 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
 
     local tp = stop.teleport or {}
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
-    hud.routeLbl:SetText(string.format("Port: %s%s", tp.label or "None", costTag))
+    local pathStatus = (stop.hubKey and self.GetHubPathingStatus) and self:GetHubPathingStatus(stop.hubKey) or nil
+    local pathBadge = (pathStatus and pathStatus.shortBadge and pathStatus.shortBadge ~= "") and ("  " .. pathStatus.shortBadge) or ""
+    hud.routeLbl:SetText(string.format("Port: %s%s%s", tp.label or "None", costTag, pathBadge))
     hud.hintLbl:SetText((stop.notes and stop.notes ~= "" and stop.notes) or tp.hint or "Follow glowing 3D chevrons straight to stall")
 
     local canPort = (tp.kind ~= nil and tp.kind ~= "locked")

@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.2.0"
+FR.version = "2.3.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -76,6 +76,7 @@ local DEFAULT_SAVED_VARS = {
         autoRosterSnapshotOnLogin = true,
         autoSweepKiosksOnReset = true,
         announceKioskRecon = true,
+        navAutoClearOnArrival = false,
         showHud = false,
         showHudConfigured = false,
         hudCollapsed = false,
@@ -2842,6 +2843,64 @@ function FR:SetGuildBumpSelected(guildId, isSelected)
     self.savedVars.settings.bumpGuilds[guildId] = isSelected
 end
 
+local BUMP_LOCK_DIALOG_NAME = "FISSAL_TTC_BUMP_LOCK_DIALOG"
+
+function FR:EnsureBumpLockDialogRegistered()
+    if self._bumpLockDialogRegistered or not ZO_Dialogs_RegisterCustomDialog then return end
+    self._bumpLockDialogRegistered = true
+    ZO_Dialogs_RegisterCustomDialog(BUMP_LOCK_DIALOG_NAME, {
+        title = { text = "Fissal TTC Bumper — Alt-Tab Safe Lock" },
+        mainText = { text = "<<1>>" },
+        canQueue = false,
+        mustChoose = true,
+        allowShowOnDialogOverlay = true,
+        buttons = {
+            {
+                text = "Cancel Bump",
+                keybind = false,
+                callback = function()
+                    FR:CancelBump("Canceled from lock dialog")
+                end,
+            },
+        },
+    })
+end
+
+function FR:ShowBumpLockDialog(statusLine)
+    if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.bumperBorderlessMode == false then
+        return
+    end
+    if not ZO_Dialogs_ShowDialog then return end
+    self:EnsureBumpLockDialogRegistered()
+    local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan — watch progress above.)|r",
+        tostring(statusLine or "Preparing guild store bump..."))
+    if ZO_Dialogs_IsShowing and ZO_Dialogs_IsShowing(BUMP_LOCK_DIALOG_NAME) then
+        self:UpdateBumpLockDialog(statusLine)
+    else
+        pcall(ZO_Dialogs_ShowDialog, BUMP_LOCK_DIALOG_NAME, nil, { mainTextParams = { msg } })
+    end
+end
+
+function FR:UpdateBumpLockDialog(statusLine)
+    if not ZO_Dialogs_FindDialog or not ZO_Dialogs_IsShowing or not ZO_Dialogs_IsShowing(BUMP_LOCK_DIALOG_NAME) then
+        return
+    end
+    local dialog = ZO_Dialogs_FindDialog(BUMP_LOCK_DIALOG_NAME)
+    if not dialog then return end
+    local textCtrl = dialog.GetNamedChild and (dialog:GetNamedChild("Text") or dialog:GetNamedChild("MainText")) or nil
+    if textCtrl and textCtrl.SetText then
+        local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan — watch progress above.)|r",
+            tostring(statusLine or "Scanning guild store..."))
+        textCtrl:SetText(msg)
+    end
+end
+
+function FR:HideBumpLockDialog()
+    if ZO_Dialogs_ReleaseDialog then
+        pcall(ZO_Dialogs_ReleaseDialog, BUMP_LOCK_DIALOG_NAME, false)
+    end
+end
+
 function FR:EnsureBorderlessForBump()
     if not self.savedVars or not self.savedVars.settings then return false end
     if self.savedVars.settings.bumperBorderlessMode == false then return false end
@@ -3011,12 +3070,14 @@ function FR:StartBump()
 
     PrintChat(string.format("Beginning TTC Bump across %s guild(s)...", ColorText(tostring(#queue), "00FFCC")))
     if self.UpdateBumperUI then self:UpdateBumperUI() end
+    self:ShowBumpLockDialog(string.format("Starting TTC Bump across %d guild(s)...", #queue))
     self:StartBumperTicker()
     self:StepNextBumpGuild()
 end
 
 function FR:CancelBump(reason)
     self:StopBumperTicker()
+    self:HideBumpLockDialog()
     self._bumperReloadToken = (self._bumperReloadToken or 0) + 1
     if self.isBumping or self.isWaitingForLibHistoireReload then
         self.isBumping = false
@@ -3095,6 +3156,7 @@ function FR:TriggerBumperAutoReload()
             return
         end
         self.isWaitingForLibHistoireReload = false
+        self:HideBumpLockDialog()
         self:RestoreDisplayModeAfterBump()
         PrintChat("|c59E08AReloading UI|r to upload fresh TTC listings...")
         ReloadUI()
@@ -3155,6 +3217,7 @@ function FR:TriggerBumperAutoReload()
             if self.UpdateBumperUI then
                 self:UpdateBumperUI(string.format("|cFF9900Waiting for LibHistoire (%ds elapsed)...|r", elapsed))
             end
+            self:UpdateBumpLockDialog(string.format("Bump complete — waiting for LibHistoire (%ds elapsed)...", elapsed))
             zo_callLater(CheckLHPoll, 1500)
         end
     end
@@ -3185,8 +3248,10 @@ function FR:StepNextBumpGuild()
 
         local isAutoReload = self.savedVars and self.savedVars.settings and self.savedVars.settings.bumperAutoReload
         if isAutoReload then
+            self:UpdateBumpLockDialog("All guilds bumped — preparing safe UI reload...")
             self:TriggerBumperAutoReload()
         else
+            self:HideBumpLockDialog()
             self:RestoreDisplayModeAfterBump()
             if self.UpdateBumperUI then self:UpdateBumperUI("|c59E08ABump Complete!|r") end
             PrintChat("Hit [ReloadUI] to upload fresh listings to TamrielTradeCentre.")
@@ -3202,6 +3267,8 @@ function FR:StepNextBumpGuild()
     PrintChat(string.format("[%d/%d] Switching store to %s...",
         self.currentBumpIndex, #self.bumpQueue, ColorText(entry.name, "00FFCC")))
     if self.UpdateBumperUI then self:UpdateBumperUI() end
+    self:UpdateBumpLockDialog(string.format("[%d/%d] Switching store to %s...",
+        self.currentBumpIndex, #self.bumpQueue, entry.name))
 
     SelectTradingHouseGuildId(entry.id)
 
@@ -3241,6 +3308,9 @@ function FR:OnTradingHouseSearchResultsForBump()
             self:UpdateBumperUI(string.format("Bumping %s: Page %d (%d items)...",
                 guildName, currentPage + 1, self.bumpItemsScannedInGuild))
         end
+        self:UpdateBumpLockDialog(string.format("[%d/%d] Bumping %s — Page %d (%d items scanned, %d total)",
+            self.currentBumpIndex, #self.bumpQueue, guildName, currentPage + 1,
+            self.bumpItemsScannedInGuild, self.bumpTotalItemsScanned))
 
         if hasMorePages then
             self.bumpCurrentPage = currentPage + 1
@@ -4009,6 +4079,15 @@ function FR:HandleSlashCommand(arg)
             self:ShowZoneTradersMenu((self.hud and not self.hud:IsHidden()) and self.hud or GuiRoot)
         else
             PrintChat("Zone Traders Quick-Nav module not ready.")
+        end
+    elseif cmd == "autoclear" then
+        if self.savedVars and self.savedVars.settings then
+            local arg2 = string.lower(args[2] or "")
+            local nxt = (arg2 == "on" or arg2 == "1" or arg2 == "true") and true
+                or ((arg2 == "off" or arg2 == "0" or arg2 == "false") and false
+                or not (self.savedVars.settings.navAutoClearOnArrival == true))
+            self.savedVars.settings.navAutoClearOnArrival = nxt
+            PrintChat("Zone Nav Auto-Clear on Arrival: " .. (nxt and ColorText("ON", "59E08A") or ColorText("OFF", "888888")))
         end
     elseif cmd == "bidplan" or cmd == "bidplanner" or cmd == "bidtrail" or cmd == "planner" then
         if self.ToggleConsole and self.SelectConsoleTab then

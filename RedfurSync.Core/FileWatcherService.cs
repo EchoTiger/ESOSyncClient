@@ -1840,7 +1840,8 @@ namespace RedfurSync
             {
                 if (_disposed) return false;
                 var esoBase = WatchRootProvider();
-                var raffleOk = await AddonInstallerService.SyncRaffleManifestAsync(_uploader, esoBase, _onStatus, linked.Token).ConfigureAwait(false);
+                var (raffleOk, _) = await AddonInstallerService.SyncRaffleManifestWithResultAsync(
+                    _uploader, esoBase, _onStatus, IsEsoRunningProvider, linked.Token).ConfigureAwait(false);
                 try
                 {
                     await SyncBidPlanManifestAsync(linked.Token).ConfigureAwait(false);

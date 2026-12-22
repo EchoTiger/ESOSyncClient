@@ -2274,12 +2274,18 @@ function FR:RenderAuditorRows(keepScrollPos)
     end
 
     if self.auditStatLbl then
+        local scopePrefix = ""
+        if self.selectedGuildIndex == 0 then
+            local aGId = self:ResolveGuildId(0)
+            local aGName = (aGId and GetGuildName and GetGuildName(aGId)) or "Guild"
+            scopePrefix = string.format("|cFFAA00[Single-Guild: %s]|r  •  ", aGName)
+        end
         if not self.auditShieldActiveSellers and (self.auditStatusFilter or "all") ~= "met" then
-            self.auditStatLbl:SetText(string.format("|cFF5555⚠ Seller Shield OFF (Appear-Offline sellers listed)!|r Shown: |cFF5555%d|r | Excused: %d",
-                total, self.auditExcusedCount or 0))
+            self.auditStatLbl:SetText(string.format("%s|cFF5555⚠ Seller Shield OFF (Appear-Offline sellers listed)!|r Shown: |cFF5555%d|r | Excused: %d",
+                scopePrefix, total, self.auditExcusedCount or 0))
         else
-            self.auditStatLbl:SetText(string.format("Roster: %d | Flagged: |cFF5555%d|r | Shielded Active: |c59E08A%d|r | Excused: %d",
-                self.auditTotalMembers or 0, total, self.auditShieldedCount or 0, self.auditExcusedCount or 0))
+            self.auditStatLbl:SetText(string.format("%sRoster: %d | Flagged: |cFF5555%d|r | Shielded Active: |c59E08A%d|r | Excused: %d",
+                scopePrefix, self.auditTotalMembers or 0, total, self.auditShieldedCount or 0, self.auditExcusedCount or 0))
         end
     end
 end

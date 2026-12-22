@@ -964,22 +964,42 @@ function FR:BuildBidsReconUI(parent)
 
     local srHudBtn = wm:CreateControl("$(parent)_SrMiniHud", speedrunFilterBar, CT_BUTTON)
     srHudBtn:SetAnchor(RIGHT, speedrunFilterBar, RIGHT, 0, 0)
-    srHudBtn:SetDimensions(82, 22)
+    srHudBtn:SetDimensions(104, 22)
     srHudBtn:SetFont("ZoFontGameBold")
-    srHudBtn:SetText("Mini HUD")
+    srHudBtn:SetText("Mini HUD: OFF")
     self:StyleTactileButton(srHudBtn, {
-        normalBg = { 0.04, 0.14, 0.12, 0.92 },
-        hoverBg = { 0.06, 0.22, 0.18, 0.98 },
-        normalEdge = { 0.15, 0.80, 0.55, 0.85 },
+        normalBg = { 0.06, 0.07, 0.10, 0.90 },
+        hoverBg = { 0.09, 0.14, 0.16, 0.98 },
+        normalEdge = { 0.35, 0.38, 0.44, 0.75 },
         hoverEdge = { 0.30, 1.0, 0.70, 1.0 },
-        normalTextColor = { 0.35, 1.0, 0.65, 1 },
+        normalTextColor = { 0.72, 0.76, 0.80, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
-        tooltipTitle = "Toggle Floating Speedrun HUD",
-        tooltipText = "Show a compact draggable sprint overlay that stays open while porting and riding between stalls.",
+        tooltipTitle = "Toggle Floating Wayfinder / Mini HUD",
+        tooltipText = function()
+            local isOn = (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHud == true)
+                and (self.wayfinderMode ~= nil and self.wayfinderMode ~= "status")
+            local consoleOpen = (self.consoleWindow and not self.consoleWindow:IsHidden()) == true
+            if isOn and consoleOpen then
+                return "|c59E08AStatus: ENABLED|r (temporarily hidden while Command Console is open).\n• Left-click: Turn OFF.\n• Close Console to view immediately, or |c00FFCCRight-click|r to close Console & reveal HUD now."
+            elseif isOn then
+                return "|c59E08AStatus: ON|r — Visible outside Console.\n• Left-click: Hide Mini HUD."
+            end
+            return "|c888888Status: OFF|r\n• Left-click: Enable Mini HUD (appears as soon as Console closes).\n• |c00FFCCRight-click|r: Close Console & open Mini HUD immediately."
+        end,
     })
     srHudBtn:SetHandler("OnClicked", function()
         if self.ToggleSpeedrunHUD then
             self:ToggleSpeedrunHUD()
+        end
+    end)
+    srHudBtn:SetHandler("OnMouseUp", function(_, button, upInside)
+        if upInside and button == MOUSE_BUTTON_INDEX_RIGHT then
+            if self.ToggleSpeedrunHUD then
+                self:ToggleSpeedrunHUD(true)
+            end
+            if self.ToggleConsole then
+                self:ToggleConsole(false)
+            end
         end
     end)
     self.srMiniHudBtn = srHudBtn
@@ -1871,6 +1891,12 @@ function FR:BuildBidsReconUI(parent)
                         local costStr = (bp.teleport.cost and bp.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(bp.teleport.cost) .. "g") or "Free (0g)"
                         InformationTooltip:AddLine(string.format("• Best Port: %s |cAAAAAA[%s]|r", bp.teleport.label or "None", costStr), "ZoFontGameSmall")
                     end
+                    if bp.hubKey and self.GetHubPathingStatus then
+                        local ps = self:GetHubPathingStatus(bp.hubKey)
+                        if ps then
+                            InformationTooltip:AddLine(string.format("• 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
+                        end
+                    end
                     InformationTooltip:AddLine("• Right-click row for alternate ports or removal", "ZoFontGameSmall")
                 elseif control.speedrunData then
                     local h = control.speedrunData
@@ -1888,6 +1914,12 @@ function FR:BuildBidsReconUI(parent)
                         InformationTooltip:AddLine(string.format("• Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
                         if h.teleport.hint and h.teleport.hint ~= "" then
                             InformationTooltip:AddLine(string.format("  |c59E08A%s|r", h.teleport.hint), "ZoFontGameSmall")
+                        end
+                    end
+                    if h.hubKey and self.GetHubPathingStatus then
+                        local ps = self:GetHubPathingStatus(h.hubKey)
+                        if ps then
+                            InformationTooltip:AddLine(string.format("• 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
                         end
                     end
                     if h.altMethods and #h.altMethods > 1 then
@@ -2197,8 +2229,40 @@ function FR:UpdateReconSweepProgressBar()
     self.reconProgressFill:SetWidth(math.floor(trackW * pct))
 end
 
+function FR:UpdateMiniHudButtonState()
+    if not self.srMiniHudBtn then return end
+    local isOn = (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHud == true)
+        and (self.wayfinderMode ~= nil and self.wayfinderMode ~= "status")
+    if isOn then
+        self.srMiniHudBtn:SetText("Mini HUD: ON")
+        if self.UpdateTactileTheme then
+            self:UpdateTactileTheme(self.srMiniHudBtn, {
+                normalBg = { 0.04, 0.18, 0.13, 0.96 },
+                hoverBg = { 0.07, 0.26, 0.19, 1.0 },
+                normalEdge = { 0.22, 0.92, 0.58, 0.95 },
+                hoverEdge = { 0.40, 1.0, 0.72, 1.0 },
+                normalTextColor = { 0.42, 1.0, 0.68, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+            })
+        end
+    else
+        self.srMiniHudBtn:SetText("Mini HUD: OFF")
+        if self.UpdateTactileTheme then
+            self:UpdateTactileTheme(self.srMiniHudBtn, {
+                normalBg = { 0.06, 0.07, 0.10, 0.90 },
+                hoverBg = { 0.09, 0.14, 0.16, 0.98 },
+                normalEdge = { 0.35, 0.38, 0.44, 0.75 },
+                hoverEdge = { 0.30, 1.0, 0.70, 1.0 },
+                normalTextColor = { 0.72, 0.76, 0.80, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+            })
+        end
+    end
+end
+
 function FR:UpdateBidsUI()
     self:RefreshBidsGuildFilterBar()
+    if self.UpdateMiniHudButtonState then self:UpdateMiniHudButtonState() end
     local isBids = (self.bidsSubView == "bids")
     local isSpeedrun = (self.bidsSubView == "speedrun")
     local isBidPlan = (self.bidsSubView == "bidplan")

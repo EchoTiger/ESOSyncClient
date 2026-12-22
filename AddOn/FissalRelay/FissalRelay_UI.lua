@@ -1114,13 +1114,19 @@ function FR:ToggleHUD(show)
                     self:UpdateWayfinderHUD()
                 end
             end
-            self.PrintChat("Unified Fissal HUD |c00FF00shown|r. Drag anywhere to reposition.")
+            if self.consoleWindow and not self.consoleWindow:IsHidden() then
+                self.PrintChat("Unified Fissal HUD |c00FF00enabled|r (will appear automatically when Command Console closes).")
+            else
+                self.PrintChat("Unified Fissal HUD |c00FF00shown|r. Drag anywhere to reposition.")
+            end
+            if self.UpdateMiniHudButtonState then self:UpdateMiniHudButtonState() end
         else
             self._speedrunHudEnabled = false
             if self.StopSpeedrunGPSLoop then self:StopSpeedrunGPSLoop() end
             if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
             self:RefreshUnifiedHudFragment()
             self.PrintChat("Unified Fissal HUD |cFF5555hidden|r. (Type /fissal ui to restore)")
+            if self.UpdateMiniHudButtonState then self:UpdateMiniHudButtonState() end
         end
     end
 end
@@ -1418,7 +1424,7 @@ function FR:CreateBumperUI()
     self.bumperWaitLHCheck = wlhCheck
     self.bumperWaitLHLbl = wlhLbl
 
-    -- 14B. Alt-Tab Safe Mode (Borderless Fullscreen) Checkbox Row
+    -- 14B. Alt-Tab Safe Mode (UI Lock + Borderless) Checkbox Row
     local borderlessRow = wm:CreateControl("$(parent)_BorderlessRow", bumper, CT_CONTROL)
     borderlessRow:SetAnchor(TOPLEFT, bumper, TOPLEFT, 10, 243)
     borderlessRow:SetDimensions(300, 20)
@@ -1433,7 +1439,7 @@ function FR:CreateBumperUI()
     local blLbl = wm:CreateControl("$(parent)_Lbl", borderlessRow, CT_LABEL)
     blLbl:SetAnchor(LEFT, blCheck, RIGHT, 6, 0)
     blLbl:SetFont("ZoFontGameSmall")
-    blLbl:SetText("Alt-Tab Safe Mode (Borderless)")
+    blLbl:SetText("Alt-Tab Safe Mode (UI Lock + Borderless)")
 
     local function ToggleBorderlessMode()
         local cur = (self.savedVars.settings.bumperBorderlessMode ~= false)
@@ -1454,7 +1460,7 @@ function FR:CreateBumperUI()
     end)
     borderlessRow:SetHandler("OnMouseEnter", function(c)
         InitializeTooltip(InformationTooltip, c, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Automatically switches ESO from Exclusive Fullscreen to Borderless Windowed Fullscreen when bumping so you can freely Alt-Tab without display lockups or stalled page scans.")
+        SetTooltipText(InformationTooltip, "Locks ESO's interface with an Alt-absorbing modal dialog (just like TTC) so Alt+Tab never closes the Guild Store, and switches Exclusive Fullscreen to Borderless so scans keep running while tabbed out.")
     end)
     borderlessRow:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
@@ -1705,12 +1711,12 @@ function FR:UpdateBumperUI(customStatus)
         if isBorderless then
             self.bumperBorderlessCheck:SetText("|c00FFCC■|r")
             if self.bumperBorderlessLbl then
-                self.bumperBorderlessLbl:SetText("|c00FFCCAlt-Tab Safe Mode (Borderless)|r")
+                self.bumperBorderlessLbl:SetText("|c00FFCCAlt-Tab Safe Mode (UI Lock + Borderless)|r")
             end
         else
             self.bumperBorderlessCheck:SetText("|c555555□|r")
             if self.bumperBorderlessLbl then
-                self.bumperBorderlessLbl:SetText("|c888888Alt-Tab Safe Mode (Borderless)|r")
+                self.bumperBorderlessLbl:SetText("|c888888Alt-Tab Safe Mode (UI Lock + Borderless)|r")
             end
         end
     end
@@ -1952,8 +1958,8 @@ function FR:CreateSettingsMenu()
         },
         {
             type = "checkbox",
-            name = "Alt-Tab Safe Mode (Borderless Fullscreen)",
-            tooltip = "Automatically switches ESO from Exclusive Fullscreen to Borderless Windowed Fullscreen when starting a TTC Bump so you can freely Alt-Tab while bumping without display lockups or stalled page scans.",
+            name = "Alt-Tab Safe Mode (UI Lock + Borderless)",
+            tooltip = "Locks ESO's interface with an Alt-absorbing modal dialog (just like TTC) so Alt+Tab never closes the Guild Store, and switches Exclusive Fullscreen to Borderless so scans keep running while tabbed out.",
             getFunc = function() return FR.savedVars.settings.bumperBorderlessMode ~= false end,
             setFunc = function(value)
                 FR.savedVars.settings.bumperBorderlessMode = value
@@ -1981,6 +1987,14 @@ function FR:CreateSettingsMenu()
                 FR:StartBump()
             end,
             width = "half",
+        },
+        {
+            type = "checkbox",
+            name = "Auto-Clear Zone Waypoint on Arrival",
+            tooltip = "Automatically clears your active Zone Nav waypoint and 3D trail once you fully approach a confirmed accurate 3D trader stall (does not auto-clear coarse 2D map pins or reticle-only estimates). Also toggleable via /fr autoclear.",
+            getFunc = function() return FR.savedVars.settings.navAutoClearOnArrival == true end,
+            setFunc = function(value) FR.savedVars.settings.navAutoClearOnArrival = (value == true) end,
+            default = false,
         },
         {
             type = "header",

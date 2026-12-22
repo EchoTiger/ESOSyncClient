@@ -119,6 +119,41 @@ function FR:EnsureRaffleState()
             self.savedVars.raffleData = nil
         end
     end
+    -- Seed compact multi-week raffleHistory (without bulky entrants maps) from recentDraws
+    if FR.OfficialRaffleLedger and type(FR.OfficialRaffleLedger.recentDraws) == "table" then
+        self.savedVars.raffleHistory = self.savedVars.raffleHistory or {}
+        for _, gKey in ipairs({ "post", "dealers" }) do
+            local hist = self.savedVars.raffleHistory[gKey] or {}
+            local seenWs = {}
+            for _, h in ipairs(hist) do
+                if h and h.weekStart then seenWs[tostring(h.weekStart)] = true end
+            end
+            for _, bundle in ipairs(FR.OfficialRaffleLedger.recentDraws) do
+                local gObj = bundle and bundle[gKey]
+                if gObj and gObj.winners and #gObj.winners > 0 then
+                    local wsKey = tostring(gObj.weekStart or gObj.weekLabel or "")
+                    if wsKey ~= "" and not seenWs[wsKey] then
+                        table.insert(hist, {
+                            guildKey = gKey,
+                            guildLabel = gObj.guildLabel or ResolveGuildLabel(gKey),
+                            weekLabel = gObj.weekLabel or bundle.weekLabel or "Sealed Draw",
+                            weekStart = gObj.weekStart or bundle.weekStart,
+                            pot = gObj.pot or 0,
+                            tickets = gObj.tickets or 0,
+                            entrantCount = tonumber(gObj.entrantCount) or 0,
+                            announceMessageId = gObj.announceMessageId,
+                            prizes = gObj.prizes or {},
+                            winners = gObj.winners or {},
+                        })
+                        seenWs[wsKey] = true
+                    end
+                end
+            end
+            table.sort(hist, function(a, b) return (tonumber(a.weekStart) or 0) > (tonumber(b.weekStart) or 0) end)
+            while #hist > 6 do table.remove(hist) end
+            self.savedVars.raffleHistory[gKey] = hist
+        end
+    end
     if not self.savedVars.settings then
         self.savedVars.settings = {}
     end
@@ -161,31 +196,46 @@ function FR:GetRaffleWeeks(guildKey)
             return tonumber(tbl.entrants) or 0
         end
 
-        -- 1. Official Sealed Draw Manifest (Authoritative, synced from Discord bot)
-        if FR.OfficialRaffleLedger and FR.OfficialRaffleLedger[guildKey] then
-            local off = FR.OfficialRaffleLedger[guildKey]
+        -- 1. Official Sealed Draw Manifest (Authoritative, up to 4 recent sealed weeks synced from Discord bot)
+        local function AppendOfficialDraw(off, entrantsFallback)
+            if not off or not off.winners or #off.winners == 0 then return end
             local offKey = tostring(off.weekStart or off.weekLabel or "official")
-            if not seenKeys[offKey] then
-                local entCnt = ResolveEntrantCount(off)
-                table.insert(weeks, {
-                    guildKey = guildKey,
-                    guildLabel = off.guildLabel or ResolveGuildLabel(guildKey),
-                    weekLabel = off.weekLabel or "Official Draw",
-                    weekKey = offKey,
-                    weekStart = off.weekStart,
-                    isSynced = true,
-                    syncBadge = "|c59E08A[SYNCED ✓]|r",
-                    syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
-                    pot = off.pot or 0,
-                    tickets = off.tickets or 0,
-                    entrants = entCnt,
-                    entrantCount = entCnt,
-                    entrantsMap = type(off.entrants) == "table" and off.entrants or nil,
-                    announceMessageId = off.announceMessageId,
-                    prizes = off.prizes or {},
-                    winners = off.winners or {},
-                })
-                seenKeys[offKey] = true
+            if seenKeys[offKey] then return end
+            local entCnt = ResolveEntrantCount(off)
+            local entMap = (type(off.entrants) == "table" and off.entrants) or (type(entrantsFallback) == "table" and entrantsFallback) or nil
+            table.insert(weeks, {
+                guildKey = guildKey,
+                guildLabel = off.guildLabel or ResolveGuildLabel(guildKey),
+                weekLabel = off.weekLabel or "Official Draw",
+                weekKey = offKey,
+                weekStart = off.weekStart,
+                isSealedDraw = true,
+                isSynced = true,
+                syncBadge = "|c59E08A[SYNCED ✓]|r",
+                syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
+                pot = off.pot or 0,
+                tickets = off.tickets or 0,
+                entrants = entCnt,
+                entrantCount = entCnt,
+                entrantsMap = entMap,
+                announceMessageId = off.announceMessageId,
+                prizes = off.prizes or {},
+                winners = off.winners or {},
+            })
+            seenKeys[offKey] = true
+        end
+
+        if FR.OfficialRaffleLedger then
+            local latestTop = FR.OfficialRaffleLedger[guildKey]
+            if type(FR.OfficialRaffleLedger.recentDraws) == "table" then
+                for _, bundle in ipairs(FR.OfficialRaffleLedger.recentDraws) do
+                    local gDraw = bundle and bundle[guildKey]
+                    local sameAsTop = latestTop and gDraw and tostring(gDraw.weekStart or "") == tostring(latestTop.weekStart or "")
+                    AppendOfficialDraw(gDraw, sameAsTop and latestTop.entrants or nil)
+                end
+            end
+            if latestTop then
+                AppendOfficialDraw(latestTop, latestTop.entrants)
             end
         end
 
@@ -421,8 +471,7 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     end
 
     local currentMotD = GetGuildMotD(guildId) or ""
-    local MAX_MOTD_BYTES = 1024
-    local MAX_CHARS = math.min(MAX_GUILD_MOTD_LENGTH or MAX_MOTD_BYTES, MAX_MOTD_BYTES)
+    local MAX_CHARS = (type(MAX_GUILD_MOTD_LENGTH) == "number" and MAX_GUILD_MOTD_LENGTH > 0) and MAX_GUILD_MOTD_LENGTH or 2048
     local resolved = verifiedResolved
 
     if not (skipConfirm and type(resolved) == "string" and resolved ~= "") then
@@ -490,8 +539,17 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
     local byteCount = #resolved
 
-    if charCount > MAX_CHARS or byteCount > MAX_MOTD_BYTES then
-        resolved = self:TruncateUtf8(resolved, MAX_MOTD_BYTES)
+    if charCount > MAX_CHARS then
+        if utf8 and utf8.offset then
+            local cutAt = utf8.offset(resolved, MAX_CHARS + 1)
+            if cutAt then
+                resolved = string.sub(resolved, 1, cutAt - 1)
+            end
+        elseif self.TruncateUtf8 then
+            resolved = self:TruncateUtf8(resolved, MAX_CHARS)
+        else
+            resolved = string.sub(resolved, 1, MAX_CHARS)
+        end
         if self.BalanceEsoColorTags then
             resolved = self.BalanceEsoColorTags(resolved)
         end
@@ -564,24 +622,126 @@ function FR:IsPayoutSent(guildKey, weekKey, place)
     return false, nil
 end
 
--- Check if there are any winners across raffle guilds (Post & Dealers only) that have not yet been marked paid
-function FR:HasPendingRafflePayouts()
+-- Compute whether ESO's in-RAM OfficialRaffleLedger is behind the latest concluded Sunday 7 PM ET draw
+function FR:GetExpectedLatestConcludedRaffleWeekStart()
+    local nowTs = GetTimeStamp and GetTimeStamp() or 0
+    if nowTs <= 0 then return 0, 0, "" end
+    local curCycleStart = self.GetCurrentRaffleWeekStart and self:GetCurrentRaffleWeekStart(nowTs)
+        or (1789945200 + math.floor((nowTs - 1789945200) / 604800) * 604800)
+    -- Give Discord 15 min after Sunday 7:00 PM ET to complete the draw before flagging missing
+    if (nowTs - curCycleStart) < 900 then
+        return 0, 0, ""
+    end
+    local expectedConcludedStart = self.GetCurrentRaffleWeekStart and self:GetCurrentRaffleWeekStart(curCycleStart - 3600) or (curCycleStart - 604800)
+
+    local latestLoaded = 0
+    if FR.OfficialRaffleLedger then
+        local topWs = tonumber(FR.OfficialRaffleLedger.weekStart) or 0
+        if topWs > latestLoaded then latestLoaded = topWs end
+        if type(FR.OfficialRaffleLedger.recentDraws) == "table" then
+            for _, bundle in ipairs(FR.OfficialRaffleLedger.recentDraws) do
+                local bWs = tonumber(bundle and bundle.weekStart) or 0
+                if bWs > latestLoaded then latestLoaded = bWs end
+            end
+        end
+    end
+
+    if latestLoaded <= 0 or expectedConcludedStart <= (latestLoaded + 3600) then
+        return expectedConcludedStart, 0, ""
+    end
+
+    local missingCount = math.max(1, math.floor((expectedConcludedStart - latestLoaded) / 604800 + 0.5))
+    local expectedLabel = ""
+    if os and os.date then
+        local offA = (self.IsUsEasternDstAtAfternoonUtc and self:IsUsEasternDstAtAfternoonUtc(expectedConcludedStart)) and 14400 or 18000
+        local offB = (self.IsUsEasternDstAtAfternoonUtc and self:IsUsEasternDstAtAfternoonUtc(curCycleStart)) and 14400 or 18000
+        local ok1, s1 = pcall(os.date, "!%b %d", expectedConcludedStart - offA)
+        local ok2, s2 = pcall(os.date, "!%b %d", curCycleStart - offB)
+        if ok1 and ok2 and s1 and s2 then
+            expectedLabel = string.format("%s - %s", s1, s2)
+        end
+    end
+    return expectedConcludedStart, missingCount, expectedLabel
+end
+
+-- Scan ALL sealed weeks (not just index 1!) for unpaid winners and check if RAM manifest is stale
+function FR:GetPendingRaffleBacklog()
     self:EnsureRaffleState()
+    local _, missingDraws, missingLabel = self:GetExpectedLatestConcludedRaffleWeekStart()
+    local backlog = {
+        totalUnpaidWinners = 0,
+        totalUnpaidWeeks = 0,
+        missingDraws = missingDraws,
+        missingLabel = missingLabel,
+        byGuild = {
+            post = { unpaidWeeks = 0, unpaidWinners = 0, oldestUnpaidWeekIdx = nil },
+            dealers = { unpaidWeeks = 0, unpaidWinners = 0, oldestUnpaidWeekIdx = nil },
+        },
+    }
+
     for _, gKey in ipairs({ "post", "dealers" }) do
         if IsRaffleGuildSafe(gKey) then
-            local data = self:GetRaffleData(gKey, 1)
-            if data and data.winners and #data.winners > 0 then
-                local weekKey = data.weekStart or data.weekLabel or "latest"
-                for i = 1, #data.winners do
-                    local isPaid = self:IsPayoutSent(gKey, weekKey, i)
-                    if not isPaid then
-                        return true
+            local weeks = self:GetRaffleWeeks(gKey)
+            local gStats = backlog.byGuild[gKey]
+            local maxPaidWs = 0
+            local gPayouts = self.savedVars and self.savedVars.rafflePayouts and self.savedVars.rafflePayouts[gKey]
+            if type(gPayouts) == "table" then
+                for wKey, entries in pairs(gPayouts) do
+                    local wsNum = tonumber(wKey)
+                    if wsNum and wsNum > maxPaidWs and type(entries) == "table" then
+                        for _, p in pairs(entries) do
+                            if type(p) == "table" and p.sent == true then
+                                maxPaidWs = wsNum
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+            local newestSealedWs = 0
+            for _, w in ipairs(weeks) do
+                if w and w.isSealedDraw and w.winners and #w.winners > 0 then
+                    local wWs = tonumber(w.weekStart) or 0
+                    if wWs > newestSealedWs then
+                        newestSealedWs = wWs
+                    end
+                end
+            end
+            for idx, w in ipairs(weeks) do
+                if w and w.isSealedDraw and w.winners and #w.winners > 0 then
+                    local wWs = tonumber(w.weekStart) or 0
+                    local inBacklogScope = (maxPaidWs > 0 and (wWs == 0 or wWs >= maxPaidWs))
+                        or (maxPaidWs == 0 and (wWs == 0 or wWs >= newestSealedWs))
+                    if inBacklogScope then
+                        local weekKey = w.weekStart or w.weekLabel or "latest"
+                        local weekUnpaid = 0
+                        for placeIdx = 1, #w.winners do
+                            local isPaid = self:IsPayoutSent(gKey, weekKey, placeIdx)
+                            if not isPaid then
+                                weekUnpaid = weekUnpaid + 1
+                            end
+                        end
+                        if weekUnpaid > 0 then
+                            gStats.unpaidWeeks = gStats.unpaidWeeks + 1
+                            gStats.unpaidWinners = gStats.unpaidWinners + weekUnpaid
+                            -- weeks[] is newest-first, so the highest matching index is the oldest unpaid draw
+                            gStats.oldestUnpaidWeekIdx = idx
+                            backlog.totalUnpaidWeeks = backlog.totalUnpaidWeeks + 1
+                            backlog.totalUnpaidWinners = backlog.totalUnpaidWinners + weekUnpaid
+                        end
                     end
                 end
             end
         end
     end
-    return false
+
+    return backlog
+end
+
+-- Check if there are any unpaid sealed winners across ALL weeks or a newly concluded draw awaiting /reloadui
+function FR:HasPendingRafflePayouts()
+    local backlog = self:GetPendingRaffleBacklog()
+    return (backlog.totalUnpaidWinners > 0) or (backlog.missingDraws > 0)
 end
 
 -- Mark a winner as paid or unpaid
@@ -607,6 +767,26 @@ function FR:SetPayoutSent(guildKey, weekKey, place, sent, metadata)
 
     if self.RefreshRaffleMailUI then
         self:RefreshRaffleMailUI()
+    end
+
+    -- When marking a payout PAID finishes the current week, guide staff to the next unpaid sealed week (or /reloadui)
+    if sent and self.GetPendingRaffleBacklog then
+        local backlog = self:GetPendingRaffleBacklog()
+        local gStats = backlog.byGuild and backlog.byGuild[guildKey]
+        if gStats and gStats.unpaidWeeks > 0 and gStats.oldestUnpaidWeekIdx then
+            local curIdx = self.currentRaffleWeekIdxByGuild and self.currentRaffleWeekIdxByGuild[guildKey] or 1
+            if curIdx ~= gStats.oldestUnpaidWeekIdx then
+                self.currentRaffleWeekIdxByGuild[guildKey] = gStats.oldestUnpaidWeekIdx
+                self.PrintChat(string.format("|c00FFCC[Raffle Backlog]|r Week complete for %s — switched to next unpaid draw (%d unpaid week(s) left).",
+                    ResolveGuildLabel(guildKey), gStats.unpaidWeeks))
+                if self.RefreshRaffleMailUI then
+                    self:RefreshRaffleMailUI()
+                end
+            end
+        elseif backlog.missingDraws > 0 then
+            self.PrintChat(string.format("|cFFD700[New Draw Ready]|r Behind by %d draw(s)%s — click |c00FFCC[Reload UI]|r or type /reloadui to load the latest Discord draw!",
+                backlog.missingDraws, (backlog.missingLabel ~= "" and (" (e.g. " .. backlog.missingLabel .. ")") or "")))
+        end
     end
 end
 
@@ -1481,6 +1661,30 @@ function FR:CreateRaffleMailUI()
         statusLbl:SetText("|c59E08A● Ready|r |c888888• Mail form, items, gold & COD cleared|r")
     end)
 
+    local reloadBtn = wm:CreateControl("$(parent)_ReloadManifestBtn", win, CT_BUTTON)
+    reloadBtn:SetAnchor(RIGHT, resetBtn, LEFT, -8, 0)
+    reloadBtn:SetDimensions(84, 22)
+    reloadBtn:SetFont("ZoFontGameBold")
+    reloadBtn:SetText("Reload UI")
+    reloadBtn:SetHidden(true)
+    if self.StyleTactileButton then
+        self:StyleTactileButton(reloadBtn, {
+            normalBg = { 0.20, 0.14, 0.03, 0.96 },
+            hoverBg = { 0.30, 0.20, 0.05, 1.0 },
+            normalEdge = { 1.0, 0.78, 0.20, 0.95 },
+            hoverEdge = { 1.0, 0.92, 0.45, 1.0 },
+            normalTextColor = { 1.0, 0.88, 0.35, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Load Newly Synced Raffle Draw",
+            tooltipText = "Reload ESO's UI to load newly synced raffle draw winners from RedfurSync (FissalRelay_RaffleData.lua).",
+        })
+    end
+    reloadBtn:SetHandler("OnClicked", function()
+        if ReloadUI then ReloadUI() end
+    end)
+    self.raffleMailReloadBtn = reloadBtn
+    self.raffleMailResetBtn = resetBtn
+
     if self.ApplyPopupDrawOrder then
         self:ApplyPopupDrawOrder(win, DT_HIGH, 80)
     end
@@ -1561,17 +1765,23 @@ function FR:RefreshRaffleMailUI()
     local gKey = (self.currentRaffleGuild == "dealers") and "dealers" or "post"
     self.currentRaffleGuild = gKey
     local weeks = self:GetRaffleWeeks(gKey)
+    local backlog = self.GetPendingRaffleBacklog and self:GetPendingRaffleBacklog() or { missingDraws = 0, missingLabel = "", byGuild = {} }
+    local gBacklog = backlog.byGuild and backlog.byGuild[gKey] or { unpaidWeeks = 0, unpaidWinners = 0, oldestUnpaidWeekIdx = nil }
 
     self.currentRaffleWeekIdxByGuild = self.currentRaffleWeekIdxByGuild or {}
     local curIdx = self.currentRaffleWeekIdxByGuild[gKey]
 
-    -- Default to the most recent week that has winners, or 1
+    -- Default to the OLDEST unpaid sealed week when behind, else the newest week with winners, else 1
     if not curIdx then
-        curIdx = 1
-        for i, w in ipairs(weeks) do
-            if w.winners and #w.winners > 0 then
-                curIdx = i
-                break
+        if gBacklog.oldestUnpaidWeekIdx then
+            curIdx = gBacklog.oldestUnpaidWeekIdx
+        else
+            curIdx = 1
+            for i, w in ipairs(weeks) do
+                if w.winners and #w.winners > 0 then
+                    curIdx = i
+                    break
+                end
             end
         end
     end
@@ -1589,12 +1799,41 @@ function FR:RefreshRaffleMailUI()
     end
 
     if self.raffleMailSyncLbl then
-        self.raffleMailSyncLbl:SetText(data.syncBadge or "")
+        local badgeTxt = data.syncBadge or ""
+        local badgeTip = data.syncTooltip or "Raffle week status."
+        if backlog.missingDraws > 0 then
+            badgeTxt = "|cFF9900[NEW DRAW — RELOAD]|r"
+            badgeTip = string.format("ESO's in-RAM manifest is behind by %d concluded draw(s)%s.\nIf RedfurSync has already pulled the draw from Discord, click [Reload UI] or type /reloadui to load it!",
+                backlog.missingDraws, (backlog.missingLabel ~= "" and (" (latest expected: " .. backlog.missingLabel .. ")") or ""))
+        elseif gBacklog.unpaidWeeks >= 2 then
+            badgeTxt = string.format("|cFFD700[%d UNPAID WEEKS]|r", gBacklog.unpaidWeeks)
+            badgeTip = string.format("%s has %d sealed raffle weeks with %d unpaid winner(s) remaining.\nUse < and > to review weeks.", ResolveGuildLabel(gKey), gBacklog.unpaidWeeks, gBacklog.unpaidWinners)
+        end
+        self.raffleMailSyncLbl:SetText(badgeTxt)
         self.raffleMailSyncLbl:SetHandler("OnMouseEnter", function(c)
             InitializeTooltip(InformationTooltip, c, TOP, 0, -4)
-            SetTooltipText(InformationTooltip, data.syncTooltip or "Raffle week status.")
+            SetTooltipText(InformationTooltip, badgeTip)
         end)
         self.raffleMailSyncLbl:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
+    end
+
+    if self.raffleMailReloadBtn then
+        self.raffleMailReloadBtn:SetHidden(not (backlog.missingDraws > 0))
+    end
+    if self.raffleMailStatusLabel then
+        self.raffleMailStatusLabel:ClearAnchors()
+        self.raffleMailStatusLabel:SetAnchor(BOTTOMLEFT, self.raffleMailWindow, BOTTOMLEFT, 12, -18)
+        if backlog.missingDraws > 0 and self.raffleMailReloadBtn then
+            self.raffleMailStatusLabel:SetAnchor(BOTTOMRIGHT, self.raffleMailReloadBtn, BOTTOMLEFT, -8, -4)
+            self.raffleMailStatusLabel:SetText(string.format("|cFFD700⚠ Behind %d draw(s)%s — click Reload UI|r",
+                backlog.missingDraws, (backlog.missingLabel ~= "" and (" (" .. backlog.missingLabel .. ")") or "")))
+        else
+            self.raffleMailStatusLabel:SetAnchor(BOTTOMRIGHT, self.raffleMailResetBtn or self.raffleMailWindow, BOTTOMLEFT, -10, -4)
+            if gBacklog.unpaidWeeks >= 2 then
+                self.raffleMailStatusLabel:SetText(string.format("|cFFD700● Backlog:|r %d unpaid week(s) (%d payouts left) in %s",
+                    gBacklog.unpaidWeeks, gBacklog.unpaidWinners, ResolveGuildLabel(gKey)))
+            end
+        end
     end
 
     if self.raffleMailPrevWeekBtn then

@@ -440,4 +440,42 @@ public sealed class AddonInstallerServiceTests
         Assert.Equal(bidPlanSentinel, File.ReadAllText(bidPlanPath));
         Assert.Equal(raffleSentinel, File.ReadAllText(rafflePath));
     }
+
+    [Fact]
+    public async Task SyncRaffleManifestWithResultAsync_ReportsChangedAndPromptsReloadWhenEsoRunning()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var liveDir = Path.Combine(tempDir.Path, "live");
+        Directory.CreateDirectory(Path.Combine(liveDir, "AddOns", "FissalRelay"));
+
+        var config = new AppConfig
+        {
+            ServerUrl = "https://relay.invalid/upload",
+            DeviceToken = "rfr_fixture_token",
+            DisplayName = "Fixture"
+        };
+        const string sampleLua = "FR.OfficialRaffleLedger = { sealed = true, recentDraws = {} }";
+        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sampleLua))).ToLowerInvariant();
+        var manifestJson = $"{{\"ok\":true,\"weekStart\":1797206400,\"weekLabel\":\"Dec 13 - Dec 20\",\"hash\":\"{expectedHash}\",\"lua\":\"{sampleLua}\"}}";
+        var syncHandler = new FakeHttpMessageHandler((_, _) =>
+            Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(manifestJson, System.Text.Encoding.UTF8, "application/json")
+            }));
+        using var uploader = new UploadService(config, syncHandler, FakeHttpMessageHandler.Returning(System.Net.HttpStatusCode.OK));
+
+        var logs = new List<string>();
+        var first = await AddonInstallerService.SyncRaffleManifestWithResultAsync(
+            uploader, liveDir, msg => logs.Add(msg), () => true, TestContext.Current.CancellationToken);
+        Assert.True(first.ok);
+        Assert.True(first.changed);
+        Assert.Contains(logs, m => m.Contains("/reloadui", StringComparison.OrdinalIgnoreCase));
+
+        logs.Clear();
+        var second = await AddonInstallerService.SyncRaffleManifestWithResultAsync(
+            uploader, liveDir, msg => logs.Add(msg), () => true, TestContext.Current.CancellationToken);
+        Assert.True(second.ok);
+        Assert.False(second.changed);
+        Assert.DoesNotContain(logs, m => m.Contains("/reloadui", StringComparison.OrdinalIgnoreCase));
+    }
 }

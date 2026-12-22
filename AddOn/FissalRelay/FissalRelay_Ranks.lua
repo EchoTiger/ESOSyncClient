@@ -38,6 +38,7 @@ local function StripRankNoteColors(note)
     s = string.gsub(s, "|c%x%x%x%x%x%x", "")
     s = string.gsub(s, "|r", "")
     s = string.gsub(s, "|t.-|t", " ")
+    s = string.gsub(s, "|h[^|]*|h([^|]*)|h", "%1")
     return s
 end
 
@@ -47,15 +48,19 @@ local function CheckProtectedRankNote(note, protectDNR)
     if plain == "" then return false, nil, true end
 
     -- Conditional DNR or explicit No-Demote floor shields: block demotions, allow promotions
+    -- Match ONLY when unless/except/to higher/only promote immediately follows DNR (whitespace/punct only),
+    -- so multi-line notes like "DNR\nDon't kick unless 30d" or "DNR - paid higher raffle" stay Full Freeze.
     if protectDNR and (
-        string.find(plain, "%f[%a]dnr%f[%A].-unless") ~= nil
-        or string.find(plain, "%f[%a]dnr%f[%A].-higher") ~= nil
+        string.find(plain, "%f[%a]dnr%f[%A][%s%p]*unless") ~= nil
+        or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*except") ~= nil
+        or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*to%s+higher") ~= nil
+        or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*only%s+promot") ~= nil
     ) then
         return true, "DNR (No-Demote / Promote OK)", true
     end
     if string.find(plain, "no[%s%-]*demot") ~= nil
         or string.find(plain, "do not demot") ~= nil
-        or string.find(plain, "don't demot") ~= nil
+        or string.find(plain, "don'?t demot") ~= nil
         or string.find(plain, "stays? above") ~= nil
         or string.find(plain, "isn't ranked window shopper") ~= nil
         or string.find(plain, "not ranked window shopper") ~= nil
@@ -67,7 +72,18 @@ local function CheckProtectedRankNote(note, protectDNR)
     -- Full Freeze shields: block both promotions and demotions
     if protectDNR and (
         string.find(plain, "%f[%a]dnr%f[%A]") ~= nil
-        or string.find(plain, "do not rank") ~= nil
+        or string.find(plain, "d%.%s*n%.%s*r") ~= nil
+        or string.find(plain, "%f[%a]d%s+n%s+r%f[%A]") ~= nil
+        or string.find(plain, "do%s*not%s*rank") ~= nil
+        or string.find(plain, "don'?t%s*rank") ~= nil
+        or string.find(plain, "do%s*not%s*promot") ~= nil
+        or string.find(plain, "don'?t%s*promot") ~= nil
+        or string.find(plain, "do%s*not%s*change%s*rank") ~= nil
+        or string.find(plain, "%f[%a]no[%s%-]*rank%f[%A]") ~= nil
+        or string.find(plain, "%f[%a]dnp%f[%A]") ~= nil
+        or string.find(plain, "rank%s+frozen") ~= nil
+        or string.find(plain, "freeze%s+rank") ~= nil
+        or string.find(plain, "keep%s+rank") ~= nil
     ) then
         return true, "DNR Shield", false
     end
@@ -99,10 +115,12 @@ local function ClassifyDnrMigrationNote(note)
     if not isProtected then return nil, false end
 
     local hasDnrTag = (string.find(plain, "%f[%a]dnr%f[%A]") ~= nil)
-        or (string.find(plain, "%f[%a]do%s+not%s+rank%f[%A]") ~= nil)
+        or (string.find(plain, "d%.%s*n%.%s*r") ~= nil)
+        or (string.find(plain, "%f[%a]d%s+n%s+r%f[%A]") ~= nil)
+        or (string.find(plain, "do%s*not%s*rank") ~= nil)
     local hasNoDemoteDirective = (string.find(plain, "no[%s%-]*demot") ~= nil)
         or (string.find(plain, "do not demot") ~= nil)
-        or (string.find(plain, "don't demot") ~= nil)
+        or (string.find(plain, "don'?t demot") ~= nil)
         or (string.find(plain, "stays? above") ~= nil)
         or (string.find(plain, "isn't ranked window shopper") ~= nil)
         or (string.find(plain, "not ranked window shopper") ~= nil)
@@ -197,12 +215,36 @@ local function StripDnrFromMemberNote(rawNote)
     return result, changed or (result ~= normalized)
 end
 
-if FR.debugMode then
-    FR._TestDnrHelpers = {
-        CheckProtectedRankNote = CheckProtectedRankNote,
-        ClassifyDnrMigrationNote = ClassifyDnrMigrationNote,
-        StripDnrFromMemberNote = StripDnrFromMemberNote,
-    }
+FR._TestDnrHelpers = {
+    CheckProtectedRankNote = CheckProtectedRankNote,
+    ClassifyDnrMigrationNote = ClassifyDnrMigrationNote,
+    StripDnrFromMemberNote = StripDnrFromMemberNote,
+}
+
+local function FormatWelcomeDurationShort(secs)
+    secs = math.max(0, math.floor(tonumber(secs) or 0))
+    if secs >= 86400 then
+        local days = math.floor(secs / 86400)
+        if days >= 7 then
+            local w = math.floor(days / 7)
+            local remD = days % 7
+            return remD > 0 and string.format("%dw %dd", w, remD) or string.format("%dw", w)
+        end
+        return string.format("%dd", days)
+    end
+    local hrs = math.max(1, math.ceil(secs / 3600))
+    return string.format("%dh", hrs)
+end
+
+local function FormatWelcomeHoldSetting(gConfig)
+    local holdDays = tonumber(gConfig and gConfig.welcomeHoldDays)
+    if holdDays == nil then holdDays = 7 end
+    if holdDays <= 0 then return "0d" end
+    local unit = (gConfig and gConfig.welcomeHoldUnit == "weeks") and "weeks" or "days"
+    if unit == "weeks" and (holdDays % 7 == 0) then
+        return string.format("%dw", math.floor(holdDays / 7))
+    end
+    return string.format("%dd", math.floor(holdDays))
 end
 
 local function NormalizeAutoRankHandle(displayName)
@@ -215,6 +257,8 @@ end
 
 local PROBATION_STEPS = { 0, 3, 5, 7, 10, 14 }
 local DEMOTE_CAP_STEPS = { 1, 2, 3, 5, 8 }
+local WELCOME_DAY_STEPS = { 0, 1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60 }
+local WELCOME_WEEK_STEPS = { 0, 1, 2, 3, 4, 6, 8 }
 
 -- Standard preset stepper values
 local SALES_STEPS = { 0, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000 }
@@ -251,6 +295,7 @@ function FR:EnsureAutoRankState()
     if ar.updatedAt == nil then ar.updatedAt = 0 end
     if ar.guildConfigs == nil then ar.guildConfigs = {} end
     if ar.ignoredUsers == nil then ar.ignoredUsers = {} end
+    if ar.welcomeFirstSeen == nil then ar.welcomeFirstSeen = {} end
     self.autoRankLookbackDays = ar.lookbackDays
 end
 
@@ -310,7 +355,50 @@ function FR:ReconcileOfficialStaffConfig()
         end
     end
 
-    -- 2. Reconcile Per-Guild Rank Dues Configurations (Last-Write-Wins)
+    local function UnionMergeIgnoredUsers(localCfg, remoteCfg, lTs, rTs)
+        local mergedIgnored = {}
+        local mergedUnignored = {}
+
+        local lUn = (localCfg and type(localCfg.unignoredUsers) == "table") and localCfg.unignoredUsers or {}
+        local rUn = (remoteCfg and type(remoteCfg.unignoredUsers) == "table") and remoteCfg.unignoredUsers or {}
+        for uKey, ts in pairs(lUn) do
+            local norm = NormalizeAutoRankHandle(uKey)
+            local nTs = tonumber(ts) or 0
+            if norm ~= "" and nTs > 0 then
+                mergedUnignored[norm] = math.max(mergedUnignored[norm] or 0, nTs)
+            end
+        end
+        for uKey, ts in pairs(rUn) do
+            local norm = NormalizeAutoRankHandle(uKey)
+            local nTs = tonumber(ts) or 0
+            if norm ~= "" and nTs > 0 then
+                mergedUnignored[norm] = math.max(mergedUnignored[norm] or 0, nTs)
+            end
+        end
+
+        local function AddEntries(srcMap, srcTs)
+            if type(srcMap) ~= "table" then return end
+            for uKey, uMode in pairs(srcMap) do
+                local norm = NormalizeAutoRankHandle(uKey)
+                if norm ~= "" and (uMode == true or uMode == "ignore" or uMode == "nodemote") then
+                    local mode = (uMode == "nodemote") and "nodemote" or "ignore"
+                    local unTs = mergedUnignored[norm] or 0
+                    -- Keep entry unless explicitly removed by a newer tombstone timestamp
+                    if unTs == 0 or unTs <= (srcTs or 0) then
+                        if mergedIgnored[norm] ~= "ignore" then
+                            mergedIgnored[norm] = mode
+                        end
+                    end
+                end
+            end
+        end
+
+        AddEntries(localCfg and localCfg.ignoredUsers, lTs)
+        AddEntries(remoteCfg and remoteCfg.ignoredUsers, rTs)
+        return mergedIgnored, mergedUnignored
+    end
+
+    -- 2. Reconcile Per-Guild Rank Dues Configurations (Last-Write-Wins for thresholds, lossless union+tombstone for ignoredUsers)
     if official.autoRanks and official.autoRanks.guildConfigs then
         for gk, remoteCfg in pairs(official.autoRanks.guildConfigs) do
             local targetGuildId = tonumber(remoteCfg.guildId) or canonicalIds[gk]
@@ -319,6 +407,7 @@ function FR:ReconcileOfficialStaffConfig()
                 local localCfg = ar.guildConfigs[gKey]
                 local rTs = tonumber(remoteCfg.updatedAt) or 0
                 local lTs = tonumber(localCfg and localCfg.updatedAt) or 0
+                local mergedIgnored, mergedUnignored = UnionMergeIgnoredUsers(localCfg, remoteCfg, lTs, rTs)
                 if rTs > lTs then
                     local clonedRanks = {}
                     for rIdx, rk in pairs(remoteCfg.ranks) do
@@ -328,6 +417,7 @@ function FR:ReconcileOfficialStaffConfig()
                                 name = rk.name or ("Rank " .. numIdx),
                                 isOfficer = (rk.isOfficer == true),
                                 isIgnored = (rk.isIgnored == true),
+                                isWelcome = (rk.isWelcome == true),
                                 minSales = tonumber(rk.minSales) or 0,
                                 minSalesCount = tonumber(rk.minSalesCount) or 0,
                                 minDues = tonumber(rk.minDues) or 0,
@@ -335,15 +425,17 @@ function FR:ReconcileOfficialStaffConfig()
                             }
                         end
                     end
-                    local clonedIgnored = {}
-                    if type(remoteCfg.ignoredUsers) == "table" then
-                        for uKey, uMode in pairs(remoteCfg.ignoredUsers) do
-                            local norm = NormalizeAutoRankHandle(uKey)
-                            if norm ~= "" and (uMode == true or uMode == "ignore" or uMode == "nodemote") then
-                                clonedIgnored[norm] = (uMode == "nodemote") and "nodemote" or "ignore"
-                            end
-                        end
-                    end
+                    local remoteHoldDays = tonumber(remoteCfg.welcomeHoldDays)
+                    local localHoldDays = localCfg and tonumber(localCfg.welcomeHoldDays) or nil
+                    local resolvedHoldDays = (remoteHoldDays ~= nil) and remoteHoldDays or localHoldDays
+                    local resolvedHoldUnit = (remoteCfg.welcomeHoldUnit == "weeks" or remoteCfg.welcomeHoldUnit == "days")
+                        and remoteCfg.welcomeHoldUnit
+                        or (localCfg and localCfg.welcomeHoldUnit)
+                        or nil
+                    local resolvedEarly = (remoteCfg.welcomeEarlyPromote ~= nil)
+                        and (remoteCfg.welcomeEarlyPromote == true)
+                        or (localCfg and localCfg.welcomeEarlyPromote == true)
+                        or false
                     ar.guildConfigs[gKey] = {
                         guildId = targetGuildId,
                         guildName = remoteCfg.guildName or canonicalNames[gk] or "",
@@ -351,26 +443,31 @@ function FR:ReconcileOfficialStaffConfig()
                         updatedBy = remoteCfg.updatedBy or "@Staff",
                         probationDays = tonumber(remoteCfg.probationDays) or (localCfg and tonumber(localCfg.probationDays)) or nil,
                         demoteCap = tonumber(remoteCfg.demoteCap) or (localCfg and tonumber(localCfg.demoteCap)) or nil,
-                        ignoredUsers = clonedIgnored,
+                        welcomeHoldDays = resolvedHoldDays,
+                        welcomeHoldUnit = resolvedHoldUnit,
+                        welcomeEarlyPromote = resolvedEarly,
+                        welcomeRankInitialized = (localCfg and localCfg.welcomeRankInitialized == true) or (remoteCfg.welcomeHoldDays ~= nil),
+                        ignoredUsers = mergedIgnored,
+                        unignoredUsers = mergedUnignored,
                         dnrMigrated = (localCfg and localCfg.dnrMigrated) or {},
                         ranks = clonedRanks,
                     }
-                elseif localCfg and rTs > 0 then
-                    if localCfg.probationDays == nil and remoteCfg.probationDays ~= nil then
-                        localCfg.probationDays = tonumber(remoteCfg.probationDays)
-                    end
-                    if localCfg.demoteCap == nil and remoteCfg.demoteCap ~= nil then
-                        localCfg.demoteCap = tonumber(remoteCfg.demoteCap)
-                    end
-                    if localCfg.ignoredUsers == nil and type(remoteCfg.ignoredUsers) == "table" then
-                        local clonedIgnored = {}
-                        for uKey, uMode in pairs(remoteCfg.ignoredUsers) do
-                            local norm = NormalizeAutoRankHandle(uKey)
-                            if norm ~= "" and (uMode == true or uMode == "ignore" or uMode == "nodemote") then
-                                clonedIgnored[norm] = (uMode == "nodemote") and "nodemote" or "ignore"
-                            end
+                elseif localCfg then
+                    localCfg.ignoredUsers = mergedIgnored
+                    localCfg.unignoredUsers = mergedUnignored
+                    if rTs > 0 then
+                        if localCfg.probationDays == nil and remoteCfg.probationDays ~= nil then
+                            localCfg.probationDays = tonumber(remoteCfg.probationDays)
                         end
-                        localCfg.ignoredUsers = clonedIgnored
+                        if localCfg.demoteCap == nil and remoteCfg.demoteCap ~= nil then
+                            localCfg.demoteCap = tonumber(remoteCfg.demoteCap)
+                        end
+                        if localCfg.welcomeHoldDays == nil and remoteCfg.welcomeHoldDays ~= nil then
+                            localCfg.welcomeHoldDays = tonumber(remoteCfg.welcomeHoldDays)
+                        end
+                        if localCfg.welcomeHoldUnit == nil and (remoteCfg.welcomeHoldUnit == "weeks" or remoteCfg.welcomeHoldUnit == "days") then
+                            localCfg.welcomeHoldUnit = remoteCfg.welcomeHoldUnit
+                        end
                     end
                 end
             end
@@ -563,10 +660,19 @@ function FR:GetDefaultRankConfig(guildId)
                 minSalesCount = 1
             end
 
+            local isWelcome = false
+            local rNameLower = string.lower(rName or "")
+            if not isIgnored and minSales == 0 and minSalesCount == 0 and minDues == 0
+                and string.find(rNameLower, "trainee", 1, true) ~= nil
+            then
+                isWelcome = true
+            end
+
             ranks[r] = {
                 name = rName,
                 isOfficer = false,
                 isIgnored = isIgnored,
+                isWelcome = isWelcome,
                 minSales = minSales,
                 minSalesCount = minSalesCount,
                 minDues = minDues,
@@ -575,10 +681,17 @@ function FR:GetDefaultRankConfig(guildId)
         end
     end
 
+    local defaultProbation = isDealers and 5 or (isCaravan and 10 or 7)
+    local defaultWelcomeDays = isCaravan and 10 or 7
     return {
-        probationDays = isDealers and 5 or (isCaravan and 10 or 7),
+        probationDays = defaultProbation,
         demoteCap = isDealers and 2 or 1,
+        welcomeHoldDays = defaultWelcomeDays,
+        welcomeHoldUnit = (defaultWelcomeDays % 7 == 0 and defaultWelcomeDays > 0) and "weeks" or "days",
+        welcomeEarlyPromote = false,
+        welcomeRankInitialized = true,
         ignoredUsers = {},
+        unignoredUsers = {},
         dnrMigrated = {},
         ranks = ranks,
     }
@@ -619,6 +732,7 @@ function FR:GetGuildRankConfig(guildId)
             else
                 local rCfg = cfg.ranks[r]
                 if rCfg.isIgnored == nil then rCfg.isIgnored = false end
+                if rCfg.isWelcome == nil then rCfg.isWelcome = false end
                 if rCfg.minSalesCount == nil then
                     if rCfg.minSales == 1 then
                         rCfg.minSalesCount = 1
@@ -635,12 +749,52 @@ function FR:GetGuildRankConfig(guildId)
     local isDealers = (string.find(gNameLower, "dealer") ~= nil) or (guildId == 865409)
     local isCaravan = (string.find(gNameLower, "caravan") ~= nil) or (guildId == 822467)
     if cfg.ignoredUsers == nil then cfg.ignoredUsers = {} end
+    if cfg.unignoredUsers == nil then cfg.unignoredUsers = {} end
     if cfg.dnrMigrated == nil then cfg.dnrMigrated = {} end
     if cfg.probationDays == nil then
         cfg.probationDays = isDealers and 5 or (isCaravan and 10 or (self.savedVars.autoRanks.probationDays or 7))
     end
     if cfg.demoteCap == nil then
         cfg.demoteCap = isDealers and 2 or (self.savedVars.autoRanks.demoteCap or 1)
+    end
+    if cfg.welcomeHoldDays == nil then
+        cfg.welcomeHoldDays = isCaravan and 10 or 7
+    end
+    if cfg.welcomeHoldUnit ~= "weeks" and cfg.welcomeHoldUnit ~= "days" then
+        local hd = tonumber(cfg.welcomeHoldDays) or 0
+        cfg.welcomeHoldUnit = (hd > 0 and hd % 7 == 0) and "weeks" or "days"
+    end
+    if cfg.welcomeEarlyPromote == nil then
+        cfg.welcomeEarlyPromote = false
+    end
+
+    -- One-time soft migration: auto-tag all-zero "Trainee" rank as Welcome / New Member rank
+    if cfg.welcomeRankInitialized ~= true then
+        local hasWelcome = false
+        local numRanks = (GetNumGuildRanks and GetNumGuildRanks(guildId)) or 0
+        for r = 1, numRanks do
+            if cfg.ranks[r] and cfg.ranks[r].isWelcome == true then
+                hasWelcome = true
+                break
+            end
+        end
+        if not hasWelcome then
+            for r = numRanks, 1, -1 do
+                local rc = cfg.ranks[r]
+                if rc and not rc.isOfficer and not rc.isIgnored then
+                    local rLow = string.lower(rc.name or (GetFinalGuildRankName and GetFinalGuildRankName(guildId, r)) or "")
+                    if string.find(rLow, "trainee", 1, true) ~= nil
+                        and (tonumber(rc.minSales) or 0) == 0
+                        and (tonumber(rc.minSalesCount) or 0) == 0
+                        and (tonumber(rc.minDues) or 0) == 0
+                    then
+                        rc.isWelcome = true
+                        break
+                    end
+                end
+            end
+        end
+        cfg.welcomeRankInitialized = true
     end
 
     return cfg
@@ -678,14 +832,18 @@ function FR:SetUserAutoRankOverride(guildId, displayName, mode)
 
     local gConfig = self:GetGuildRankConfig(guildId)
     gConfig.ignoredUsers = gConfig.ignoredUsers or {}
+    gConfig.unignoredUsers = gConfig.unignoredUsers or {}
     gConfig.dnrMigrated = gConfig.dnrMigrated or {}
     gConfig.ignoredUsers[bare] = nil
+    gConfig.unignoredUsers[bare] = nil
 
     if mode == "ignore" or mode == "nodemote" then
         gConfig.ignoredUsers[norm] = mode
+        gConfig.unignoredUsers[norm] = nil
         gConfig.dnrMigrated[norm] = true
     else
         gConfig.ignoredUsers[norm] = nil
+        gConfig.unignoredUsers[norm] = GetTimeStamp()
         gConfig.dnrMigrated[norm] = true
         mode = nil
     end
@@ -995,12 +1153,14 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
     local arSettings = self.savedVars.autoRanks
     local gConfig = self:GetGuildRankConfig(guildId)
 
-    -- Permission Pre-flight: verify Note Read authority (use local restrictDemotions — NEVER mutate global savedVars!)
+    -- Permission Pre-flight: verify Note Read authority (use local cannotReadNotesFreeze — NEVER mutate global savedVars!)
     local restrictDemotions = (arSettings.restrictDemotions == true)
+    local cannotReadNotesFreeze = false
     local canReadNotes = DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_NOTE_READ)
-    if canReadNotes == false and arSettings.protectDNR then
-        self.PrintChat(string.format("|cFF5555[Security Guard]|r You lack Note Read permission in %s! Automatically restricting this guild evaluation to promotions-only to protect DNR members.", guildName))
+    if canReadNotes == false and (arSettings.protectDNR ~= false) then
+        self.PrintChat(string.format("|cFF5555[Security Guard]|r You lack Note Read permission in %s! Halting BOTH promotions and demotions in this guild to protect DNR members.", guildName))
         restrictDemotions = true
+        cannotReadNotesFreeze = true
     elseif canReadNotes ~= false and (arSettings.protectDNR ~= false) and self.MigrateDnrNotesToIgnoredUsers then
         self:MigrateDnrNotesToIgnoredUsers(guildId, { forceRescan = false, silent = false })
     end
@@ -1038,15 +1198,22 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
     end
     local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
 
-    -- Identify base (lowest) active non-ignored member rank
+    -- Identify base (lowest) active non-ignored, non-welcome member rank (e.g. Window Shopper instead of Trainee)
     local baseRankIndex = numRanks
     for r = numRanks, 1, -1 do
         local rCfg = gConfig.ranks[r]
-        if rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not self:IsOfficerCapableRank(guildId, r) then
+        if rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not rCfg.isWelcome and not self:IsOfficerCapableRank(guildId, r) then
             baseRankIndex = r
             break
         end
     end
+    local baseRankName = GetFinalGuildRankName(guildId, baseRankIndex) or ("Rank " .. baseRankIndex)
+    arSettings.welcomeFirstSeen = arSettings.welcomeFirstSeen or {}
+    arSettings.welcomeFirstSeen[guildId] = arSettings.welcomeFirstSeen[guildId] or {}
+    local welcomeSeenMap = arSettings.welcomeFirstSeen[guildId]
+    local guildWelcomeHoldDays = tonumber(gConfig.welcomeHoldDays)
+    if guildWelcomeHoldDays == nil then guildWelcomeHoldDays = 7 end
+    local guildWelcomeEarly = (gConfig.welcomeEarlyPromote == true)
 
     local results = {}
     local nowTs = GetTimeStamp()
@@ -1076,12 +1243,24 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
         local isAtOrAboveMyRank = not isGM and (rankIndex <= myRankIndex)
         local currentRCfg = gConfig.ranks[rankIndex]
         local isIgnoredRank = currentRCfg and currentRCfg.isIgnored
+        local isWelcomeRank = currentRCfg and currentRCfg.isWelcome and not isOfficerRank and not isIgnoredRank
         local userOverride = self:GetUserAutoRankOverride(guildId, displayName)
         local isNoteProtected, noteShieldReason, noteAllowPromote = CheckProtectedRankNote(cleanNote, arSettings.protectDNR ~= false)
 
         local aw = self.savedVars and self.savedVars.autoWelcome
         local firstSeenMap = aw and aw.firstSeen and aw.firstSeen[guildId]
         local firstSeenTs = firstSeenMap and (firstSeenMap[rawName] or firstSeenMap["@" .. rawName]) or nil
+        local welcomeJoinTs = firstSeenTs or welcomeSeenMap[rawName]
+        if isWelcomeRank then
+            if not welcomeJoinTs then
+                welcomeJoinTs = nowTs
+                welcomeSeenMap[rawName] = nowTs
+            elseif not welcomeSeenMap[rawName] then
+                welcomeSeenMap[rawName] = welcomeJoinTs
+            end
+        elseif welcomeSeenMap[rawName] then
+            welcomeSeenMap[rawName] = nil
+        end
         local isProbation = false
         if guildProbationDays > 0 then
             local probWindowSecs = guildProbationDays * 86400
@@ -1124,15 +1303,20 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
             statusReason = "🛡 " .. tostring(noteShieldReason)
             action = "KEEP"
             isExempt = true
+        elseif cannotReadNotesFreeze then
+            statusReason = "🛡 No Note-Read Perm (DNR Guard)"
+            action = "KEEP"
+            isExempt = true
         else
             -- Top-to-Bottom Ladder Walk (recruits in probation and No-Demote users can still PROMOTE if they meet higher rank thresholds)
             local qualifiedRankIdx = baseRankIndex
             local qualifiedReason = "Base Member Rank"
+            local qualifiedIsSelling = false
 
-            -- Evaluate ranks from highest member rank tier down to lowest
+            -- Evaluate ranks from highest member rank tier down to lowest (skip Officer, VIP/Ignored, and Welcome ranks)
             for r = 1, numRanks do
                 local rCfg = gConfig.ranks[r]
-                if rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not self:IsOfficerCapableRank(guildId, r) then
+                if rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not rCfg.isWelcome and not self:IsOfficerCapableRank(guildId, r) then
                     local minS = rCfg.minSales or 0
                     local minC = rCfg.minSalesCount or 0
                     local minD = rCfg.minDues or 0
@@ -1163,7 +1347,8 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
 
                     if met then
                         qualifiedRankIdx = r
-                        if hasMinSales or hasMinCount or hasMinDues then
+                        qualifiedIsSelling = (hasMinSales or hasMinCount or hasMinDues)
+                        if qualifiedIsSelling then
                             local parts = {}
                             if hasMinCount and salesCount >= minC then table.insert(parts, string.format("%d sales", salesCount)) end
                             if hasMinSales and salesGold >= minS then table.insert(parts, string.format("%sg sales", ZO_LocalizeDecimalNumber(salesGold))) end
@@ -1180,16 +1365,54 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
 
             targetRankIndex = qualifiedRankIdx
 
-            -- In ESO: Lower rankIndex number = Higher guild authority
-            if rankIndex > targetRankIndex then
-                action = "PROMOTE"
-                statusReason = qualifiedReason
-            elseif rankIndex < targetRankIndex then
-                action = "DEMOTE"
-                statusReason = string.format("Below %s criteria", currentRankName)
+            if isWelcomeRank then
+                local holdSecs = math.max(0, guildWelcomeHoldDays) * 86400
+                local elapsed = math.max(0, nowTs - (welcomeJoinTs or nowTs))
+                if holdSecs > 0 and elapsed < holdSecs then
+                    if guildWelcomeEarly and qualifiedIsSelling and rankIndex > qualifiedRankIdx then
+                        action = "PROMOTE"
+                        targetRankIndex = qualifiedRankIdx
+                        statusReason = "🌱 Early Graduate -> " .. qualifiedReason
+                    else
+                        local remStr = FormatWelcomeDurationShort(holdSecs - elapsed)
+                        local qName = GetFinalGuildRankName(guildId, qualifiedRankIdx) or ("Rank " .. qualifiedRankIdx)
+                        action = "KEEP"
+                        targetRankIndex = rankIndex
+                        isExempt = true
+                        statusReason = qualifiedIsSelling
+                            and string.format("🌱 Welcome Hold (%s left • Ready: %s)", remStr, qName)
+                            or string.format("🌱 Welcome Grace (%s left)", remStr)
+                    end
+                else
+                    if rankIndex > qualifiedRankIdx then
+                        action = "PROMOTE"
+                        targetRankIndex = qualifiedRankIdx
+                        statusReason = qualifiedIsSelling
+                            and ("🌱 Welcome Done -> " .. qualifiedReason)
+                            or string.format("🌱 Welcome Expired -> %s", baseRankName)
+                    elseif rankIndex < qualifiedRankIdx then
+                        action = "DEMOTE"
+                        targetRankIndex = qualifiedRankIdx
+                        statusReason = qualifiedIsSelling
+                            and ("🌱 Welcome Done -> " .. qualifiedReason)
+                            or string.format("🌱 Welcome Expired -> %s", baseRankName)
+                    else
+                        action = "KEEP"
+                        statusReason = "Welcome Maintained"
+                    end
+                end
             else
-                action = "KEEP"
-                statusReason = "Rank Maintained"
+                -- In ESO: Lower rankIndex number = Higher guild authority
+                if rankIndex > targetRankIndex then
+                    action = "PROMOTE"
+                    statusReason = qualifiedReason
+                elseif rankIndex < targetRankIndex then
+                    action = "DEMOTE"
+                    statusReason = string.format("Below %s criteria", currentRankName)
+                else
+                    action = "KEEP"
+                    statusReason = "Rank Maintained"
+                end
             end
 
             -- Probation Grace protects recruits from demotion and marks unpromoted recruits as exempt
@@ -1245,7 +1468,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 local cappedRank = rankIndex
                 for r = rankIndex + 1, targetRankIndex do
                     local rCfg = gConfig.ranks[r]
-                    local isEligibleDest = rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not self:IsOfficerCapableRank(guildId, r)
+                    local isEligibleDest = rCfg and not rCfg.isOfficer and not rCfg.isIgnored and not rCfg.isWelcome and not self:IsOfficerCapableRank(guildId, r)
                     if isEligibleDest then
                         stepsTaken = stepsTaken + 1
                         cappedRank = r
@@ -1664,9 +1887,12 @@ function FR:StartAutoRankBatch(guildId)
             local liveOverride = FR:GetUserAutoRankOverride(itemGuildId, liveName or item.displayName)
             local stepAction = (currentRank > item.targetRankIndex) and "PROMOTE" or "DEMOTE"
 
+            local liveCanReadNotes = DoesPlayerHaveGuildPermission and DoesPlayerHaveGuildPermission(itemGuildId, GUILD_PERMISSION_NOTE_READ)
             local liveSkipReason = nil
             if cleanLive == myAccount then
                 liveSkipReason = "Self protection"
+            elseif liveCanReadNotes == false and (arSettings.protectDNR ~= false) then
+                liveSkipReason = "Missing Note-Read permission (DNR Guard)"
             elseif not isGM and (not myRankIndex or myRankIndex <= 0 or currentRank <= myRankIndex or item.targetRankIndex <= myRankIndex) then
                 liveSkipReason = "Target at/above your guild rank"
             elseif (arSettings.officerImmunity ~= false) and FR:IsOfficerCapableRank(itemGuildId, currentRank) then
@@ -1677,11 +1903,26 @@ function FR:StartAutoRankBatch(guildId)
                 liveSkipReason = "Live ignored/VIP rank"
             elseif gConfig and gConfig.ranks and gConfig.ranks[item.targetRankIndex] and gConfig.ranks[item.targetRankIndex].isIgnored then
                 liveSkipReason = "Target rank is ignored/VIP"
+            elseif gConfig and gConfig.ranks and gConfig.ranks[item.targetRankIndex] and gConfig.ranks[item.targetRankIndex].isWelcome then
+                liveSkipReason = "Target rank is Welcome / New Member rank"
             elseif liveOverride == "ignore" then
                 liveSkipReason = "Ignored user (frozen)"
             elseif liveOverride == "nodemote" and stepAction == "DEMOTE" then
                 liveSkipReason = "No-Demote user shield"
-            else
+            elseif gConfig and gConfig.ranks and gConfig.ranks[currentRank] and gConfig.ranks[currentRank].isWelcome then
+                local holdDaysLive = tonumber(gConfig.welcomeHoldDays)
+                if holdDaysLive == nil then holdDaysLive = 7 end
+                if holdDaysLive > 0 and (gConfig.welcomeEarlyPromote ~= true) then
+                    local awLive = FR.savedVars and FR.savedVars.autoWelcome
+                    local awMap = awLive and awLive.firstSeen and awLive.firstSeen[itemGuildId]
+                    local wrMap = arSettings and arSettings.welcomeFirstSeen and arSettings.welcomeFirstSeen[itemGuildId]
+                    local jTs = (awMap and (awMap[cleanLive] or awMap["@" .. cleanLive])) or (wrMap and wrMap[cleanLive]) or nil
+                    if jTs and (GetTimeStamp() - jTs) < (holdDaysLive * 86400) then
+                        liveSkipReason = "Welcome / Trainee hold period still active"
+                    end
+                end
+            end
+            if not liveSkipReason then
                 local isNoteShielded, noteReason, noteAllowPromote = CheckProtectedRankNote(liveNote, arSettings.protectDNR ~= false)
                 if isNoteShielded and (not noteAllowPromote or stepAction == "DEMOTE") then
                     liveSkipReason = "Live note shield (" .. tostring(noteReason) .. ")"
@@ -1836,8 +2077,8 @@ function FR:BuildAutoRanksUI(parent)
         hoverBg = { 0.18, 0.14, 0.06, 0.95 },
         normalEdge = { 0.60, 0.45, 0.15, 0.70 },
         hoverEdge = { 0.95, 0.70, 0.20, 1.0 },
-        tooltipTitle = "Lookback Window",
-        tooltipText = "Cycle the sales & bank dues audit window (7, 10, 14, 15, or 30 days).",
+        tooltipTitle = "Global Lookback Window",
+        tooltipText = "GLOBAL SETTING (shared across ALL guilds): Cycle the sales & bank dues audit window (7, 10, 14, 15, or 30 days).",
     })
     windowBtn:SetHandler("OnClicked", function()
         local cycles = { 7, 10, 14, 15, 30 }
@@ -1953,8 +2194,8 @@ function FR:BuildAutoRanksUI(parent)
         hoverEdge = { 0.40, 0.80, 1.00, 1.00 },
         normalTextColor = { 0.4, 0.85, 1, 1 },
         hoverTextColor = { 0.7, 0.95, 1, 1 },
-        tooltipTitle = "Configure Rank Dues",
-        tooltipText = "Open the rank threshold setup drawer to customize sales and bank dues requirements for each guild rank.",
+        tooltipTitle = "Per-Guild Rank Dues & Welcome Setup",
+        tooltipText = "Open the Per-Guild ladder editor to customize sales/dues thresholds, VIP/Ignored ranks, and the Welcome/New-Member hold period independently for each guild.",
     })
     configBtn:SetHandler("OnClicked", function()
         self:ToggleRankConfigDrawer()
@@ -2294,7 +2535,7 @@ function FR:BuildRankConfigDrawer(parent)
         return l
     end
     local hRank   = MakeColHdr("HRank",   hdrBar,  TOPLEFT, TOPLEFT, 10,  150, "RANK (#)")
-    local hVIP    = MakeColHdr("HVIP",    hRank,   LEFT,    RIGHT,   8,   74,  "VIP / IGNORE")
+    local hVIP    = MakeColHdr("HVIP",    hRank,   LEFT,    RIGHT,   8,   82,  "ROLE")
     local hSales  = MakeColHdr("HSales",  hVIP,    LEFT,    RIGHT,   8,   116, "MIN SALES (GOLD)")
     local hCount  = MakeColHdr("HCount",  hSales,  LEFT,    RIGHT,   8,   76,  "COUNT (#)")
     local hDues   = MakeColHdr("HDues",   hCount,  LEFT,    RIGHT,   8,   110, "MIN DUES (GOLD)")
@@ -2323,20 +2564,104 @@ function FR:BuildRankConfigDrawer(parent)
         rNameLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
         rCtrl.nameLbl = rNameLbl
 
-        -- Ignore / VIP Toggle Button
+        -- Role Toggle Button: Active -> Ignored (VIP) -> Welcome (New Member / Grace)
         local ignoreBtn = wm:CreateControl("$(parent)_IgnoreBtn", rCtrl, CT_BUTTON)
         ignoreBtn:SetAnchor(LEFT, rNameLbl, RIGHT, 8, 0)
-        ignoreBtn:SetDimensions(74, 22)
+        ignoreBtn:SetDimensions(82, 22)
         ignoreBtn:SetFont("ZoFontGameSmall")
         ignoreBtn:SetText("Active")
         self:StyleTactileButton(ignoreBtn, {
             normalBg = { 0.08, 0.08, 0.12, 0.85 },
             hoverBg = { 0.14, 0.14, 0.20, 0.95 },
             normalEdge = { 0.30, 0.30, 0.35, 0.65 },
-            tooltipTitle = "Toggle Rank Ignore / VIP",
-            tooltipText = "When Ignored (VIP), members in this rank will never be demoted, and no members will be auto-promoted into this rank.",
+            tooltipTitle = "Cycle Rank Role",
+            tooltipText = "Click to cycle: Active (selling/floor rank) -> Ignored (VIP/protected) -> Welcome (new-member grace rank with configurable hold duration).",
         })
         rCtrl.ignoreBtn = ignoreBtn
+
+        -- Inline Welcome Hold Controls (visible ONLY on the designated Welcome / New Member rank row)
+        local wHoldLbl = wm:CreateControl("$(parent)_WHoldLbl", rCtrl, CT_LABEL)
+        wHoldLbl:SetAnchor(LEFT, ignoreBtn, RIGHT, 8, 0)
+        wHoldLbl:SetDimensions(36, 22)
+        wHoldLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+        wHoldLbl:SetFont("ZoFontGameSmall")
+        wHoldLbl:SetColor(0.55, 0.95, 0.72, 1)
+        wHoldLbl:SetText("Hold:")
+        wHoldLbl:SetHidden(true)
+
+        local wDecBtn = wm:CreateControl("$(parent)_WDec", rCtrl, CT_BUTTON)
+        wDecBtn:SetAnchor(LEFT, wHoldLbl, RIGHT, 4, 0)
+        wDecBtn:SetDimensions(20, 22)
+        wDecBtn:SetFont("ZoFontGameBold")
+        wDecBtn:SetText("<")
+        self:StyleTactileButton(wDecBtn, { normalBg = { 0.06, 0.14, 0.10, 0.90 }, normalEdge = { 0.20, 0.70, 0.42, 0.80 } })
+        wDecBtn:SetHidden(true)
+
+        local wValLbl = wm:CreateControl("$(parent)_WVal", rCtrl, CT_LABEL)
+        wValLbl:SetAnchor(LEFT, wDecBtn, RIGHT, 4, 0)
+        wValLbl:SetDimensions(30, 22)
+        wValLbl:SetHorizontalAlignment(TEXT_ALIGN_CENTER)
+        wValLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+        wValLbl:SetFont("ZoFontGameBold")
+        wValLbl:SetColor(0.45, 1.0, 0.65, 1)
+        wValLbl:SetText("1")
+        wValLbl:SetHidden(true)
+
+        local wIncBtn = wm:CreateControl("$(parent)_WInc", rCtrl, CT_BUTTON)
+        wIncBtn:SetAnchor(LEFT, wValLbl, RIGHT, 4, 0)
+        wIncBtn:SetDimensions(20, 22)
+        wIncBtn:SetFont("ZoFontGameBold")
+        wIncBtn:SetText(">")
+        self:StyleTactileButton(wIncBtn, { normalBg = { 0.06, 0.14, 0.10, 0.90 }, normalEdge = { 0.20, 0.70, 0.42, 0.80 } })
+        wIncBtn:SetHidden(true)
+
+        local wUnitBtn = wm:CreateControl("$(parent)_WUnit", rCtrl, CT_BUTTON)
+        wUnitBtn:SetAnchor(LEFT, wIncBtn, RIGHT, 6, 0)
+        wUnitBtn:SetDimensions(62, 22)
+        wUnitBtn:SetFont("ZoFontGameSmall")
+        wUnitBtn:SetText("Weeks")
+        self:StyleTactileButton(wUnitBtn, {
+            normalBg = { 0.06, 0.16, 0.12, 0.92 },
+            hoverBg = { 0.10, 0.24, 0.18, 1.0 },
+            normalEdge = { 0.25, 0.80, 0.50, 0.85 },
+            normalTextColor = { 0.45, 1.0, 0.68, 1 },
+            tooltipTitle = "Hold Duration Unit",
+            tooltipText = "Switch between Days and Weeks for keeping new members on this Welcome rank before graduating.",
+        })
+        wUnitBtn:SetHidden(true)
+
+        local wModeBtn = wm:CreateControl("$(parent)_WMode", rCtrl, CT_BUTTON)
+        wModeBtn:SetAnchor(LEFT, wUnitBtn, RIGHT, 8, 0)
+        wModeBtn:SetDimensions(118, 22)
+        wModeBtn:SetFont("ZoFontGameSmall")
+        wModeBtn:SetText("Hold Full Term")
+        self:StyleTactileButton(wModeBtn, {
+            normalBg = { 0.08, 0.12, 0.16, 0.92 },
+            hoverBg = { 0.12, 0.18, 0.24, 1.0 },
+            normalEdge = { 0.25, 0.65, 0.85, 0.85 },
+            normalTextColor = { 0.65, 0.92, 1.0, 1 },
+            tooltipTitle = "Welcome Graduation Policy",
+            tooltipText = "HOLD FULL TERM: Keeps recruits on this rank for the full duration before graduating into their earned selling rank (or floor).\nEARLY ON SALE: Promotes early if they qualify for a selling rank, while still shielding 0-sale recruits until the timer expires.",
+        })
+        wModeBtn:SetHidden(true)
+
+        local wSummaryLbl = wm:CreateControl("$(parent)_WSummary", rCtrl, CT_LABEL)
+        wSummaryLbl:SetAnchor(LEFT, wModeBtn, RIGHT, 8, 0)
+        wSummaryLbl:SetAnchor(RIGHT, rCtrl, RIGHT, -8, 0)
+        wSummaryLbl:SetHeight(22)
+        wSummaryLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+        wSummaryLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        wSummaryLbl:SetFont("ZoFontGameSmall")
+        wSummaryLbl:SetColor(0.55, 0.92, 0.72, 1)
+        wSummaryLbl:SetHidden(true)
+
+        rCtrl.wHoldLbl = wHoldLbl
+        rCtrl.wDecBtn = wDecBtn
+        rCtrl.wValLbl = wValLbl
+        rCtrl.wIncBtn = wIncBtn
+        rCtrl.wUnitBtn = wUnitBtn
+        rCtrl.wModeBtn = wModeBtn
+        rCtrl.wSummaryLbl = wSummaryLbl
 
         -- Sales Stepper & EditBox
         local sDecBtn = wm:CreateControl("$(parent)_SDec", rCtrl, CT_BUTTON)
@@ -2614,7 +2939,7 @@ function FR:CommitRankConfigEditBoxes(guildId)
     for r = 1, math.min(#self.rankDrawerRows, numRanks) do
         local rCtrl = self.rankDrawerRows[r]
         local rCfg = gConfig.ranks[r]
-        if rCtrl and rCfg and not rCtrl:IsHidden() and not rCfg.isOfficer and not rCfg.isIgnored then
+        if rCtrl and rCfg and not rCtrl:IsHidden() and not rCfg.isOfficer and not rCfg.isIgnored and not rCfg.isWelcome then
             if rCtrl.sEdit and not rCtrl.sEditBg:IsHidden() then
                 local v = math.max(0, math.floor(tonumber(rCtrl.sEdit:GetText()) or 0))
                 rCfg.minSales = v
@@ -2708,14 +3033,14 @@ function FR:RefreshRankConfigDrawer()
     end
 
     if self.rankDrawerTitleLbl then
-        self.rankDrawerTitleLbl:SetText(string.format("|cFF9900RANK DUES & THRESHOLDS:|r |c00FFCC%s|r", gName))
+        self.rankDrawerTitleLbl:SetText(string.format("|cFF9900PER-GUILD RANK DUES:|r |c00FFCC%s|r", gName))
     end
     if self.rankDrawerSubLbl then
         local syncInfo = "|c59E08A⚡ Staff Relay Sync Active|r"
         if (tonumber(gConfig.updatedAt) or 0) > 0 and gConfig.updatedBy and gConfig.updatedBy ~= "" then
             syncInfo = string.format("|c59E08A⚡ Synced by %s|r", tostring(gConfig.updatedBy))
         end
-        self.rankDrawerSubLbl:SetText(string.format("Configure minimum sales gold, sale counts, and bank dues per rank  •  %s", syncInfo))
+        self.rankDrawerSubLbl:SetText(string.format("|cFFD700Applies ONLY to %s|r (Lookback Window is Global)  •  %s", gName, syncInfo))
     end
     if self.rankDrawerProbationBtn then
         self.rankDrawerProbationBtn:SetText(string.format("Probation: %dd", tonumber(gConfig.probationDays) or 7))
@@ -2779,12 +3104,23 @@ function FR:RefreshRankConfigDrawer()
         local rCtrl = self.rankDrawerRows[r]
         if r <= numRanks then
             rCtrl:SetHidden(false)
-            local rCfg = (gConfig.ranks and gConfig.ranks[r]) or { name = (GetFinalGuildRankName and GetFinalGuildRankName(gId, r)) or string.format("Rank %d", r), minSales = 0, minSalesCount = 0, minDues = 0, mode = "OR", isOfficer = (r <= 2), isIgnored = false }
+            local rCfg = (gConfig.ranks and gConfig.ranks[r]) or { name = (GetFinalGuildRankName and GetFinalGuildRankName(gId, r)) or string.format("Rank %d", r), minSales = 0, minSalesCount = 0, minDues = 0, mode = "OR", isOfficer = (r <= 2), isIgnored = false, isWelcome = false }
             local isOfficer = rCfg.isOfficer or self:IsOfficerCapableRank(gId, r) or (r <= 2)
             local isIgnored = rCfg.isIgnored and not isOfficer
+            local isWelcome = rCfg.isWelcome and not isOfficer and not isIgnored
 
             local rankDisplayName = rCfg.name or (GetFinalGuildRankName and GetFinalGuildRankName(gId, r)) or string.format("Rank %d", r)
             rCtrl.nameLbl:SetText(string.format("|cFFFFFF#%d: %s|r", r, rankDisplayName))
+
+            local function SetWelcomeRowVisible(show)
+                if rCtrl.wHoldLbl then rCtrl.wHoldLbl:SetHidden(not show) end
+                if rCtrl.wDecBtn then rCtrl.wDecBtn:SetHidden(not show) end
+                if rCtrl.wValLbl then rCtrl.wValLbl:SetHidden(not show) end
+                if rCtrl.wIncBtn then rCtrl.wIncBtn:SetHidden(not show) end
+                if rCtrl.wUnitBtn then rCtrl.wUnitBtn:SetHidden(not show) end
+                if rCtrl.wModeBtn then rCtrl.wModeBtn:SetHidden(not show) end
+                if rCtrl.wSummaryLbl then rCtrl.wSummaryLbl:SetHidden(not show) end
+            end
 
             if isOfficer then
                 rCtrl.ignoreBtn:SetText("|c59E08A🛡 Officer|r")
@@ -2795,6 +3131,7 @@ function FR:RefreshRankConfigDrawer()
                     normalTextColor = { 0.4, 0.9, 0.5, 1 },
                 })
 
+                SetWelcomeRowVisible(false)
                 rCtrl.sDecBtn:SetHidden(true)
                 rCtrl.sEditBg:SetHidden(true)
                 rCtrl.sIncBtn:SetHidden(true)
@@ -2816,6 +3153,7 @@ function FR:RefreshRankConfigDrawer()
                     normalTextColor = { 1, 0.85, 0.20, 1 },
                 })
 
+                SetWelcomeRowVisible(false)
                 rCtrl.sDecBtn:SetHidden(true)
                 rCtrl.sEditBg:SetHidden(true)
                 rCtrl.sIncBtn:SetHidden(true)
@@ -2829,7 +3167,92 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.offLbl:SetText("|cFFD700⭐ VIP / Protected Rank|r")
 
                 rCtrl.ignoreBtn:SetHandler("OnClicked", function()
+                    for k = 1, numRanks do
+                        if gConfig.ranks[k] then gConfig.ranks[k].isWelcome = false end
+                    end
                     rCfg.isIgnored = false
+                    rCfg.isWelcome = true
+                    gConfig.welcomeRankInitialized = true
+                    self:StampGuildRankConfigUpdated(gId)
+                    self:RefreshRankConfigDrawer()
+                end)
+            elseif isWelcome then
+                rCtrl.ignoreBtn:SetText("|c59E08A🌱 Welcome|r")
+                rCtrl.ignoreBtn:SetEnabled(true)
+                self:UpdateTactileTheme(rCtrl.ignoreBtn, {
+                    normalBg = { 0.05, 0.18, 0.11, 0.95 },
+                    hoverBg = { 0.08, 0.26, 0.16, 1.00 },
+                    normalEdge = { 0.28, 0.90, 0.55, 0.95 },
+                    normalTextColor = { 0.45, 1.0, 0.68, 1 },
+                })
+
+                rCtrl.sDecBtn:SetHidden(true)
+                rCtrl.sEditBg:SetHidden(true)
+                rCtrl.sIncBtn:SetHidden(true)
+                rCtrl.cDecBtn:SetHidden(true)
+                rCtrl.cEditBg:SetHidden(true)
+                rCtrl.cIncBtn:SetHidden(true)
+                rCtrl.dDecBtn:SetHidden(true)
+                rCtrl.dEditBg:SetHidden(true)
+                rCtrl.dIncBtn:SetHidden(true)
+                rCtrl.modeBtn:SetHidden(true)
+                rCtrl.offLbl:SetText("")
+                SetWelcomeRowVisible(true)
+
+                local holdDays = tonumber(gConfig.welcomeHoldDays)
+                if holdDays == nil then holdDays = 7 end
+                local unit = (gConfig.welcomeHoldUnit == "weeks") and "weeks" or "days"
+                local displayVal = (unit == "weeks") and math.max(0, math.floor(holdDays / 7 + 0.5)) or math.max(0, math.floor(holdDays))
+                local earlyMode = (gConfig.welcomeEarlyPromote == true)
+
+                rCtrl.wValLbl:SetText(tostring(displayVal))
+                rCtrl.wUnitBtn:SetText(unit == "weeks" and (displayVal == 1 and "Week" or "Weeks") or (displayVal == 1 and "Day" or "Days"))
+                rCtrl.wModeBtn:SetText(earlyMode and "Early on Sale" or "Hold Full Term")
+                if holdDays <= 0 then
+                    rCtrl.wSummaryLbl:SetText("|cAAAAAAImmediate graduation (no hold)|r")
+                else
+                    rCtrl.wSummaryLbl:SetText(string.format("%dd grace %s", holdDays, earlyMode and "(or early sale)" or "-> Selling Rank"))
+                end
+
+                local function StepWelcomeDuration(dir)
+                    local steps = (unit == "weeks") and WELCOME_WEEK_STEPS or WELCOME_DAY_STEPS
+                    local cur = (unit == "weeks") and math.max(0, math.floor(holdDays / 7 + 0.5)) or math.max(0, math.floor(holdDays))
+                    local nxt = cur
+                    if dir < 0 then
+                        for idx = #steps, 1, -1 do
+                            if steps[idx] < cur then nxt = steps[idx]; break end
+                        end
+                    else
+                        for idx = 1, #steps do
+                            if steps[idx] > cur then nxt = steps[idx]; break end
+                        end
+                    end
+                    gConfig.welcomeHoldDays = (unit == "weeks") and (nxt * 7) or nxt
+                    self:StampGuildRankConfigUpdated(gId)
+                    self:RefreshRankConfigDrawer()
+                end
+                rCtrl.wDecBtn:SetHandler("OnClicked", function() StepWelcomeDuration(-1) end)
+                rCtrl.wIncBtn:SetHandler("OnClicked", function() StepWelcomeDuration(1) end)
+                rCtrl.wUnitBtn:SetHandler("OnClicked", function()
+                    if unit == "weeks" then
+                        gConfig.welcomeHoldUnit = "days"
+                        gConfig.welcomeHoldDays = math.max(0, math.floor(holdDays))
+                    else
+                        gConfig.welcomeHoldUnit = "weeks"
+                        local wk = (holdDays > 0) and math.max(1, math.floor(holdDays / 7 + 0.5)) or 0
+                        gConfig.welcomeHoldDays = wk * 7
+                    end
+                    self:StampGuildRankConfigUpdated(gId)
+                    self:RefreshRankConfigDrawer()
+                end)
+                rCtrl.wModeBtn:SetHandler("OnClicked", function()
+                    gConfig.welcomeEarlyPromote = not (gConfig.welcomeEarlyPromote == true)
+                    self:StampGuildRankConfigUpdated(gId)
+                    self:RefreshRankConfigDrawer()
+                end)
+                rCtrl.ignoreBtn:SetHandler("OnClicked", function()
+                    rCfg.isWelcome = false
+                    gConfig.welcomeRankInitialized = true
                     self:StampGuildRankConfigUpdated(gId)
                     self:RefreshRankConfigDrawer()
                 end)
@@ -2842,6 +3265,8 @@ function FR:RefreshRankConfigDrawer()
                     normalEdge = { 0.30, 0.30, 0.35, 0.65 },
                     normalTextColor = { 0.7, 0.7, 0.7, 1 },
                 })
+
+                SetWelcomeRowVisible(false)
 
                 rCtrl.sDecBtn:SetHidden(false)
                 rCtrl.sEditBg:SetHidden(false)
@@ -3120,6 +3545,13 @@ function FR:RefreshAutoRanksGrid(keepScrollPos)
             self.autoRanksMasterCheck.allSelected = allSel
             self.autoRanksMasterCheck:SetText(allSel and "[X]" or "[ ]")
         end
+        if self.autoRanksConfigBtn then
+            if self.selectedGuildIndex == 0 then
+                self.autoRanksConfigBtn:SetText("⚙ Per-Guild Dues")
+            else
+                self.autoRanksConfigBtn:SetText("⚙ Rank Dues")
+            end
+        end
         if self.autoRanksApplyBtn then
             if self.selectedGuildIndex == 0 then
                 self.autoRanksApplyBtn:SetText(string.format("Apply All (%d)", pending))
@@ -3217,7 +3649,39 @@ function FR:RenderAutoRanksRows(keepScrollPos)
     end
 
     if self.autoRanksFooterLbl then
-        self.autoRanksFooterLbl:SetText(string.format("Roster: %d members  •  Right-Click row to Ignore/No-Demote  •  Drag brass scrollbar", total))
+        local dnrOn = (self.savedVars and self.savedVars.autoRanks and self.savedVars.autoRanks.protectDNR ~= false)
+        local dnrBadge = dnrOn and "|c59E08A🛡 DNR: ON|r" or "|cFF5555🛡 DNR: OFF|r"
+        if self.selectedGuildIndex == 0 and self.GetRedfurGuilds then
+            local parts = {}
+            for _, g in ipairs(self:GetRedfurGuilds() or {}) do
+                local cfg = self:GetGuildRankConfig(g.guildId)
+                local hasW = false
+                if cfg and cfg.ranks then
+                    for _, rc in pairs(cfg.ranks) do
+                        if rc and rc.isWelcome then hasW = true; break end
+                    end
+                end
+                local ruleTxt = hasW and ("W:" .. FormatWelcomeHoldSetting(cfg)) or ("P:" .. tostring(tonumber(cfg and cfg.probationDays) or 7) .. "d")
+                table.insert(parts, string.format("|c%s%s|r %s/Cap%d", g.badgeColor or "FFD700", g.shortTag or "G", ruleTxt, tonumber(cfg and cfg.demoteCap) or 1))
+            end
+            self.autoRanksFooterLbl:SetText(string.format("%s  |  Global: %dd  |  %s",
+                table.concat(parts, " • "), self.autoRankLookbackDays or 10, dnrBadge))
+        else
+            local curGId = self:ResolveGuildId(self.selectedGuildIndex or 1)
+            local cfg = curGId and curGId > 0 and self:GetGuildRankConfig(curGId) or nil
+            local gName = (curGId and GetGuildName and GetGuildName(curGId)) or "Guild"
+            local wInfo = ""
+            if cfg and cfg.ranks then
+                for _, rc in pairs(cfg.ranks) do
+                    if rc and rc.isWelcome then
+                        wInfo = string.format(" • Welcome: %s", FormatWelcomeHoldSetting(cfg))
+                        break
+                    end
+                end
+            end
+            self.autoRanksFooterLbl:SetText(string.format("%s (%d shown%s)  •  %s  •  Right-click row: Ignore/No-Demote",
+                gName, total, wInfo, dnrBadge))
+        end
     end
 end
 
@@ -4052,7 +4516,8 @@ function FR:RefreshAutoWelcomeDrawer()
     local aw = self.savedVars and self.savedVars.autoWelcome
 
     if self.autoWelcomeEditorHdr then
-        self.autoWelcomeEditorHdr:SetText(string.format("Letter: |c00FFCC%s|r", gName))
+        local scopeHint = (self.selectedGuildIndex == 0) and " |c888888(Per-Guild Template; queue shows All Redfur)|r" or ""
+        self.autoWelcomeEditorHdr:SetText(string.format("Per-Guild Letter: |c00FFCC%s|r%s", gName, scopeHint))
     end
 
     if self.autoWelcomeGuildBtns then
@@ -4823,6 +5288,17 @@ end
 
 function FR:OnGuildMemberAdded(guildId, displayName)
     if not self.savedVars or not self.savedVars.autoWelcome then return end
+    local lower = string.lower(displayName or "")
+    local rawLower = string.gsub(lower, "^@", "")
+    local nowTs = GetTimeStamp()
+
+    -- Always record join timestamp for Welcome / Trainee grace timer even if Auto-Welcome mail is disabled!
+    if rawLower ~= "" and guildId and guildId > 0 and self.savedVars.autoRanks then
+        self.savedVars.autoRanks.welcomeFirstSeen = self.savedVars.autoRanks.welcomeFirstSeen or {}
+        self.savedVars.autoRanks.welcomeFirstSeen[guildId] = self.savedVars.autoRanks.welcomeFirstSeen[guildId] or {}
+        self.savedVars.autoRanks.welcomeFirstSeen[guildId][rawLower] = self.savedVars.autoRanks.welcomeFirstSeen[guildId][rawLower] or nowTs
+    end
+
     if not self:CanAutoWelcomeInGuild(guildId) then
         return
     end
@@ -4834,9 +5310,6 @@ function FR:OnGuildMemberAdded(guildId, displayName)
     aw.pending[guildId] = aw.pending[guildId] or {}
     aw.firstSeen[guildId] = aw.firstSeen[guildId] or {}
 
-    local lower = string.lower(displayName)
-    local rawLower = string.gsub(lower, "^@", "")
-    local nowTs = GetTimeStamp()
     aw.firstSeen[guildId][rawLower] = aw.firstSeen[guildId][rawLower] or aw.firstSeen[guildId][lower] or nowTs
     aw.firstSeen[guildId][lower] = nil
 

@@ -17,8 +17,13 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
-local MAX_MOTD_BYTES = 1024
-local MAX_MOTD_CHARS = math.min(MAX_GUILD_MOTD_LENGTH or MAX_MOTD_BYTES, MAX_MOTD_BYTES)
+local function GetEsoMotDLimit()
+    if type(MAX_GUILD_MOTD_LENGTH) == "number" and MAX_GUILD_MOTD_LENGTH > 0 then
+        return MAX_GUILD_MOTD_LENGTH
+    end
+    return 2048
+end
+local MAX_MOTD_CHARS = GetEsoMotDLimit()
 
 -- Lightweight fallback only if canonical FR:TruncateUtf8 (defined in FissalRelay.lua) is unavailable
 if not FR.TruncateUtf8 then
@@ -795,7 +800,7 @@ function FR:BuildMotDStudio(parent)
     gaugeLbl:SetMaxLineCount(1)
     gaugeLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     gaugeLbl:SetFont("ZoFontGameBold")
-    gaugeLbl:SetText(string.format("Length: 0 / %d characters (0 / %d bytes)", MAX_MOTD_CHARS, MAX_MOTD_BYTES))
+    gaugeLbl:SetText(string.format("Length: 0 / %d characters (0 bytes)", GetEsoMotDLimit()))
     self.motdStudioGaugeLbl = gaugeLbl
 
     -- 5b. Active Ledger & Token Telemetry Ribbon (Single Bounded Line with Tooltip)
@@ -1244,31 +1249,27 @@ function FR:UpdateMotDStudioGauge()
         resBytes = #resolved
     end
 
-    local effLen = math.max(resChars, resBytes)
+    local maxChars = GetEsoMotDLimit()
     local colorCode = "59E08A"
-    local statusNote = string.format("%d remaining", MAX_MOTD_CHARS - effLen)
+    local statusNote = string.format("%d remaining", maxChars - resChars)
 
-    if effLen > MAX_MOTD_CHARS then
+    if resChars > maxChars then
         colorCode = "FF5555"
-        if resBytes > MAX_MOTD_CHARS and resChars <= MAX_MOTD_CHARS then
-            statusNote = string.format("|cFF5555+%d bytes OVER UTF-8 limit!|r", resBytes - MAX_MOTD_CHARS)
-        else
-            statusNote = string.format("|cFF5555+%d OVER limit!|r", effLen - MAX_MOTD_CHARS)
-        end
-    elseif effLen > (MAX_MOTD_CHARS - 100) then
+        statusNote = string.format("|cFF5555+%d OVER limit!|r", resChars - maxChars)
+    elseif resChars > (maxChars - 100) then
         colorCode = "FFCC00"
-        statusNote = string.format("|cFFCC00%d remaining (Near limit)|r", MAX_MOTD_CHARS - effLen)
+        statusNote = string.format("|cFFCC00%d remaining (Near limit)|r", maxChars - resChars)
     end
 
     if hasTokens then
-        local tagStatus = (math.max(charCount, byteCount) > MAX_MOTD_CHARS and effLen <= MAX_MOTD_CHARS)
+        local tagStatus = (charCount > maxChars and resChars <= maxChars)
             and "|c59E08A● Tags resolve within limit!|r"
-            or (effLen <= MAX_MOTD_CHARS and "|c59E08A● Ready to interpolate|r" or "|cFF5555▲ Exceeds limit after tags|r")
-        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r • Live Push: |c%s%d chars / %d bytes (max %d)|r (%s) • %s",
-            charCount, colorCode, resChars, resBytes, MAX_MOTD_CHARS, statusNote, tagStatus))
+            or (resChars <= maxChars and "|c59E08A● Ready to interpolate|r" or "|cFF5555▲ Exceeds limit after tags|r")
+        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r • Live Push: |c%s%d / %d chars|r (|c888888%s bytes|r) • %s • %s",
+            charCount, colorCode, resChars, maxChars, ZO_LocalizeDecimalNumber(resBytes), statusNote, tagStatus))
     else
-        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c%s%s bytes|r) • %s",
-            colorCode, charCount, MAX_MOTD_CHARS, (byteCount > MAX_MOTD_CHARS and "FF5555" or "888888"), ZO_LocalizeDecimalNumber(byteCount), statusNote))
+        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c888888%s bytes|r) • %s",
+            colorCode, charCount, maxChars, ZO_LocalizeDecimalNumber(byteCount), statusNote))
     end
 end
 
@@ -1412,7 +1413,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         local charStatLbl = wm:CreateControl("$(parent)_CharStat", ribbon, CT_LABEL)
         charStatLbl:SetAnchor(RIGHT, ribbon, RIGHT, -10, 0)
         charStatLbl:SetFont("ZoFontGameSmall")
-        charStatLbl:SetText(string.format("Length: 0 / %d chars", MAX_MOTD_CHARS))
+        charStatLbl:SetText(string.format("Length: 0 / %d chars", GetEsoMotDLimit()))
 
         -- Scrollable Preview Box
         local previewBox = wm:CreateControl("$(parent)_PreviewBox", modal, CT_BACKDROP)
@@ -1479,11 +1480,10 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
     end
 
     local modal = self.motdPushModal
-    local effLen = math.max(charCount or 0, byteCount or 0)
+    local maxChars = GetEsoMotDLimit()
     modal.targetGuildLbl:SetText(string.format("Target Guild: |c00FFCC%s|r", guildName))
-    modal.charStatLbl:SetText(string.format("Length: |c%s%d / %d chars|r  (|c%s%d bytes|r)",
-        effLen > (MAX_MOTD_CHARS - 100) and "FF5555" or "59E08A", charCount, MAX_MOTD_CHARS,
-        (byteCount > (MAX_MOTD_CHARS - 100) and "FF5555" or "AAAAAA"), byteCount))
+    modal.charStatLbl:SetText(string.format("Length: |c%s%d / %d chars|r  (|cAAAAAA%d bytes|r)",
+        (charCount or 0) > (maxChars - 100) and "FF5555" or "59E08A", charCount, maxChars, byteCount))
     modal.previewLbl:SetText(resolved)
     if modal.scrollContainer and ZO_Scroll_ResetToTop then
         ZO_Scroll_ResetToTop(modal.scrollContainer)
@@ -1533,8 +1533,9 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId, verifiedResolved,
     local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
     local byteCount = #resolved
 
-    if charCount > MAX_MOTD_CHARS or byteCount > MAX_MOTD_BYTES then
-        self.PrintChat(string.format("|cFF5555Error:|r MotD exceeds ESO's %d-byte limit (%d chars, %d bytes). Please shorten before pushing.", MAX_MOTD_BYTES, charCount, byteCount))
+    local maxChars = GetEsoMotDLimit()
+    if charCount > maxChars then
+        self.PrintChat(string.format("|cFF5555Error:|r MotD exceeds ESO's %d-character limit (%d chars, %d bytes). Please shorten before pushing.", maxChars, charCount, byteCount))
         return
     end
 
@@ -1570,8 +1571,9 @@ function FR:UpdateMotDUI(forceServerPull)
     local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
     local hasPerm = isGM or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_SET_MOTD)
     if self.motdAuthLbl then
-        self.motdAuthLbl:SetText(string.format("MotD Authority: %s",
-            hasPerm and "|c59E08A[AUTHORIZED]|r" or "|cFF5555[READ-ONLY]|r"))
+        local scopeTag = (gIdx == 0) and string.format(" |cFFAA00[Single-Guild: %s]|r", guildName ~= "" and guildName or "Guild") or ""
+        self.motdAuthLbl:SetText(string.format("MotD Authority: %s%s",
+            hasPerm and "|c59E08A[AUTHORIZED]|r" or "|cFF5555[READ-ONLY]|r", scopeTag))
     end
     if self.motdPushBtn then
         self.motdPushBtn:SetEnabled(true)

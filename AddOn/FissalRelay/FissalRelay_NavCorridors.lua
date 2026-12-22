@@ -380,6 +380,158 @@ function FR:GetNavCorridorStats()
     }
 end
 
+FR._navSessionUpdatedHubs = FR._navSessionUpdatedHubs or {}
+
+function FR:GetHubPathingStatus(hubKey)
+    if not hubKey or hubKey == "" then return nil end
+    local cat = self.EnsureZoneTraderCatalog and self:EnsureZoneTraderCatalog() or nil
+    local hub = (cat and cat.hubsByKey) and cat.hubsByKey[hubKey] or nil
+    if hub and hub.isOutlaw then
+        return {
+            state = "outlaw",
+            shortBadge = "|cCC88EE[Refuge]|r",
+            menuBadge = "|cCC88EE[Refuge]|r",
+            detail = "Instanced Outlaws Refuge (door + interior nav)",
+        }
+    end
+
+    local sv = self.savedVars and self.savedVars.navCorridors
+    local learnedCount = 0
+    if sv and type(sv[hubKey]) == "table" then
+        for _, rec in pairs(sv[hubKey]) do
+            if type(rec) == "table" and type(rec.nodes) == "table" and #rec.nodes >= 2 then
+                learnedCount = learnedCount + 1
+            end
+        end
+    end
+
+    local bakedCount = 0
+    local baked = self.STATIC_NAV_CORRIDORS and self.STATIC_NAV_CORRIDORS[hubKey]
+    if type(baked) == "table" then
+        for _, rec in pairs(baked) do
+            if type(rec) == "table" and type(rec.nodes) == "table" and #rec.nodes >= 2 then
+                bakedCount = bakedCount + 1
+            end
+        end
+    end
+
+    local missingCoords, reticleOnly = 0, 0
+    if hub and hub.traders then
+        for _, t in ipairs(hub.traders) do
+            local wc = self.GetKioskWorldCoord and self:GetKioskWorldCoord(t.trader) or nil
+            if not wc or not wc.wx or not wc.wz then
+                missingCoords = missingCoords + 1
+            elseif wc.q == "reticle" then
+                reticleOnly = reticleOnly + 1
+            end
+        end
+    end
+
+    local sessionInfo = self._navSessionUpdatedHubs and self._navSessionUpdatedHubs[hubKey]
+    if sessionInfo then
+        return {
+            state = "session_updated",
+            shortBadge = "|c59E08A[Path Updated!]|r",
+            menuBadge = "|c59E08A[Updated ★]|r",
+            detail = string.format("Updated this session (%s, %.0fm, %d pts)", sessionInfo.action or "Learned", sessionInfo.len or 0, sessionInfo.nodes or 0),
+        }
+    elseif learnedCount > 0 then
+        return {
+            state = "local_updated",
+            shortBadge = "|c59E08A[Updated]|r",
+            menuBadge = "|c59E08A[Updated]|r",
+            detail = string.format("%d learned local corridor(s) in SavedVariables", learnedCount),
+        }
+    elseif missingCoords > 0 then
+        return {
+            state = "needs_coords",
+            shortBadge = "|cFF6666[Needs 3D]|r",
+            menuBadge = "|cFF6666[Needs 3D]|r",
+            detail = string.format("%d trader(s) missing exact 3D coordinates — visit & interact", missingCoords),
+        }
+    elseif bakedCount == 0 then
+        return {
+            state = "needs_path",
+            shortBadge = "|cFFAA00[Needs Path]|r",
+            menuBadge = "|cFFAA00[Needs Path]|r",
+            detail = "No 3D corridor yet — sprint here with /fr navlearn to improve",
+        }
+    end
+
+    local qNote = (reticleOnly > 0) and string.format(" (%d reticle est.)", reticleOnly) or ""
+    return {
+        state = "curated",
+        shortBadge = "|c00FFCC[3D Path]|r",
+        menuBadge = "|c00FFCC[3D Path]|r",
+        detail = string.format("%d curated 3D corridor(s)%s", bakedCount, qNote),
+    }
+end
+
+function FR:GetZonePathingSummary(zoneUpper)
+    if not zoneUpper or zoneUpper == "" then return nil end
+    local cat = self.EnsureZoneTraderCatalog and self:EnsureZoneTraderCatalog() or nil
+    local zEntry = (cat and cat.byZone) and cat.byZone[zoneUpper] or nil
+    if not zEntry then return nil end
+
+    local totalHubs, mappedHubs, needsPathHubs, needsCoordsHubs, updatedHubs, sessionUpdatedHubs = 0, 0, 0, 0, 0, 0
+    local function Tally(hubList)
+        for _, hub in ipairs(hubList or {}) do
+            totalHubs = totalHubs + 1
+            local st = self:GetHubPathingStatus(hub.hubKey)
+            if st then
+                if st.state == "session_updated" then
+                    sessionUpdatedHubs = sessionUpdatedHubs + 1
+                    updatedHubs = updatedHubs + 1
+                    mappedHubs = mappedHubs + 1
+                elseif st.state == "local_updated" then
+                    updatedHubs = updatedHubs + 1
+                    mappedHubs = mappedHubs + 1
+                elseif st.state == "curated" then
+                    mappedHubs = mappedHubs + 1
+                elseif st.state == "needs_coords" then
+                    needsCoordsHubs = needsCoordsHubs + 1
+                elseif st.state == "needs_path" then
+                    needsPathHubs = needsPathHubs + 1
+                end
+            end
+        end
+    end
+    Tally(zEntry.townHubs)
+    Tally(zEntry.overlandHubs)
+
+    local parts = {}
+    if sessionUpdatedHubs > 0 then
+        parts[#parts + 1] = string.format("|c59E08A★ %d Updated|r", sessionUpdatedHubs)
+    elseif updatedHubs > 0 then
+        parts[#parts + 1] = string.format("|c59E08A%d Local Updated|r", updatedHubs)
+    end
+    if needsCoordsHubs > 0 then
+        parts[#parts + 1] = string.format("|cFF6666%d Need 3D|r", needsCoordsHubs)
+    end
+    if needsPathHubs > 0 then
+        parts[#parts + 1] = string.format("|cFFAA00%d Need Path|r", needsPathHubs)
+    end
+    local summaryText
+    if #parts == 0 then
+        summaryText = (totalHubs > 0) and "|c59E08A✓ Zone 3D Pathing Ready|r" or "|c888888Refuge only|r"
+    else
+        summaryText = table.concat(parts, " • ")
+        if (needsPathHubs > 0 or needsCoordsHubs > 0) and not self._navLearnMappingMode then
+            summaryText = summaryText .. " |c888888(/fr navlearn)|r"
+        end
+    end
+
+    return {
+        totalHubs = totalHubs,
+        mappedHubs = mappedHubs,
+        needsPathHubs = needsPathHubs,
+        needsCoordsHubs = needsCoordsHubs,
+        updatedHubs = updatedHubs,
+        sessionUpdatedHubs = sessionUpdatedHubs,
+        summaryText = summaryText,
+    }
+end
+
 -- Find the best matching corridor (user-learned overrides baked seed) for the player's current
 -- 3D position and target trader in `hubKey` (zero allocations per 20 Hz tick).
 function FR:FindBestNavCorridor(hubKey, curZoneId, pwx, pwy, pwz, targetWx, targetWy, targetWz)
@@ -765,13 +917,27 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
 
     local saved, info = self:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, arrivedTrader, nodes, durSec)
     if saved and type(info) == "table" then
+        self._navSessionUpdatedHubs = self._navSessionUpdatedHubs or {}
+        self._navSessionUpdatedHubs[hubKey] = {
+            action = info.improved and "Improved" or "Learned",
+            ts = GetTimeStamp and GetTimeStamp() or 0,
+            len = info.lengthM,
+            nodes = info.nodes,
+        }
         local hudActive = (self.wayfinderMode ~= "status") and self.hud and not self.hud:IsHidden()
+        if hudActive and self.UpdateWayfinderHUD then
+            self:UpdateWayfinderHUD(true)
+        end
         if self._navLearnMappingMode or hudActive or (self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode) then
             self.PrintChat(string.format(
                 "|c00FFCCNav3D Corridor %s:|r |cFFD700%s|r (%s) — |c59E08A%d pts|r, %.0fm in %.1fs",
                 info.improved and "Improved" or "Learned",
                 cityLabel, spawnKey, info.nodes, info.lengthM, info.durationSec
             ))
+            if ZO_Alert and UI_ALERT_CATEGORY_ALERT then
+                ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, string.format("|c59E08A[Nav3D]|r Path %s: %s (%.0fm, %d pts)",
+                    info.improved and "Improved" or "Learned", cityLabel, info.lengthM, info.nodes))
+            end
         end
     elseif self._navLearnMappingMode and info and info ~= "not_faster" then
         self.PrintChat(string.format("|cFFAA00Nav3D Learn skipped (%s):|r %s", tostring(cityLabel), tostring(info)))

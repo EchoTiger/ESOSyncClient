@@ -340,7 +340,7 @@ FR.ZONE_ESO_ALIASES = {
     ["CRAGLORN"]           = { "Craglorn" },
     ["DESHAAN"]            = { "Deshaan" },
     ["EASTMARCH"]          = { "Eastmarch" },
-    ["FARGRAVE"]           = { "Fargrave", "Fargrave City District", "The Deadlands", "Deadlands" },
+    ["FARGRAVE"]           = { "Fargrave", "Fargrave City District", "The Shambles", "Fargrave Outlaws Refuge" },
     ["GALEN"]              = { "Galen", "Galen and Y'ffelon" },
     ["GLENUMBRA"]          = { "Glenumbra" },
     ["GOLD COAST"]         = { "Gold Coast" },
@@ -2849,7 +2849,9 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
 
     local tp = hub.teleport or {}
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
-    hud.routeLbl:SetText(string.format("Port: %s%s", tp.label or "None", costTag))
+    local pathStatus = (hub.hubKey and self.GetHubPathingStatus) and self:GetHubPathingStatus(hub.hubKey) or nil
+    local pathBadge = (pathStatus and pathStatus.shortBadge and pathStatus.shortBadge ~= "") and ("  " .. pathStatus.shortBadge) or ""
+    hud.routeLbl:SetText(string.format("Port: %s%s%s", tp.label or "None", costTag, pathBadge))
     hud.hintLbl:SetText(tp.hint or hub.topReasonDetail or "")
 
     if hasArrived then
@@ -2921,18 +2923,25 @@ end
 function FR:ToggleSpeedrunHUD(forceState)
     if self.CreateHUD then self:CreateHUD() end
     if not self.hud then return end
+    -- Judge toggle intent by savedVars/wayfinderMode (NOT hud:IsHidden(), because Console suppresses HUD while open!)
+    local consoleOpen = (self.consoleWindow and not self.consoleWindow:IsHidden()) == true
     local isWayfinderActive = (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHud == true)
         and (self.wayfinderMode ~= nil and self.wayfinderMode ~= "status")
-        and (not self.hud:IsHidden())
     local show = (forceState ~= nil) and (forceState == true) or (not isWayfinderActive)
     if show then
         -- Enable cursor mode when toggled via keybind while in world camera mode so buttons are clickable
-        if forceState == nil and SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
+        if forceState == nil and not consoleOpen and SetGameCameraUIMode and IsGameCameraUIModeActive and not IsGameCameraUIModeActive() then
             if not SCENE_MANAGER or not SCENE_MANAGER.IsShowing or SCENE_MANAGER:IsShowing("hud") then
                 SetGameCameraUIMode(true)
             end
         end
         self:ShowSpeedrunHUD()
+        if consoleOpen then
+            self.PrintChat("Unified Wayfinder HUD |c59E08Aenabled|r (hidden while Command Console is open — close Console to view, or Right-Click [Mini HUD] to switch now).")
+            if self.bidsStatLbl then
+                self.bidsStatLbl:SetText("|c59E08A✓ Mini HUD ON|r — closes Command Console to view (Right-Click [Mini HUD] to switch immediately)")
+            end
+        end
     else
         self._speedrunHudEnabled = false
         self:StopSpeedrunGPSLoop()
@@ -2941,6 +2950,12 @@ function FR:ToggleSpeedrunHUD(forceState)
         elseif self.hud then
             self.hud:SetHidden(true)
         end
+        if consoleOpen and self.bidsStatLbl then
+            self.bidsStatLbl:SetText("|c888888Mini HUD turned OFF.|r Click [Mini HUD] again to re-enable.")
+        end
+    end
+    if self.UpdateMiniHudButtonState then
+        self:UpdateMiniHudButtonState()
     end
 end
 

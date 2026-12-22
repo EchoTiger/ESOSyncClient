@@ -134,6 +134,9 @@ local function EnsureEscCloseHook()
                 return true
             end
             if FR.bumperWindow and not FR.bumperWindow:IsHidden() then
+                if FR.isBumping and ZO_Dialogs_IsShowing and ZO_Dialogs_IsShowing("FISSAL_TTC_BUMP_LOCK_DIALOG") then
+                    return true
+                end
                 FR._bumperManualPreview = false
                 FR._bumperDismissedThisVisit = true
                 if FR.isBumping and FR.CancelBump then
@@ -653,8 +656,8 @@ function FR:CreateConsoleUI()
         hoverEdge = { 1.00, 0.75, 0.20, 1.0 },
         normalTextColor = { 0.95, 0.78, 0.35, 1 },
         hoverTextColor = { 1, 0.95, 0.55, 1 },
-        tooltipTitle = "★ All Redfur Guilds (1-Click AFK)",
-        tooltipText = "Manage and batch-execute Auto-Ranking and Auto-Welcoming across all three Redfur guilds (Post, Dealers, Caravan) with a single click.",
+        tooltipTitle = "★ All Redfur Guilds (Fleet Mode)",
+        tooltipText = "Fleet Mode for Overview & Auto-Ranks: evaluates each Redfur guild (Post, Dealers, Caravan) using its OWN saved per-guild Rank Dues & Welcome settings.\nSingle-guild tabs (MotD Studio, Auditor) always edit one guild at a time.",
     })
     allBtn:SetHandler("OnClicked", function()
         self:SelectConsoleGuild(0)
@@ -1308,7 +1311,7 @@ function FR:BuildTTCBumperTab(parent)
 
     local function UpdateBorderlessBtn()
         local isBL = not self.savedVars or not self.savedVars.settings or self.savedVars.settings.bumperBorderlessMode ~= false
-        borderlessBtn:SetText(string.format("Alt-Tab Safe Mode (Borderless): %s",
+        borderlessBtn:SetText(string.format("Alt-Tab Safe Mode (UI Lock + Borderless): %s",
             isBL and ColorText("Enabled", "00FFCC") or ColorText("Disabled", "888888")))
     end
 
@@ -1356,8 +1359,8 @@ function FR:BuildTTCBumperTab(parent)
         hoverEdge = { 0, 0.85, 0.75, 0.90 },
         normalTextColor = { 0.9, 0.9, 0.9, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
-        tooltipTitle = "Alt-Tab Safe Mode (Borderless Fullscreen)",
-        tooltipText = "Automatically switches ESO from Exclusive Fullscreen to Borderless Windowed Fullscreen when starting a TTC Bump so you can freely Alt-Tab without display lockups or stalled page scans.",
+        tooltipTitle = "Alt-Tab Safe Mode (UI Lock + Borderless)",
+        tooltipText = "Locks ESO's interface with an Alt-absorbing modal dialog (just like TTC) so Alt+Tab never closes the Guild Store, and switches Exclusive Fullscreen to Borderless so scans keep running while tabbed out.",
     })
     borderlessBtn:SetHandler("OnClicked", function()
         local cur = (self.savedVars.settings.bumperBorderlessMode ~= false)
@@ -1931,6 +1934,9 @@ function FR:ToggleConsole(show)
     self.consoleWindow:SetHidden(not show)
     if self.RefreshUnifiedHudFragment then
         self:RefreshUnifiedHudFragment()
+    end
+    if self.UpdateMiniHudButtonState then
+        self:UpdateMiniHudButtonState()
     end
 
     if show then

@@ -390,6 +390,22 @@ function FR:GetZoneTradersForDropdown(zoneUpper)
     return items
 end
 
+-- Explicit trader-less overland / alliance-war / cavern zones so stale map names or aliases
+-- never leak the previous zone's traders (Coldharbour IS excluded here because Hollow City has traders!)
+local TRADERLESS_OVERLAND_ZONES = {
+    ["apocrypha"] = true,
+    ["the deadlands"] = true,
+    ["deadlands"] = true,
+    ["artaeum"] = true,
+    ["eyevea"] = true,
+    ["cyrodiil"] = true,
+    ["imperial city"] = true,
+    ["imperial sewers"] = true,
+    ["blackreach greymoor caverns"] = true,
+    ["blackreach arkthzand cavern"] = true,
+    ["blackreach darkmoon grotto"] = true,
+}
+
 function FR:DetectCurrentCanonicalZone()
     local cat = self:EnsureZoneTraderCatalog()
     local curZoneId = 0
@@ -406,7 +422,27 @@ function FR:DetectCurrentCanonicalZone()
     end
 
     local unitZone = GetUnitZone and CleanEsoStr(GetUnitZone("player") or "") or ""
+    local unitZoneNorm = NormKey(unitZone)
+    if unitZoneNorm ~= "" and TRADERLESS_OVERLAND_ZONES[unitZoneNorm] then
+        if curZoneId ~= 0 or curMapId ~= 0 then
+            self._canonZoneCache = {
+                zoneId = curZoneId,
+                mapId = curMapId,
+                zoneUpper = nil,
+            }
+        end
+        return nil, nil
+    end
+
     local mapName = GetMapName and CleanEsoStr(GetMapName() or "") or ""
+    local mapMatchesPlayerZone = true
+    if GetCurrentMapZoneIndex and GetUnitZoneIndex then
+        local mapZIdx = GetCurrentMapZoneIndex()
+        local plrZIdx = GetUnitZoneIndex("player")
+        if mapZIdx and plrZIdx and mapZIdx > 0 and plrZIdx > 0 and mapZIdx ~= plrZIdx then
+            mapMatchesPlayerZone = false
+        end
+    end
     local parentZoneName = ""
     if curZoneId and curZoneId > 0 and GetParentZoneId and GetZoneNameById then
         local pId = GetParentZoneId(curZoneId) or 0
@@ -415,7 +451,13 @@ function FR:DetectCurrentCanonicalZone()
         end
     end
 
-    local candidates = { NormKey(unitZone), NormKey(parentZoneName), NormKey(mapName) }
+    local candidates = { unitZoneNorm, NormKey(parentZoneName) }
+    if mapMatchesPlayerZone then
+        local mNorm = NormKey(mapName)
+        if mNorm ~= "" and not TRADERLESS_OVERLAND_ZONES[mNorm] then
+            table.insert(candidates, mNorm)
+        end
+    end
     local matchedZone = nil
 
     -- 1. Check exact / alias match against ZONE_ESO_ALIASES
@@ -480,7 +522,7 @@ function FR:DetectCurrentCanonicalZone()
                 for zUpper, aliases in pairs(self.ZONE_ESO_ALIASES or {}) do
                     for _, al in ipairs(aliases) do
                         local aNorm = NormKey(al)
-                        if aNorm ~= "" and #aNorm >= 4 and (string.find(cand, aNorm, 1, true) or string.find(aNorm, cand, 1, true)) then
+                        if aNorm ~= "" and #aNorm >= 5 and string.find(cand, aNorm, 1, true) then
                             matchedZone = zUpper
                             break
                         end
@@ -572,6 +614,7 @@ function FR:SetZoneNavTarget(spec)
 
     self.zoneNavTarget = navHub
     self._zoneNavArrivedNotified = false
+    self._zoneNavArrivedSinceMs = nil
     self:SetWayfinderMode("zonenav", true)
 
     local catLabel = (navHub.category == "outlaw" and "|cFF66CC[Outlaw]|r")
@@ -605,16 +648,37 @@ function FR:ShowZoneTradersMenu(anchorControl)
         return
     end
 
-    AddMenuItem(string.format("|cFF9900=== %s TRADERS ===|r", string.upper(zEntry.zoneDisplay)), function() end)
+    local zSummary = (self.GetZonePathingSummary and zUpper) and self:GetZonePathingSummary(zUpper) or nil
+    local hdrExtra = ""
+    if zSummary then
+        local sParts = {}
+        if zSummary.sessionUpdatedHubs > 0 then
+            table.insert(sParts, string.format("%d Updated", zSummary.sessionUpdatedHubs))
+        elseif zSummary.updatedHubs > 0 then
+            table.insert(sParts, string.format("%d Local", zSummary.updatedHubs))
+        end
+        if zSummary.needsCoordsHubs > 0 then
+            table.insert(sParts, string.format("%d Need 3D", zSummary.needsCoordsHubs))
+        end
+        if zSummary.needsPathHubs > 0 then
+            table.insert(sParts, string.format("%d Need Path", zSummary.needsPathHubs))
+        end
+        if #sParts > 0 then
+            hdrExtra = " • " .. table.concat(sParts, ", ")
+        end
+    end
+    AddMenuItem(string.format("|cFF9900=== %s TRADERS%s ===|r", string.upper(zEntry.zoneDisplay), hdrExtra), function() end)
 
     -- 1. TOWN TRADERS
     if #zEntry.townHubs > 0 then
         for _, hub in ipairs(zEntry.townHubs) do
             local closest = self:ComputeClosestToWayshrineForHub(hub)
+            local pSt = self.GetHubPathingStatus and self:GetHubPathingStatus(hub.hubKey) or nil
+            local pTag = (pSt and pSt.menuBadge) and (" " .. pSt.menuBadge) or ""
             if #hub.traders == 1 then
                 local t = hub.traders[1]
                 local owner = self:LookupTraderCurrentOwner(t.trader)
-                AddMenuItem(string.format("|c00FFCC[Town]|r %s — %s |c888888(%s)|r", hub.city, t.trader, owner), function()
+                AddMenuItem(string.format("|c00FFCC[Town]|r %s — %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
                     self:SetZoneNavTarget({
                         hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                         trader = t.trader, isOutlaw = false, category = "town", indicator = "Town",
@@ -624,7 +688,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
                 -- Submenu if AddCustomSubMenuItem exists (LibCustomMenu) OR flat clickable cluster + closest stall
                 local subEntries = {}
                 table.insert(subEntries, {
-                    label = string.format("|c59E08A★ Guide to %s Stalls (Nearest of %d)|r", hub.city, #hub.traders),
+                    label = string.format("|c59E08A★ Guide to %s Stalls (Nearest of %d)|r%s", hub.city, #hub.traders, pTag),
                     callback = function()
                         self:SetZoneNavTarget({
                             hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
@@ -658,11 +722,11 @@ function FR:ShowZoneTradersMenu(anchorControl)
 
                 if AddCustomSubMenuItem then
                     AddCustomSubMenuItem(
-                        string.format("|c00FFCC[Town]|r %s (%d Stalls)", hub.city, #hub.traders),
+                        string.format("|c00FFCC[Town]|r %s (%d Stalls)%s", hub.city, #hub.traders, pTag),
                         subEntries
                     )
                 else
-                    AddMenuItem(string.format("|c00FFCC[Town]|r %s (%d Stalls — Nearest)", hub.city, #hub.traders), function()
+                    AddMenuItem(string.format("|c00FFCC[Town]|r %s (%d Stalls — Nearest)%s", hub.city, #hub.traders, pTag), function()
                         self:SetZoneNavTarget({
                             hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                             trader = nil, isOutlaw = false, category = "town", indicator = "Town Cluster",
@@ -688,7 +752,9 @@ function FR:ShowZoneTradersMenu(anchorControl)
             if t then
                 local tag = self:GetTraderIndicatorTags(t, hub)
                 local owner = self:LookupTraderCurrentOwner(t.trader)
-                AddMenuItem(string.format("|cFFD700[Overland]|r %s — %s |c888888(%s)|r", hub.city, t.trader, owner), function()
+                local pSt = self.GetHubPathingStatus and self:GetHubPathingStatus(hub.hubKey) or nil
+                local pTag = (pSt and pSt.menuBadge) and (" " .. pSt.menuBadge) or ""
+                AddMenuItem(string.format("|cFFD700[Overland]|r %s — %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
                     self:SetZoneNavTarget({
                         hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                         trader = t.trader, isOutlaw = false, category = "overland", indicator = tag,
@@ -719,6 +785,14 @@ function FR:ShowZoneTradersMenu(anchorControl)
             self:SetZoneNavTarget(nil)
         end)
     end
+    local autoClrOn = (self.savedVars and self.savedVars.settings and self.savedVars.settings.navAutoClearOnArrival == true)
+    AddMenuItem(string.format("Auto-Clear Waypoint on Arrival: %s", autoClrOn and "|c59E08AON|r" or "|c888888OFF|r"), function()
+        if self.savedVars and self.savedVars.settings then
+            local nxt = not (self.savedVars.settings.navAutoClearOnArrival == true)
+            self.savedVars.settings.navAutoClearOnArrival = nxt
+            self.PrintChat("Zone Nav Auto-Clear on Arrival: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+        end
+    end)
 
     ShowMenu(anchorControl)
 end
@@ -955,6 +1029,7 @@ function FR:ResolveNavTargetForHub(hub, curZoneId, pwx, pwy, pwz)
             out.wx = bestWc.wx
             out.wy = bestWc.wy or pwy
             out.wz = bestWc.wz
+            out.coordQuality = bestWc.q or "interact"
             out.pwx = pwx
             out.pwy = pwy
             out.pwz = pwz
@@ -1373,11 +1448,34 @@ function FR:UpdateWayfinderGPS()
         worldAngle, relAngle = self:ComputeSpeedrunBearing(dx, dy, playerHeading)
     end
 
-    -- Soft arrival chime for Zone Nav (routed through PlayFissalSound mute discipline)
-    if mode == "zonenav" and isArrived and not self._zoneNavArrivedNotified then
-        self._zoneNavArrivedNotified = true
-        if self.PlayFissalSound then
-            self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
+    -- Soft arrival chime + optional dwell-guarded Auto-Clear for confirmed accurate 3D Zone Nav targets
+    if mode == "zonenav" and self.zoneNavTarget ~= nil then
+        local autoClear = (self.savedVars and self.savedVars.settings and self.savedVars.settings.navAutoClearOnArrival == true)
+        local isConfirmedAccurate = (target.mode == "3d") and (not target.isRefugeDoor) and (target.coordQuality ~= "reticle")
+        local vertCheckM = (target.mode == "3d") and (math.abs((target.wy or pwy) - pwy) / 100) or 999
+        local isFullyApproached = isConfirmedAccurate and directDistMeters and (directDistMeters <= 3.8) and (vertCheckM <= 2.0)
+
+        if isArrived and not self._zoneNavArrivedNotified then
+            self._zoneNavArrivedNotified = true
+            if self.PlayFissalSound then
+                self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
+            end
+        end
+
+        if autoClear and isFullyApproached then
+            local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+            local sinceMs = self._zoneNavArrivedSinceMs
+            if not sinceMs then
+                self._zoneNavArrivedSinceMs = nowMs
+            elseif (nowMs - sinceMs) >= 800 and not (self._navRecorder and self._navRecorder.active) then
+                local arrivedLabel = self.zoneNavTarget.trader or self.zoneNavTarget.city or "Trader"
+                self._zoneNavArrivedSinceMs = nil
+                self:SetZoneNavTarget(nil)
+                self.PrintChat(string.format("✓ |c59E08AArrived at %s|r — Waypoint auto-cleared.", arrivedLabel))
+                return
+            end
+        else
+            self._zoneNavArrivedSinceMs = nil
         end
     end
 
@@ -2105,18 +2203,31 @@ function FR:UpdateWayfinderHUD(skipCollect)
     if hud.bg then hud.bg:SetEdgeColor(0.00, 0.85, 0.90, 0.95) end
     local zUpper, zEntry = self:DetectCurrentCanonicalZone()
     local zName = (zEntry and zEntry.zoneDisplay) or (GetUnitZone and CleanEsoStr(GetUnitZone("player") or "Tamriel")) or "Tamriel"
-    local townCnt = zEntry and #zEntry.townHubs or 0
-    local overCnt = zEntry and #zEntry.overlandHubs or 0
-    local outCnt  = zEntry and #zEntry.outlawHubs or 0
-    hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d • Over: %d • Outlaw: %d",
-        zName, townCnt, overCnt, outCnt))
-    hud.coopLbl:SetText("|c88AACCQuick-Nav:|r Select Town, Overland, or Outlaw trader for 3D trail")
+    local zSummary = (zUpper and self.GetZonePathingSummary) and self:GetZonePathingSummary(zUpper) or nil
+    if zEntry then
+        local townCnt = #zEntry.townHubs
+        local overCnt = #zEntry.overlandHubs
+        local outCnt  = #zEntry.outlawHubs
+        hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d • Over: %d • Outlaw: %d",
+            zName, townCnt, overCnt, outCnt))
+    else
+        hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  |c888888No Guild Traders|r", zName))
+    end
+    if self._navRecorder and self._navRecorder.active then
+        hud.coopLbl:SetText("|c00FFCC● Recording 3D path...|r  •  Sprint cleanly to trader")
+    elseif zSummary then
+        hud.coopLbl:SetText(zSummary.summaryText)
+    else
+        hud.coopLbl:SetText("|c88AACCQuick-Nav:|r No Guild Traders in this zone")
+    end
 
     local tgt = self.zoneNavTarget
     if not tgt then
         hud.stopBox:SetEdgeColor(0.15, 0.45, 0.52, 0.80)
-        hud.hubTitle:SetText("|c00FFCCNo Zone Trader Selected|r")
-        hud.stallsLbl:SetText("Click |cFFFFFFPick Trader|r below to pick a trader in " .. zName .. ".")
+        hud.hubTitle:SetText(zEntry and "|c00FFCCNo Zone Trader Selected|r" or "|cAAAAAANo Guild Traders Here|r")
+        hud.stallsLbl:SetText(zEntry
+            and ("Click |cFFFFFFPick Trader|r below to pick a trader in " .. zName .. ".")
+            or (string.format("|cAAAAAA%s has no Guild Traders.|r Open Bid Planner or travel to a trade zone.", zName)))
         hud.routeLbl:SetText("Supports Town clusters, Overland outposts & Outlaw Refuges.")
         hud.hintLbl:SetText("3D trail starts immediately with optional 1-click Port Closer.")
         hud.portBtn:SetEnabled(true)
@@ -2142,7 +2253,9 @@ function FR:UpdateWayfinderHUD(skipCollect)
 
     local tp = tgt.teleport or {}
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
-    hud.routeLbl:SetText(string.format("Port: %s%s", tp.label or "Walk/Ride", costTag))
+    local pathStatus = (tgt.hubKey and self.GetHubPathingStatus) and self:GetHubPathingStatus(tgt.hubKey) or nil
+    local pathBadge = (pathStatus and pathStatus.shortBadge and pathStatus.shortBadge ~= "") and ("  " .. pathStatus.shortBadge) or ""
+    hud.routeLbl:SetText(string.format("Port: %s%s%s", tp.label or "Walk/Ride", costTag, pathBadge))
     hud.hintLbl:SetText(tp.hint or (tgt.isOutlaw and "Follow 3D trail to Refuge entrance, then to trader inside" or "Follow glowing 3D chevrons straight to stall"))
 
     local canPort = (tp.kind ~= nil and tp.kind ~= "locked")
@@ -2159,14 +2272,31 @@ end
 FR.UpdateSpeedrunHUD = FR.UpdateWayfinderHUD
 
 -- Clear map pin & zone caches on zone/map transitions
-EVENT_MANAGER:RegisterForEvent("FissalRelay_Nav3DZoneLeave", EVENT_PLAYER_DEACTIVATED, function()
+local function ClearNavZoneCachesAndRefresh()
     FR._wayfinderMapPinCache = nil
     FR._closestShrineCache = nil
     FR._navZoneMatchCache = nil
     FR._canonZoneCache = nil
     FR._wayfinderGpsLastState = nil
+    if FR.wayfinderMode == "zonenav" and FR.hud and not FR.hud:IsHidden() and FR.UpdateWayfinderHUD then
+        FR:UpdateWayfinderHUD(true)
+    end
+end
+
+EVENT_MANAGER:RegisterForEvent("FissalRelay_Nav3DZoneLeave", EVENT_PLAYER_DEACTIVATED, function()
+    ClearNavZoneCachesAndRefresh()
     FR:HideWayfinder3DNav()
 end)
+
+EVENT_MANAGER:RegisterForEvent("FissalRelay_Nav3DZoneActivated", EVENT_PLAYER_ACTIVATED, function()
+    ClearNavZoneCachesAndRefresh()
+end)
+
+if EVENT_ZONE_CHANGED then
+    EVENT_MANAGER:RegisterForEvent("FissalRelay_Nav3DZoneChanged", EVENT_ZONE_CHANGED, function()
+        ClearNavZoneCachesAndRefresh()
+    end)
+end
 
 if CALLBACK_MANAGER and CALLBACK_MANAGER.RegisterCallback then
     CALLBACK_MANAGER:RegisterCallback("OnWorldMapChanged", function()
