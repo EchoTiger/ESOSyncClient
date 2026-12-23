@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.3.0"
+FR.version = "2.3.1"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -73,6 +73,9 @@ local DEFAULT_SAVED_VARS = {
         chatAnnouncements = true,
         soundEffects = false,
         trackAllGuilds = true,
+        prioritizeRedfurSync = true,
+        showHistorySyncDock = true,
+        historyDockPos = { x = 0, y = 0 },
         autoRosterSnapshotOnLogin = true,
         autoSweepKiosksOnReset = true,
         announceKioskRecon = true,
@@ -541,6 +544,7 @@ local function KioskNamesMatch(a, b)
     local tb = cb:match("^(.-)%s+in%s+.+$") or cb
     return ta == tb
 end
+FR.KioskNamesMatch = KioskNamesMatch
 
 function FR:AddSale(event, guildId)
     local info = event:GetEventInfo()
@@ -1965,6 +1969,26 @@ function FR:FixLibHistoire()
             end
             GHCC._fissalSearchPatched = true
         end
+
+        -- Runtime patch 3: Prioritize Redfur Trader & Bank Currency channels ahead of non-Redfur guilds
+        -- and background categories (Roster/Banked Items/Milestones), strictly below SHOWN_GUILD_PRIORITY_BONUS (1000)
+        if not GHCC._fissalPriorityPatched and type(GHCC.GetRequestPriority) == "function" then
+            local origGetRequestPriority = GHCC.GetRequestPriority
+            GHCC.GetRequestPriority = function(self, ...)
+                local prio = origGetRequestPriority(self, ...) or 0
+                if FR and FR.savedVars and FR.savedVars.settings and FR.savedVars.settings.prioritizeRedfurSync ~= false then
+                    if FR.IsRedfurGuild and FR:IsRedfurGuild(self.guildId) then
+                        if self.category == GUILD_HISTORY_EVENT_CATEGORY_TRADER then
+                            prio = prio + 100
+                        elseif self.category == GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY then
+                            prio = prio + 90
+                        end
+                    end
+                end
+                return prio
+            end
+            GHCC._fissalPriorityPatched = true
+        end
     end
 
     local cacheManager = LibHistoire.internal.historyCache
@@ -1999,6 +2023,20 @@ function FR:FixLibHistoire()
     end
 end
 
+function FR:GetNextAutoRequestEtaSeconds()
+    local ZOS_AUTO_COOLDOWN_S = 241
+    if not LibHistoire or not LibHistoire.internal or not LibHistoire.internal.historyCache then
+        return nil
+    end
+    local rm = LibHistoire.internal.historyCache.requestManager
+    local lastSend = (rm and rm.lastRequestSendTime) or self._lastAutoHistorySendTs
+    if not lastSend or lastSend <= 0 then
+        return nil
+    end
+    local elapsed = math.max(0, GetTimeStamp() - lastSend)
+    return math.max(0, ZOS_AUTO_COOLDOWN_S - elapsed)
+end
+
 function FR:GetLibHistoireChannelDetails()
     local details = {}
     if not LibHistoire or not LibHistoire.internal or not LibHistoire.internal.historyCache then
@@ -2008,43 +2046,51 @@ function FR:GetLibHistoireChannelDetails()
     local cacheManager = LibHistoire.internal.historyCache
     local numGuilds = GetNumGuilds()
 
+    local function InspectCache(cache, canTrack)
+        local linked, pending, inFlight, processing, newestTime = false, false, false, false, 0
+        if canTrack and cache then
+            linked = cache.HasLinked and cache:HasLinked() or false
+            pending = (cache.HasPendingRequest and cache:HasPendingRequest()) or (cache.request ~= nil) or false
+            processing = cache.IsProcessing and cache:IsProcessing() or false
+            local innerReq = cache.request and cache.request.request
+            if innerReq and innerReq.IsRequestResponsePending then
+                inFlight = innerReq:IsRequestResponsePending() == true
+            end
+            if cache.GetNewestManagedEventInfo then
+                local _, ts = cache:GetNewestManagedEventInfo()
+                newestTime = tonumber(ts) or 0
+            end
+        end
+        return {
+            canTrack = canTrack,
+            linked = linked,
+            pending = pending,
+            inFlight = inFlight,
+            processing = processing,
+            newestTime = newestTime,
+        }
+    end
+
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
         local guildName = GetGuildName(guildId) or ("Guild " .. tostring(guildId))
+        local isRedfur = self.IsRedfurGuild and self:IsRedfurGuild(guildId) or false
+        local shortTag = self.GetGuildShortTag and self:GetGuildShortTag(guildId) or string.sub(guildName, 1, 10)
 
-        -- Trader cache
         local canTrackTrader = self:CanTrackGuildTrader(guildId)
         local traderCache = cacheManager:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_TRADER)
-        local traderLinked = false
-        local traderPending = false
-        if canTrackTrader and traderCache then
-            traderLinked = traderCache.HasLinked and traderCache:HasLinked() or false
-            traderPending = (traderCache.HasPendingRequest and traderCache:HasPendingRequest()) or (traderCache.request ~= nil) or false
-        end
 
-        -- Bank cache
         local canTrackBank = self:CanTrackGuildBank(guildId)
         local bankCache = cacheManager:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY)
-        local bankLinked = false
-        local bankPending = false
-        if canTrackBank and bankCache then
-            bankLinked = bankCache.HasLinked and bankCache:HasLinked() or false
-            bankPending = (bankCache.HasPendingRequest and bankCache:HasPendingRequest()) or (bankCache.request ~= nil) or false
-        end
 
         table.insert(details, {
             guildId = guildId,
+            guildIndex = i,
             guildName = guildName,
-            trader = {
-                canTrack = canTrackTrader,
-                linked = traderLinked,
-                pending = traderPending,
-            },
-            bank = {
-                canTrack = canTrackBank,
-                linked = bankLinked,
-                pending = bankPending,
-            },
+            shortTag = shortTag,
+            isRedfur = isRedfur,
+            trader = InspectCache(traderCache, canTrackTrader),
+            bank = InspectCache(bankCache, canTrackBank),
         })
     end
 
@@ -2486,7 +2532,7 @@ function FR:PumpLibHistoire(isManual)
     end
 
     self:FixLibHistoire()
-    self.requestWatchdog = self.requestWatchdog or {}
+    self.inFlightWatchdog = self.inFlightWatchdog or {}
 
     local cacheManager = LibHistoire.internal.historyCache
     local requestManager = cacheManager.requestManager
@@ -2507,7 +2553,6 @@ function FR:PumpLibHistoire(isManual)
                 local cache = cacheManager:GetCategoryCache(guildId, category)
                 if cache then
                     local channelKey = string.format("%d_%d", guildId, category)
-                    local currentEvents = GetNumGuildHistoryEvents(guildId, category)
 
                     if not cache:HasLinked() then
                         unlinkedCount = unlinkedCount + 1
@@ -2515,85 +2560,81 @@ function FR:PumpLibHistoire(isManual)
                         local isProcessing = (cache.IsProcessing and cache:IsProcessing())
                         if isProcessing then
                             -- LibHistoire is actively processing events toward index 1 (linking).
-                            -- DO NOT call VerifyRequest, RequestMissingData, or OnCategoryUpdated
-                            -- because OnCategoryUpdated calls RestartProcessingTask, which cancels
-                            -- the active processingTask and creates an infinite cancellation loop!
-                            self.requestWatchdog[channelKey] = now
+                            -- Never call VerifyRequest, RequestMissingData, or OnCategoryUpdated while processing.
+                            self.inFlightWatchdog[channelKey] = nil
                         else
-                            -- 1. Proactively call VerifyRequest to clean up completed/invalid requests and re-queue unqueued ones
+                            -- 1. Proactively clean up completed/invalid requests and ensure unqueued ones are queued
                             if cache.VerifyRequest then
                                 cache:VerifyRequest()
                             end
 
-                            -- 2. Smart Activity Watchdog: Never kill active in-flight requests!
+                            -- 2. In-Flight-Only Watchdog (Fixes the 120s vs 240s ZOS Cooldown Reset Loop!):
+                            -- Queued requests legitimately wait 240s+ per ZOS automated slot across all channels;
+                            -- NEVER destroy a queued request mid-cooldown or its server pagination cursor is lost!
+                            -- Only destroy a request that is actively IN-FLIGHT awaiting a server reply for >= 90s.
                             local hasPending = (cache.HasPendingRequest and cache:HasPendingRequest()) or (cache.request ~= nil)
-                            local prevEvents = self.lastEventCounts and self.lastEventCounts[channelKey] or 0
+                            local innerReq = cache.request and cache.request.request
+                            local isInFlight = innerReq and innerReq.IsRequestResponsePending and (innerReq:IsRequestResponsePending() == true) or false
 
-                            self.lastEventCounts = self.lastEventCounts or {}
-                            if currentEvents > prevEvents then
-                                -- Active event stream arriving from server! Refresh watchdog timer
-                                self.lastEventCounts[channelKey] = currentEvents
-                                self.requestWatchdog[channelKey] = now
-                            end
-
-                            if hasPending then
-                                if not self.requestWatchdog[channelKey] then
-                                    self.requestWatchdog[channelKey] = now
-                                    self.lastEventCounts[channelKey] = currentEvents
-                                elseif type(self.requestWatchdog[channelKey]) == "number" and (now - self.requestWatchdog[channelKey]) >= 120 then
-                                    -- Only destroy if completely frozen with 0 events arriving for >120 seconds
+                            if hasPending and isInFlight then
+                                if not self.inFlightWatchdog[channelKey] then
+                                    self.inFlightWatchdog[channelKey] = now
+                                elseif (now - self.inFlightWatchdog[channelKey]) >= 90 then
                                     if cache.DestroyRequest and cache.request then
                                         cache:DestroyRequest()
                                         clearedStuckCount = clearedStuckCount + 1
                                     end
-                                    self.requestWatchdog[channelKey] = nil
-                                    self.lastEventCounts[channelKey] = nil
+                                    self.inFlightWatchdog[channelKey] = nil
                                     hasPending = false
                                 end
                             else
-                                self.requestWatchdog[channelKey] = nil
-                                self.lastEventCounts[channelKey] = currentEvents
+                                self.inFlightWatchdog[channelKey] = nil
                             end
 
-                            -- 3. If request is clear, request missing data or trigger event processor
+                            -- 3. If no valid request exists, create/queue missing range or wake up event processor
                             if not hasPending then
                                 if cache.IsManagedRangeConnectedToPresent and cache:IsManagedRangeConnectedToPresent() then
-                                    -- Range reached present: wake up processing task to catch up to index 1 if not already processing
                                     if cache.OnCategoryUpdated and not (cache.IsProcessing and cache:IsProcessing()) then
                                         cache:OnCategoryUpdated()
                                     end
                                 elseif not cache:GetOldestManagedEventInfo() then
-                                    -- No managed range established yet: queue initial handshake
                                     if cache.QueueInitialRequest then
                                         cache:QueueInitialRequest()
                                         requestedCount = requestedCount + 1
-                                        self.requestWatchdog[channelKey] = now
                                     elseif cache.RequestMissingData then
                                         cache:RequestMissingData()
                                         requestedCount = requestedCount + 1
-                                        self.requestWatchdog[channelKey] = now
                                     end
                                 else
-                                    -- Standard missing historical range
                                     if cache.RequestMissingData then
                                         cache:RequestMissingData()
                                         requestedCount = requestedCount + 1
-                                        self.requestWatchdog[channelKey] = now
                                     end
                                 end
                             end
                         end
                     else
-                        self.requestWatchdog[channelKey] = nil
-                        if self.lastEventCounts then self.lastEventCounts[channelKey] = currentEvents end
+                        self.inFlightWatchdog[channelKey] = nil
                     end
                 end
             end
         end
     end
 
+    -- Cooldown-aware dispatch: only nudge LibHistoire's RequestSendNext() when ZOS's 240s gate is open
+    -- (or on explicit manual pump / newly queued / cleared request), eliminating thousands of ON_COOLDOWN spam calls!
+    local lastSend = (requestManager and requestManager.lastRequestSendTime) or self._lastAutoHistorySendTs
+    local cooldownReady = (not lastSend) or ((now - lastSend) >= 238)
     if requestManager and requestManager.RequestSendNext then
-        requestManager:RequestSendNext()
+        if isManual or requestedCount > 0 or clearedStuckCount > 0 or cooldownReady then
+            requestManager:RequestSendNext()
+        end
+    end
+
+    if unlinkedCount > 0 then
+        self:ScheduleAutoCooldownNudge()
+    else
+        EVENT_MANAGER:UnregisterForUpdate(self.name .. "_AutoCooldownNudge")
     end
 
     if isManual then
@@ -2601,36 +2642,81 @@ function FR:PumpLibHistoire(isManual)
             local skippedNote = (skippedCount > 0) and string.format(" (%d bank channel(s) skipped: no permission)", skippedCount) or ""
             self.PrintChat(string.format("All active history channels are |c00FF00100%% linked|r and up-to-date!%s", skippedNote))
         else
-            local clearedNote = (clearedStuckCount > 0) and string.format(" (%d stalled request(s) cleared)", clearedStuckCount) or ""
-            self.PrintChat(string.format("Turbo Pump: Kicked %s request(s). %s channel(s) linking in progress.%s",
-                self.ColorText(tostring(requestedCount), "FFD700"), self.ColorText(tostring(unlinkedCount), "00FFCC"), clearedNote))
+            local clearedNote = (clearedStuckCount > 0) and string.format(" (%d hung in-flight request(s) cleared)", clearedStuckCount) or ""
+            local eta = self:GetNextAutoRequestEtaSeconds()
+            local etaNote = (eta and eta > 3)
+                and string.format(" Next ZOS auto slot in |cFFD700~%dm %ds|r (or run |c00FFCC/fr fastsync|r for ~2s/tab!).", math.floor(eta / 60), eta % 60)
+                or ""
+            self.PrintChat(string.format("Sync Pump: %s queued, %s channel(s) linking.%s%s",
+                self.ColorText(tostring(requestedCount), "FFD700"), self.ColorText(tostring(unlinkedCount), "00FFCC"), clearedNote, etaNote))
         end
         PlayFissalSound()
     end
 
     self:UpdateCategorySyncTelemetry()
     self:MarkHudDirty()
+    if self.UpdateHistorySyncDock then self:UpdateHistorySyncDock() end
     return unlinkedCount
 end
 
+function FR:ScheduleAutoCooldownNudge()
+    local evName = self.name .. "_AutoCooldownNudge"
+    local eta = self:GetNextAutoRequestEtaSeconds()
+    local delayMs
+    if eta == nil then
+        delayMs = 241500
+    elseif eta <= 0 then
+        delayMs = 2500
+    else
+        delayMs = (eta * 1000) + 750
+    end
+    delayMs = math.max(2500, math.min(delayMs, 245000))
+    EVENT_MANAGER:UnregisterForUpdate(evName)
+    EVENT_MANAGER:RegisterForUpdate(evName, delayMs, function()
+        EVENT_MANAGER:UnregisterForUpdate(evName)
+        if FR.isReady then
+            FR:PumpLibHistoire(false)
+        end
+    end)
+end
+
 function FR:StartHistoryPumper()
+    if not self._historyRespEventRegistered and EVENT_GUILD_HISTORY_RESPONSE_RECEIVED then
+        self._historyRespEventRegistered = true
+        EVENT_MANAGER:RegisterForEvent(self.name .. "_HistoryResponse", EVENT_GUILD_HISTORY_RESPONSE_RECEIVED, function()
+            local nowTs = GetTimeStamp()
+            local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (nowTs * 1000)
+            FR._lastHistoryResponseTs = nowTs
+            FR._lastHistoryResponseMs = nowMs
+            local inGuildHistoryUi = SCENE_MANAGER and SCENE_MANAGER.IsShowing and SCENE_MANAGER:IsShowing("guildHistory")
+            if inGuildHistoryUi then
+                FR._lastManualHistoryResponseMs = nowMs
+            else
+                FR._lastAutoHistorySendTs = nowTs
+                FR:ScheduleAutoCooldownNudge()
+            end
+            FR:MarkHudDirty()
+            if FR.UpdateHUD then FR:UpdateHUD() end
+            if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
+        end)
+    end
+
     if self.pumperRegistered then return end
     self.pumperRegistered = true
 
     local function Heartbeat()
         if not FR.isReady then
-            zo_callLater(Heartbeat, 2500)
+            zo_callLater(Heartbeat, 3000)
             return
         end
 
         local unlinked = FR:PumpLibHistoire(false)
-        -- If channels are still unlinked, pump actively every 2.5 seconds (matching server rate limit)
-        -- Once all channels are 100% linked, relax to 30 seconds
-        local nextDelay = (unlinked and unlinked > 0) and 2500 or 30000
+        -- Calm maintenance heartbeat (20s unlinked / 30s linked); precision 241s nudge handles exact ZOS slot wakeup
+        local nextDelay = (unlinked and unlinked > 0) and 20000 or 30000
         zo_callLater(Heartbeat, nextDelay)
     end
 
-    zo_callLater(Heartbeat, 3000)
+    zo_callLater(Heartbeat, 3500)
 end
 
 function FR:SetupProcessors()
@@ -2769,16 +2855,20 @@ function FR:SetupProcessors()
                     FR._categoryLinked[tostring(category) .. "_" .. tostring(guildId)] = true
                     FR:MarkHudDirty()
                     FR:UpdateCategorySyncTelemetry()
+                    if FR.UpdateHUD then FR:UpdateHUD() end
+                    if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock(true) end
                 end)
             end
             if cb.PROCESS_LINKED_EVENTS_FINISHED then
                 LibHistoire.internal:RegisterCallback(cb.PROCESS_LINKED_EVENTS_FINISHED, function(guildId, category)
                     FR:UpdateCategorySyncTelemetry()
+                    if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
                 end)
             end
             if cb.PROCESS_MISSED_EVENTS_FINISHED then
                 LibHistoire.internal:RegisterCallback(cb.PROCESS_MISSED_EVENTS_FINISHED, function(guildId, category)
                     FR:UpdateCategorySyncTelemetry()
+                    if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
                 end)
             end
         end
@@ -4024,7 +4114,8 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
         PrintChat("/fissal ui (or /fissal hud) - Toggle floating Fissal status meter HUD.")
         PrintChat("/fissal bump (or /fissal ttc) - Open TTC guild bumper.")
-        PrintChat("/fissal sync                - Turbo pump history, scan kiosks, and snap rosters.")
+        PrintChat("/fissal sync                - Align history queue, scan kiosks, and snap rosters.")
+        PrintChat("/fissal fastsync (or /fr sprint) - Open Guild History with Fissal's ~2s Fast-Sync Sprint dock.")
         PrintChat("/fissal status              - Check active relay listeners and stored records.")
         PrintChat("/fissal prune               - Purge sales older than history depth days.")
     elseif cmd == "sweep" or cmd == "kiosksweep" then
@@ -4411,6 +4502,12 @@ function FR:HandleSlashCommand(arg)
                 self:ToggleRaffleMailUI(true)
             end
         end
+    elseif cmd == "fastsync" or cmd == "sprint" or cmd == "history" then
+        if self.OpenFastSyncSprint then
+            self:OpenFastSyncSprint()
+        else
+            PrintChat("Fast-Sync Sprint dock initializing...")
+        end
     elseif cmd == "turbo" or cmd == "pump" then
         PrintChat("Activating Fissal Clockwork Turbo Pumper...")
         self:PumpLibHistoire(true)
@@ -4694,6 +4791,9 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.raffle.allowedOfficers.caravan then FR.savedVars.raffle.allowedOfficers.caravan = {} end
     if not FR.savedVars.raffle.voided then FR.savedVars.raffle.voided = { users = {}, entries = {} } end
     if not FR.savedVars.settings then FR.savedVars.settings = {} end
+    if FR.savedVars.settings.prioritizeRedfurSync == nil then FR.savedVars.settings.prioritizeRedfurSync = true end
+    if FR.savedVars.settings.showHistorySyncDock == nil then FR.savedVars.settings.showHistorySyncDock = true end
+    if not FR.savedVars.settings.historyDockPos then FR.savedVars.settings.historyDockPos = { x = 0, y = 0 } end
     if FR.savedVars.settings.bumperAutoReload == nil then FR.savedVars.settings.bumperAutoReload = false end
     if FR.savedVars.settings.bumperWaitForLibHistoire == nil then FR.savedVars.settings.bumperWaitForLibHistoire = true end
     if not FR.savedVars.settings.bumperBorderlessConfigured then

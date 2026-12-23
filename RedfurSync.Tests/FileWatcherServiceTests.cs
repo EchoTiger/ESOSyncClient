@@ -358,7 +358,9 @@ public sealed class FileWatcherServiceTests
         var writtenPath = Path.Combine(liveDir, "AddOns", "FissalRelay", "FissalRelay_BidPlan.lua");
         Assert.True(File.Exists(writtenPath));
         Assert.Contains("targetFlipTs = 1797966000", File.ReadAllText(writtenPath));
-        Assert.Contains(statuses, s => s.Contains("New Fissal Bid Plan synced", StringComparison.Ordinal));
+        string[] statusSnapshot;
+        lock (statuses) statusSnapshot = statuses.ToArray();
+        Assert.Contains(statusSnapshot, s => s.Contains("New Fissal Bid Plan synced", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -85,6 +85,19 @@ local function CleanStr(s)
     return s:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
+local function KioskNamesMatch(a, b)
+    if FR.KioskNamesMatch then
+        return FR.KioskNamesMatch(a, b)
+    end
+    if not a or a == "" or not b or b == "" then return false end
+    local ca = string.lower(CleanStr(tostring(a)))
+    local cb = string.lower(CleanStr(tostring(b)))
+    if ca == cb then return true end
+    local ta = ca:match("^(.-)%s+in%s+.+$") or ca
+    local tb = cb:match("^(.-)%s+in%s+.+$") or cb
+    return ta == tb
+end
+
 local function TruncateStr(str, maxLen)
     str = tostring(str or "")
     if #str <= maxLen then return str end

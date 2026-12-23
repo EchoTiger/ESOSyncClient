@@ -1020,32 +1020,51 @@ function FR:BuildOverviewTab(parent)
     recordsLbl:SetText("Stored Sales: 0 | Bank Deposits: 0")
     self.overviewRecordsLbl = recordsLbl
 
+    local fastSyncBtn = wm:CreateControl("$(parent)_FastSyncBtn", card2, CT_BUTTON)
+    fastSyncBtn:SetAnchor(BOTTOMLEFT, card2, BOTTOMLEFT, 10, -10)
+    fastSyncBtn:SetDimensions(124, 24)
+    fastSyncBtn:SetFont("ZoFontGameSmall")
+    fastSyncBtn:SetText("Fast-Sync (~2s)")
+    self:StyleTactileButton(fastSyncBtn, {
+        normalBg = { 0.04, 0.14, 0.08, 0.92 },
+        hoverBg = { 0.07, 0.22, 0.12, 0.98 },
+        normalEdge = { 0.20, 0.82, 0.42, 0.88 },
+        hoverEdge = { 0.35, 1.00, 0.58, 1.00 },
+        normalTextColor = { 0.35, 1, 0.58, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Guild History Fast-Sync Sprint (~2s/tab)",
+        tooltipText = "Opens ESO's native Guild History screen with Fissal's guided checklist so you can link missing Sales & Bank channels in ~15 seconds using ZOS's 2-second manual cooldown.",
+    })
+    fastSyncBtn:SetHandler("OnClicked", function()
+        if self.ToggleConsole then self:ToggleConsole(false) end
+        if self.OpenFastSyncSprint then self:OpenFastSyncSprint() end
+    end)
+
     local turboBtn = wm:CreateControl("$(parent)_TurboBtn", card2, CT_BUTTON)
-    turboBtn:SetAnchor(BOTTOMLEFT, card2, BOTTOMLEFT, 10, -10)
-    turboBtn:SetDimensions(150, 24)
+    turboBtn:SetAnchor(LEFT, fastSyncBtn, RIGHT, 6, 0)
+    turboBtn:SetDimensions(104, 24)
     turboBtn:SetFont("ZoFontGameSmall")
-    turboBtn:SetText("Turbo Pump")
+    turboBtn:SetText("Align Queue")
     self:StyleTactileButton(turboBtn, {
-        normalBg = { 0.04, 0.12, 0.06, 0.90 },
-        hoverBg = { 0.06, 0.18, 0.10, 0.98 },
-        normalEdge = { 0.20, 0.75, 0.35, 0.80 },
-        hoverEdge = { 0.30, 1.00, 0.50, 1.00 },
-        normalTextColor = { 0.3, 1, 0.5, 1 },
-        hoverTextColor = { 0.6, 1, 0.7, 1 },
-        tooltipTitle = "Turbo LibHistoire Ingestion",
-        tooltipText = "Accelerate LibHistoire event ingestion across all guild lines at maximum speed to catch up on missed sales and bank logs.",
+        normalBg = { 0.05, 0.10, 0.14, 0.90 },
+        hoverBg = { 0.08, 0.16, 0.22, 0.98 },
+        normalEdge = { 0.20, 0.70, 0.80, 0.80 },
+        hoverEdge = { 0.35, 0.92, 1.00, 1.00 },
+        normalTextColor = { 0.35, 0.95, 1.0, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Align LibHistoire Sync Queue",
+        tooltipText = "Verify LibHistoire requests and prioritize Redfur guilds cleanly without resetting queued requests mid-cooldown.",
     })
     turboBtn:SetHandler("OnClicked", function()
         self:PumpLibHistoire(true)
-        self.PrintChat("LibHistoire Turbo Pumper activated across all guild channels!")
         self:UpdateOverviewTab()
     end)
 
     local resetPosBtn = wm:CreateControl("$(parent)_ResetPosBtn", card2, CT_BUTTON)
     resetPosBtn:SetAnchor(BOTTOMRIGHT, card2, BOTTOMRIGHT, -10, -10)
-    resetPosBtn:SetDimensions(150, 24)
+    resetPosBtn:SetDimensions(96, 24)
     resetPosBtn:SetFont("ZoFontGameSmall")
-    resetPosBtn:SetText("Align Windows")
+    resetPosBtn:SetText("Align UI")
     self:StyleTactileButton(resetPosBtn, {
         normalBg = { 0.08, 0.08, 0.10, 0.90 },
         hoverBg = { 0.14, 0.14, 0.16, 0.98 },
@@ -1054,7 +1073,7 @@ function FR:BuildOverviewTab(parent)
         normalTextColor = { 0.75, 0.75, 0.75, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
         tooltipTitle = "Realign Interface Windows",
-        tooltipText = "Reset all Fissal Relay window positions (Console, Unified HUD, Raffle Mail, TTC Bumper, Bid Modals) back to their default screen anchors.",
+        tooltipText = "Reset all Fissal Relay window positions (Console, Unified HUD, Fast-Sync Dock, Raffle Mail, TTC Bumper, Bid Modals) back to their default screen anchors.",
     })
     resetPosBtn:SetHandler("OnClicked", function()
         if self.ResetHUDPosition then self:ResetHUDPosition() end
@@ -1615,9 +1634,11 @@ local function UpdateOverviewHistoireCard(self, targetGuildIds)
 
     if self.overviewSyncStateLbl then
         local isLinked = linkedCategories >= totalCategories and totalCategories > 0
-        self.overviewSyncStateLbl:SetText(string.format("• Sync Stream: %s |c888888(%d/%d channels)|r",
-            isLinked and "|c59E08A● Synchronized|r" or "|cFFCC00▲ Catching Up...|r",
-            linkedCategories, totalCategories))
+        local autoEta = (not isLinked) and self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
+        local etaSuffix = (autoEta and autoEta > 2) and string.format(" • Next ~%dm %ds", math.floor(autoEta / 60), autoEta % 60) or ""
+        self.overviewSyncStateLbl:SetText(string.format("• Sync Stream: %s |c888888(%d/%d%s)|r",
+            isLinked and "|c59E08A● Synchronized|r" or "|cFFCC00▲ Catching Up|r",
+            linkedCategories, totalCategories, etaSuffix))
     end
     if self.overviewPendingLbl then
         self.overviewPendingLbl:SetText(string.format("• Ingest Queue: %s",

@@ -509,45 +509,71 @@ function FR:CreateHUD()
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
         local details = FR.GetLibHistoireChannelDetails and FR:GetLibHistoireChannelDetails() or {}
         local lines = { "|cFF9900History Sync Telemetry|r" }
+        local eta = FR.GetNextAutoRequestEtaSeconds and FR:GetNextAutoRequestEtaSeconds() or nil
+        if eta ~= nil then
+            if eta <= 2 then
+                table.insert(lines, "|c888888ZOS Auto Cooldown:|r |c59E08AReady now|r")
+            else
+                table.insert(lines, string.format("|c888888ZOS Auto Cooldown:|r |cFFD700Next slot in %s|r |c888888(1 per 4m)|r", FormatETA(eta)))
+            end
+        end
         if #details == 0 then
             table.insert(lines, "|c888888Connecting to LibHistoire cache...|r")
         else
+            local nowTs = GetTimeStamp()
+            local function FormatChan(ch, noReason)
+                if not ch.canTrack then
+                    return "|c666666[" .. noReason .. "]|r"
+                elseif ch.linked then
+                    return "|c00FF00[Linked]|r"
+                elseif ch.processing then
+                    return "|c00FFCC[Processing]|r"
+                elseif ch.inFlight then
+                    return "|c00FFCC[In-Flight]|r"
+                elseif ch.pending then
+                    local lag = (ch.newestTime and ch.newestTime > 0) and (" " .. ZO_FormatDurationAgo(math.max(0, nowTs - ch.newestTime))) or ""
+                    return "|cFF9900[Queued" .. lag .. "]|r"
+                else
+                    return "|cFFCC00[Unlinked]|r"
+                end
+            end
             for _, d in ipairs(details) do
-                local tStatus
-                if not d.trader.canTrack then
-                    tStatus = "|c666666[Excluded - No Trader]|r"
-                elseif d.trader.linked then
-                    tStatus = "|c00FF00[Linked]|r"
-                elseif d.trader.pending then
-                    tStatus = "|cFF9900[Fetching...]|r"
-                else
-                    tStatus = "|cFFCC00[Unlinked]|r"
-                end
-                local bStatus
-                if not d.bank.canTrack then
-                    bStatus = "|c666666[Excluded - No Perms]|r"
-                elseif d.bank.linked then
-                    bStatus = "|c00FF00[Linked]|r"
-                elseif d.bank.pending then
-                    bStatus = "|cFF9900[Fetching...]|r"
-                else
-                    bStatus = "|cFFCC00[Unlinked]|r"
-                end
-                table.insert(lines, string.format("|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s", d.guildName, tStatus, bStatus))
+                local badge = d.isRedfur and "|cFFD700★|r " or ""
+                table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s",
+                    badge, d.guildName,
+                    FormatChan(d.trader, "No Trader"),
+                    FormatChan(d.bank, "No Perms")))
             end
         end
+        table.insert(lines, "")
+        table.insert(lines, "|c00FFCCLeft-Click:|r Open Guild History Fast-Sync Sprint (~2s/tab!)")
+        table.insert(lines, "|cFFD700Right-Click:|r Open Fissal Command Console")
         SetTooltipText(InformationTooltip, table.concat(lines, "\n"))
+    end
+
+    local function OnSyncRowMouseUp(_, button, upInside)
+        if not upInside then return end
+        if button == MOUSE_BUTTON_INDEX_LEFT then
+            if FR.OpenFastSyncSprint then FR:OpenFastSyncSprint() end
+        elseif button == MOUSE_BUTTON_INDEX_RIGHT then
+            if FR.ToggleConsole then
+                FR:ToggleConsole(true)
+                if FR.SelectConsoleTab then FR:SelectConsoleTab(1) end
+            end
+        end
     end
 
     if syncLbl then
         syncLbl:SetMouseEnabled(true)
         syncLbl:SetHandler("OnMouseEnter", ShowSyncTooltip)
         syncLbl:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
+        syncLbl:SetHandler("OnMouseUp", OnSyncRowMouseUp)
     end
     if syncVal then
         syncVal:SetMouseEnabled(true)
         syncVal:SetHandler("OnMouseEnter", ShowSyncTooltip)
         syncVal:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
+        syncVal:SetHandler("OnMouseUp", OnSyncRowMouseUp)
     end
 
     -- 10. Last Bump Meter Row (6th telemetry row)
@@ -912,12 +938,15 @@ function FR:UpdateHUD()
         local speedStr = (speed and speed > 0) and string.format(" (%d/s)", speed) or ""
         self.hudElements.syncVal:SetText(string.format("|cFFCC00%s queued %s%s|r",
             ZO_LocalizeDecimalNumber(pendingEvents), etaStr, speedStr))
-    elseif requesting > 0 then
-        self.hudElements.syncVal:SetText(string.format("|cFF9900%d of %d Linked (Turbo Fetch)|r", linked, totalCats))
     elseif linked > 0 and linked == totalCats then
         self.hudElements.syncVal:SetText(string.format("|c00FF00All %d of %d Synced (100%%)|r", linked, totalCats))
-    elseif linked > 0 then
-        self.hudElements.syncVal:SetText(string.format("|c00FFCC%d of %d Linked (Green)|r", linked, totalCats))
+    elseif requesting > 0 or (totalCats > 0 and linked < totalCats) then
+        local autoEta = self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
+        if autoEta and autoEta > 2 then
+            self.hudElements.syncVal:SetText(string.format("|cFF9900%d/%d Linked|r |c888888(Next %s)|r", linked, totalCats, FormatETA(autoEta)))
+        else
+            self.hudElements.syncVal:SetText(string.format("|cFF9900%d/%d Linked|r |c00FFCC(Queued)|r", linked, totalCats))
+        end
     else
         self.hudElements.syncVal:SetText("|c888888Connecting to History...|r")
     end
@@ -1145,9 +1174,561 @@ function FR:ResetHUDPosition()
             y = self.hud:GetTop(),
         }
         self.savedVars.settings.speedrunHudPos = { x = 0, y = 0 }
+        if self.ResetHistoryDockPosition then self:ResetHistoryDockPosition(true) end
         self.PrintChat("Unified HUD position reset to top right.")
         self:UpdateHUD()
     end
+end
+
+--[[ =========================================================================
+     GUILD HISTORY FAST-SYNC GUIDED SPRINT DOCK (~2s Native Human Cooldown)
+========================================================================= ]]--
+
+local HISTORY_DOCK_WIDTH = 348
+local HISTORY_DOCK_MAX_ROWS = 10
+
+function FR:GetOrderedHistorySyncChannels()
+    local details = self.GetLibHistoireChannelDetails and self:GetLibHistoireChannelDetails() or {}
+    local rows = {}
+    for _, d in ipairs(details) do
+        local gOrder = d.isRedfur and 1 or 2
+        if d.trader and d.trader.canTrack then
+            table.insert(rows, {
+                guildId = d.guildId,
+                guildIndex = d.guildIndex,
+                guildName = d.guildName,
+                shortTag = d.shortTag,
+                isRedfur = d.isRedfur,
+                category = GUILD_HISTORY_EVENT_CATEGORY_TRADER,
+                catLabel = "Sales",
+                linked = d.trader.linked == true,
+                pending = d.trader.pending == true,
+                inFlight = d.trader.inFlight == true,
+                processing = d.trader.processing == true,
+                newestTime = d.trader.newestTime or 0,
+                sortWeight = (gOrder * 100) + 10 + (d.guildIndex or 9),
+            })
+        end
+        if d.bank and d.bank.canTrack then
+            table.insert(rows, {
+                guildId = d.guildId,
+                guildIndex = d.guildIndex,
+                guildName = d.guildName,
+                shortTag = d.shortTag,
+                isRedfur = d.isRedfur,
+                category = GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY,
+                catLabel = "Bank Gold",
+                linked = d.bank.linked == true,
+                pending = d.bank.pending == true,
+                inFlight = d.bank.inFlight == true,
+                processing = d.bank.processing == true,
+                newestTime = d.bank.newestTime or 0,
+                sortWeight = (gOrder * 100) + 20 + (d.guildIndex or 9),
+            })
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.sortWeight ~= b.sortWeight then return a.sortWeight < b.sortWeight end
+        return (a.guildIndex or 0) < (b.guildIndex or 0)
+    end)
+    return rows
+end
+
+function FR:JumpToHistoryChannel(guildIndex, category)
+    if not guildIndex or not category then return false end
+    local hist = GUILD_HISTORY_KEYBOARD
+    if not hist or hist.initialized == false then return false end
+
+    -- Always navigate with autoRequest suppressed so addon lua never fires a tainted 240s cooldown request;
+    -- the player then presses [E] ("Show More") or clicks the tab in ESO's left tree at ~2s native speed!
+    local okGuild = true
+    if hist.SwapToGuildIndexWithoutAutoRequest then
+        okGuild = pcall(function() hist:SwapToGuildIndexWithoutAutoRequest(guildIndex) end)
+    elseif GUILD_SELECTOR and GUILD_SELECTOR.SelectGuildByIndex then
+        local prevAuto = hist.autoRequestEnabled
+        hist.autoRequestEnabled = false
+        okGuild = pcall(function() GUILD_SELECTOR:SelectGuildByIndex(guildIndex) end)
+        hist.autoRequestEnabled = prevAuto
+    end
+
+    local okCat = true
+    if hist.SelectNodeForEventCategory and hist.categoryTree then
+        okCat = pcall(function() hist:SelectNodeForEventCategory(category, 1, true) end)
+    end
+
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and SOUNDS.CLICK)
+    end
+    zo_callLater(function()
+        if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
+    end, 80)
+    return okGuild and okCat
+end
+
+function FR:JumpToNextUnlinkedHistoryChannel()
+    local rows = self:GetOrderedHistorySyncChannels()
+    local curGuildId = GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.guildId
+    local curCategory = GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.selectedEventCategory
+
+    local firstUnlinked = nil
+    local nextDifferentUnlinked = nil
+    for _, row in ipairs(rows) do
+        if not row.linked then
+            if not firstUnlinked then firstUnlinked = row end
+            if not nextDifferentUnlinked and (row.guildId ~= curGuildId or row.category ~= curCategory) then
+                nextDifferentUnlinked = row
+            end
+        end
+    end
+
+    local target = nextDifferentUnlinked or firstUnlinked
+    if not target then
+        self.PrintChat("|c59E08AAll tracked guild history channels are 100%% linked!|r")
+        self:UpdateHistorySyncDock()
+        return false
+    end
+
+    return self:JumpToHistoryChannel(target.guildIndex, target.category)
+end
+
+function FR:ResetHistoryDockPosition(silent)
+    if self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.historyDockPos = { x = 0, y = 0 }
+    end
+    if self.historySyncDock then
+        self.historySyncDock:ClearAnchors()
+        self.historySyncDock:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 108)
+    end
+    if not silent and self.PrintChat then
+        self.PrintChat("Fast-Sync Sprint dock position reset to upper-left.")
+    end
+end
+
+function FR:StartHistorySyncDockTicker()
+    local scene = SCENE_MANAGER and SCENE_MANAGER:GetScene("guildHistory") or GUILD_HISTORY_KEYBOARD_SCENE
+    if not scene then return end
+    local evName = self.name .. "_HistoryDockTick"
+    EVENT_MANAGER:UnregisterForUpdate(evName)
+    EVENT_MANAGER:RegisterForUpdate(evName, 500, function()
+        if scene:IsShowing() and self.historySyncDock and not self.historySyncDock:IsHidden() then
+            self:UpdateHistorySyncDock()
+        else
+            EVENT_MANAGER:UnregisterForUpdate(evName)
+        end
+    end)
+end
+
+function FR:RefreshHistorySyncDockFragment()
+    if not self.historySyncDock or not self.historySyncDockFragment then return end
+    local scene = SCENE_MANAGER and SCENE_MANAGER:GetScene("guildHistory") or GUILD_HISTORY_KEYBOARD_SCENE
+    if not scene then return end
+    local wantShow = not (self.savedVars and self.savedVars.settings and self.savedVars.settings.showHistorySyncDock == false)
+    if wantShow then
+        SafeAddFragment(scene, self.historySyncDockFragment)
+        if scene:IsShowing() then
+            self:UpdateHistorySyncDock()
+            self:StartHistorySyncDockTicker()
+        end
+    else
+        SafeRemoveFragment(scene, self.historySyncDockFragment)
+        EVENT_MANAGER:UnregisterForUpdate(self.name .. "_HistoryDockTick")
+        self.historySyncDock:SetHidden(true)
+    end
+end
+
+function FR:OpenFastSyncSprint()
+    if IsConsoleUI and IsConsoleUI() then
+        self.PrintChat("Fast-Sync Sprint dock is available in Keyboard UI mode.")
+        return
+    end
+    if self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.showHistorySyncDock = true
+    end
+    if not self.historySyncDock then
+        self:CreateHistorySyncDock()
+    end
+    self:RefreshHistorySyncDockFragment()
+
+    if MAIN_MENU_KEYBOARD and MAIN_MENU_KEYBOARD.ShowScene then
+        pcall(function() MAIN_MENU_KEYBOARD:ShowScene("guildHistory") end)
+    elseif SCENE_MANAGER and SCENE_MANAGER.Show then
+        pcall(function() SCENE_MANAGER:Show("guildHistory") end)
+    end
+
+    zo_callLater(function()
+        local isShowing = SCENE_MANAGER and SCENE_MANAGER.IsShowing and SCENE_MANAGER:IsShowing("guildHistory")
+        if not isShowing then return end
+        if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
+        local rows = FR:GetOrderedHistorySyncChannels()
+        for _, r in ipairs(rows) do
+            if not r.linked then
+                FR:JumpToHistoryChannel(r.guildIndex, r.category)
+                break
+            end
+        end
+    end, 220)
+end
+
+function FR:CreateHistorySyncDock()
+    if self.historySyncDock then return end
+    if IsConsoleUI and IsConsoleUI() then return end
+    if not self.savedVars or not self.savedVars.settings then return end
+
+    local scene = SCENE_MANAGER and SCENE_MANAGER:GetScene("guildHistory") or GUILD_HISTORY_KEYBOARD_SCENE
+    if not scene then return end
+
+    local wm = WINDOW_MANAGER
+    local dock = wm:CreateTopLevelWindow("FissalRelay_HistorySyncDock")
+    dock:SetDimensions(HISTORY_DOCK_WIDTH, 290)
+    dock:SetClampedToScreen(true)
+    dock:SetMouseEnabled(true)
+    dock:SetMovable(true)
+    if dock.SetDrawTier and DT_MEDIUM then dock:SetDrawTier(DT_MEDIUM) end
+    if dock.SetDrawLayer and DL_CONTROLS then dock:SetDrawLayer(DL_CONTROLS) end
+    if dock.SetDrawLevel then dock:SetDrawLevel(30) end
+    dock:SetHidden(true)
+
+    local pos = self.savedVars.settings.historyDockPos
+    dock:ClearAnchors()
+    if pos and pos.x and pos.y and (pos.x ~= 0 or pos.y ~= 0) then
+        dock:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, pos.x, pos.y)
+    else
+        dock:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 108)
+    end
+
+    dock:SetHandler("OnMoveStop", function(ctrl)
+        if self.savedVars and self.savedVars.settings then
+            self.savedVars.settings.historyDockPos = { x = ctrl:GetLeft(), y = ctrl:GetTop() }
+        end
+    end)
+
+    local bg = wm:CreateControl("$(parent)_Bg", dock, CT_BACKDROP)
+    bg:SetAnchorFill()
+    bg:SetCenterColor(0.04, 0.04, 0.06, 0.94)
+    bg:SetEdgeColor(0.78, 0.54, 0.12, 0.94)
+    bg:SetEdgeTexture("", 8, 1, 0)
+    dock.bg = bg
+
+    local munge = wm:CreateControl("$(parent)_Munge", dock, CT_TEXTURE)
+    munge:SetAnchorFill()
+    munge:SetTexture("EsoUI/Art/Performance/StatusMeterMunge.dds")
+    munge:SetAlpha(0.55)
+
+    local icon = wm:CreateControl("$(parent)_Icon", dock, CT_TEXTURE)
+    icon:SetAnchor(TOPLEFT, dock, TOPLEFT, 10, 8)
+    icon:SetDimensions(18, 18)
+    icon:SetTexture("EsoUI/Art/MainMenu/menuBar_guilds_up.dds")
+
+    local closeBtn = wm:CreateControl("$(parent)_Close", dock, CT_BUTTON)
+    closeBtn:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -7, 6)
+    closeBtn:SetDimensions(18, 18)
+    closeBtn:SetFont("ZoFontGameBold")
+    closeBtn:SetNormalFontColor(0.65, 0.65, 0.65, 1)
+    closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
+    closeBtn:SetText("×")
+    closeBtn:SetHandler("OnClicked", function()
+        if self.savedVars and self.savedVars.settings then
+            self.savedVars.settings.showHistorySyncDock = false
+        end
+        self:RefreshHistorySyncDockFragment()
+        self.PrintChat("Fast-Sync Sprint dock hidden. Type |c00FFCC/fr fastsync|r anytime to restore it.")
+    end)
+
+    local countBadge = wm:CreateControl("$(parent)_CountBadge", dock, CT_LABEL)
+    countBadge:SetAnchor(RIGHT, closeBtn, LEFT, -6, 0)
+    countBadge:SetFont("ZoFontGameBold")
+    countBadge:SetMaxLineCount(1)
+    countBadge:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    countBadge:SetText("|cFFCC000/0|r")
+    dock.countBadge = countBadge
+
+    local title = wm:CreateControl("$(parent)_Title", dock, CT_LABEL)
+    title:SetAnchor(LEFT, icon, RIGHT, 6, 0)
+    title:SetAnchor(RIGHT, countBadge, LEFT, -6, 0)
+    title:SetMaxLineCount(1)
+    title:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    title:SetFont("ZoFontGameBold")
+    title:SetText("|cFF9900FISSAL|r |c00FFCCFAST-SYNC|r")
+
+    local div1 = wm:CreateControl("$(parent)_Div1", dock, CT_TEXTURE)
+    div1:SetAnchor(TOPLEFT, dock, TOPLEFT, 8, 30)
+    div1:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -8, 30)
+    div1:SetHeight(1)
+    div1:SetColor(0.8, 0.55, 0.12, 0.45)
+
+    local guideLbl = wm:CreateControl("$(parent)_Guide", dock, CT_LABEL)
+    guideLbl:SetAnchor(TOPLEFT, dock, TOPLEFT, 10, 35)
+    guideLbl:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -10, 35)
+    guideLbl:SetMaxLineCount(1)
+    guideLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    guideLbl:SetFont("ZoFontGameBold")
+    guideLbl:SetText("|c00FFCCChecking LibHistoire channels...|r")
+    dock.guideLbl = guideLbl
+
+    local cdLbl = wm:CreateControl("$(parent)_Cooldown", dock, CT_LABEL)
+    cdLbl:SetAnchor(TOPLEFT, dock, TOPLEFT, 10, 54)
+    cdLbl:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -10, 54)
+    cdLbl:SetMaxLineCount(1)
+    cdLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+    cdLbl:SetFont("ZoFontGameSmall")
+    cdLbl:SetColor(0.76, 0.78, 0.82, 1)
+    cdLbl:SetText("Manual (~2s): Ready  •  Auto (4m): --")
+    dock.cdLbl = cdLbl
+
+    local div2 = wm:CreateControl("$(parent)_Div2", dock, CT_TEXTURE)
+    div2:SetAnchor(TOPLEFT, dock, TOPLEFT, 8, 72)
+    div2:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -8, 72)
+    div2:SetHeight(1)
+    div2:SetColor(0.35, 0.35, 0.40, 0.45)
+
+    dock.rows = {}
+    for r = 1, HISTORY_DOCK_MAX_ROWS do
+        local rowBtn = wm:CreateControl("$(parent)_Row" .. r, dock, CT_BUTTON)
+        rowBtn:SetAnchor(TOPLEFT, dock, TOPLEFT, 10, 76 + (r - 1) * 23)
+        rowBtn:SetAnchor(TOPRIGHT, dock, TOPRIGHT, -10, 76 + (r - 1) * 23)
+        rowBtn:SetHeight(21)
+        rowBtn:SetHidden(true)
+
+        local rBg = wm:CreateControl("$(parent)_Bg", rowBtn, CT_BACKDROP)
+        rBg:SetAnchorFill()
+        rBg:SetCenterColor(0.07, 0.08, 0.11, 0.85)
+        rBg:SetEdgeColor(0.28, 0.25, 0.20, 0.55)
+        rBg:SetEdgeTexture("", 1, 1, 0)
+        rowBtn.bg = rBg
+
+        local leftLbl = wm:CreateControl("$(parent)_Left", rowBtn, CT_LABEL)
+        leftLbl:SetAnchor(LEFT, rowBtn, LEFT, 6, 0)
+        leftLbl:SetWidth(205)
+        leftLbl:SetMaxLineCount(1)
+        leftLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        leftLbl:SetFont("ZoFontGameSmall")
+        rowBtn.leftLbl = leftLbl
+
+        local rightLbl = wm:CreateControl("$(parent)_Right", rowBtn, CT_LABEL)
+        rightLbl:SetAnchor(RIGHT, rowBtn, RIGHT, -6, 0)
+        rightLbl:SetWidth(108)
+        rightLbl:SetMaxLineCount(1)
+        rightLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        rightLbl:SetHorizontalAlignment(TEXT_ALIGN_RIGHT)
+        rightLbl:SetFont("ZoFontGameSmall")
+        rowBtn.rightLbl = rightLbl
+
+        rowBtn:SetHandler("OnClicked", function(ctrl)
+            if ctrl._chanData then
+                FR:JumpToHistoryChannel(ctrl._chanData.guildIndex, ctrl._chanData.category)
+            end
+        end)
+        rowBtn:SetHandler("OnMouseEnter", function(ctrl)
+            if ctrl._chanData then
+                ctrl.bg:SetEdgeColor(0.95, 0.75, 0.20, 0.95)
+                InitializeTooltip(InformationTooltip, ctrl, RIGHT, 8, 0)
+                local c = ctrl._chanData
+                local statusStr = c.linked and "|c59E08ALinked (Up to Date)|r"
+                    or (c.inFlight and "|c00FFCCIn-Flight (Receiving...)|r"
+                    or (c.pending and "|cFFD700Queued for ZOS Auto Slot|r" or "|cFF9900Unlinked|r"))
+                SetTooltipText(InformationTooltip, string.format(
+                    "|cFF9900%s — %s|r\nStatus: %s\n\n|c00FFCCClick:|r Jump Guild History window here cleanly.\nThen press |c59E08A[E] (Show More)|r or click the left category tab to pull at ~2s human speed!",
+                    c.guildName, c.catLabel, statusStr))
+            end
+        end)
+        rowBtn:SetHandler("OnMouseExit", function(ctrl)
+            ClearTooltip(InformationTooltip)
+            if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
+        end)
+
+        dock.rows[r] = rowBtn
+    end
+
+    local jumpBtn = wm:CreateControl("$(parent)_JumpBtn", dock, CT_BUTTON)
+    jumpBtn:SetAnchor(BOTTOMLEFT, dock, BOTTOMLEFT, 10, -10)
+    jumpBtn:SetDimensions(196, 26)
+    jumpBtn:SetFont("ZoFontGameBold")
+    jumpBtn:SetText("Jump Next Unlinked ▶")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(jumpBtn, {
+            normalBg = { 0.05, 0.16, 0.09, 0.94 },
+            hoverBg = { 0.08, 0.24, 0.14, 1.0 },
+            normalEdge = { 0.22, 0.85, 0.45, 0.90 },
+            hoverEdge = { 0.40, 1.00, 0.65, 1.0 },
+            normalTextColor = { 0.45, 1.0, 0.65, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Jump to Next Unlinked Channel",
+            tooltipText = "Safely switches ESO's Guild History screen to your next unlinked Redfur Sales or Bank tab without firing a slow addon cooldown. Then press [E] or click the left tab!",
+        })
+    end
+    jumpBtn:SetHandler("OnClicked", function()
+        self:JumpToNextUnlinkedHistoryChannel()
+    end)
+    dock.jumpBtn = jumpBtn
+
+    local pumpBtn = wm:CreateControl("$(parent)_PumpBtn", dock, CT_BUTTON)
+    pumpBtn:SetAnchor(BOTTOMRIGHT, dock, BOTTOMRIGHT, -10, -10)
+    pumpBtn:SetDimensions(124, 26)
+    pumpBtn:SetFont("ZoFontGameSmall")
+    pumpBtn:SetText("Align Queue")
+    if self.StyleTactileButton then
+        self:StyleTactileButton(pumpBtn, {
+            normalBg = { 0.06, 0.10, 0.14, 0.90 },
+            hoverBg = { 0.10, 0.16, 0.22, 0.98 },
+            normalEdge = { 0.20, 0.72, 0.82, 0.85 },
+            hoverEdge = { 0.40, 0.95, 1.00, 1.0 },
+            normalTextColor = { 0.35, 0.95, 1.0, 1 },
+            hoverTextColor = { 1, 1, 1, 1 },
+            tooltipTitle = "Align Background Sync Queue",
+            tooltipText = "Verify LibHistoire requests and prioritize Redfur channels cleanly without destroying valid queued requests.",
+        })
+    end
+    pumpBtn:SetHandler("OnClicked", function()
+        self:PumpLibHistoire(true)
+        self:UpdateHistorySyncDock()
+    end)
+    dock.pumpBtn = pumpBtn
+
+    self.historySyncDock = dock
+    self.historySyncDockFragment = ZO_SimpleSceneFragment:New(dock)
+    self:RefreshHistorySyncDockFragment()
+
+    -- Zero-cost refresh ticker: runs ONLY while ESO's native Guild History screen is open
+    scene:RegisterCallback("StateChange", function(_, newState)
+        local evName = self.name .. "_HistoryDockTick"
+        if newState == SCENE_SHOWING or newState == SCENE_SHOWN then
+            self:UpdateHistorySyncDock()
+            self:StartHistorySyncDockTicker()
+        elseif newState == SCENE_HIDING or newState == SCENE_HIDDEN then
+            EVENT_MANAGER:UnregisterForUpdate(evName)
+        end
+    end)
+end
+
+function FR:UpdateHistorySyncDock(fromLinkEvent)
+    local dock = self.historySyncDock
+    if not dock or dock:IsHidden() then return end
+
+    local rows = self:GetOrderedHistorySyncChannels()
+    local total = #rows
+    local linkedCount = 0
+    local firstUnlinked = nil
+    local curGuildId = GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.guildId
+    local curCategory = GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.selectedEventCategory
+    local viewingRow = nil
+
+    for _, r in ipairs(rows) do
+        if r.linked then
+            linkedCount = linkedCount + 1
+        elseif not firstUnlinked then
+            firstUnlinked = r
+        end
+        if r.guildId == curGuildId and r.category == curCategory then
+            viewingRow = r
+        end
+    end
+
+    local allLinked = (total > 0 and linkedCount == total)
+    if fromLinkEvent and allLinked and not self._fastSyncAllLinkedCelebrated then
+        self._fastSyncAllLinkedCelebrated = true
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED) end
+    elseif not allLinked then
+        self._fastSyncAllLinkedCelebrated = false
+    end
+
+    dock.countBadge:SetText(allLinked
+        and string.format("|c59E08A%d/%d ✓|r", linkedCount, total)
+        or string.format("|cFFD700%d/%d|r", linkedCount, total))
+    dock.bg:SetEdgeColor(allLinked and 0.25 or 0.78, allLinked and 0.88 or 0.54, allLinked and 0.45 or 0.12, 0.94)
+
+    -- Live manual (~2s) vs automated (4m) cooldown readout
+    local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
+    local minManualMs = (GetGuildHistoryRequestMinCooldownMs and tonumber(GetGuildHistoryRequestMinCooldownMs())) or 2000
+    local manualRemMs = self._lastManualHistoryResponseMs and math.max(0, minManualMs - (nowMs - self._lastManualHistoryResponseMs)) or 0
+    local manualTxt = (manualRemMs > 100)
+        and string.format("|cFFD700Cooling %.1fs|r", manualRemMs / 1000)
+        or "|c59E08A● Ready (~2s)|r"
+    local autoEta = self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
+    local autoTxt = (autoEta and autoEta > 2) and FormatETA(autoEta) or "Ready"
+    dock.cdLbl:SetText(string.format("Manual: %s  •  Auto (4m): |c00FFCC%s|r", manualTxt, autoTxt))
+
+    -- Context-aware 1-line next-action guide
+    if allLinked then
+        dock.guideLbl:SetText(string.format("|c59E08A✓ All %d/%d channels 100%% linked!|r", linkedCount, total))
+    elseif viewingRow and not viewingRow.linked then
+        local okShowMore, canShowMore = false, false
+        if GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.CanShowMore then
+            okShowMore, canShowMore = pcall(function() return GUILD_HISTORY_KEYBOARD:CanShowMore() end)
+        end
+        canShowMore = okShowMore and (canShowMore == true)
+        if viewingRow.inFlight or viewingRow.processing then
+            dock.guideLbl:SetText("|c00FFCC⟳ Receiving chunk for " .. viewingRow.shortTag .. " " .. viewingRow.catLabel .. "...|r")
+        elseif canShowMore then
+            dock.guideLbl:SetText("|c59E08A▶ Press [E] (Show More) now (~2s)!|r")
+        else
+            dock.guideLbl:SetText("|cFFD700▶ Click " .. viewingRow.catLabel .. " in ESO's left tree (~2s)!|r")
+        end
+    elseif firstUnlinked then
+        dock.guideLbl:SetText(string.format("|c00FFCC▶ Click [Jump Next] → %s %s|r", firstUnlinked.shortTag, firstUnlinked.catLabel))
+    else
+        dock.guideLbl:SetText("|c888888Waiting for LibHistoire...|r")
+    end
+
+    -- Render ordered channel rows
+    local nowTs = GetTimeStamp()
+    local shownRows = math.min(total, HISTORY_DOCK_MAX_ROWS)
+    for i = 1, HISTORY_DOCK_MAX_ROWS do
+        local rowBtn = dock.rows[i]
+        local data = rows[i]
+        if data then
+            rowBtn._chanData = data
+            rowBtn:SetHidden(false)
+            local isCurrent = (data.guildId == curGuildId and data.category == curCategory)
+            local isNextTarget = (firstUnlinked ~= nil and data == firstUnlinked)
+
+            local iconTxt
+            if data.linked then
+                iconTxt = "|c59E08A✓|r"
+            elseif data.inFlight or data.processing then
+                iconTxt = "|c00FFCC⟳|r"
+            elseif isNextTarget then
+                iconTxt = "|cFFD700▶|r"
+            else
+                iconTxt = "|cFF9900○|r"
+            end
+
+            local star = data.isRedfur and "|cFFD700★|r" or "|c777777•|r"
+            rowBtn.leftLbl:SetText(string.format("%s %s |cFFFFFF%s|r |cAAAAAA%s|r", iconTxt, star, data.shortTag, data.catLabel))
+
+            if data.linked then
+                rowBtn.rightLbl:SetText("|c59E08ALinked ✓|r")
+            elseif data.inFlight then
+                rowBtn.rightLbl:SetText("|c00FFCCFetching...|r")
+            elseif data.processing then
+                rowBtn.rightLbl:SetText("|c00FFCCProcessing|r")
+            elseif data.newestTime and data.newestTime > 0 then
+                rowBtn.rightLbl:SetText("|cFFD700" .. ZO_FormatDurationAgo(math.max(0, nowTs - data.newestTime)) .. "|r")
+            else
+                rowBtn.rightLbl:SetText("|cFF9900Unlinked|r")
+            end
+
+            if isCurrent and not data.linked then
+                rowBtn.bg:SetCenterColor(0.08, 0.16, 0.14, 0.95)
+                rowBtn.bg:SetEdgeColor(0.00, 0.90, 0.80, 0.95)
+            elseif isNextTarget then
+                rowBtn.bg:SetCenterColor(0.14, 0.11, 0.04, 0.92)
+                rowBtn.bg:SetEdgeColor(0.95, 0.72, 0.16, 0.85)
+            elseif data.linked then
+                rowBtn.bg:SetCenterColor(0.04, 0.09, 0.06, 0.72)
+                rowBtn.bg:SetEdgeColor(0.20, 0.55, 0.30, 0.45)
+            else
+                rowBtn.bg:SetCenterColor(0.07, 0.08, 0.11, 0.85)
+                rowBtn.bg:SetEdgeColor(0.28, 0.25, 0.20, 0.55)
+            end
+        else
+            rowBtn._chanData = nil
+            rowBtn:SetHidden(true)
+        end
+    end
+
+    local desiredHeight = 76 + (math.max(1, shownRows) * 23) + 46
+    dock:SetHeight(desiredHeight)
+    dock.jumpBtn:SetText(allLinked and "All Channels Linked ✓" or "Jump Next Unlinked ▶")
 end
 
 --[[ =========================================================================
@@ -1847,6 +2428,37 @@ function FR:CreateSettingsMenu()
             default = false,
         },
         {
+            type = "checkbox",
+            name = "Prioritize Redfur Guilds in Sync Queue",
+            tooltip = "Boosts Redfur Trader Sales and Bank Currency channels ahead of non-Redfur guilds and background categories (Roster, Banked Items, Milestones) inside LibHistoire's 4-minute automated queue.",
+            getFunc = function() return FR.savedVars.settings.prioritizeRedfurSync ~= false end,
+            setFunc = function(value)
+                FR.savedVars.settings.prioritizeRedfurSync = (value == true)
+                if FR.FixLibHistoire then FR:FixLibHistoire() end
+            end,
+            default = true,
+        },
+        {
+            type = "checkbox",
+            name = "Show Guild History Fast-Sync Sprint Dock",
+            tooltip = "Attach a compact guided checklist beside ESO's native Guild History window so you can manually link all Redfur Sales & Bank channels at ZOS's ~2-second manual cooldown instead of waiting on the 4-minute background queue.",
+            getFunc = function() return FR.savedVars.settings.showHistorySyncDock ~= false end,
+            setFunc = function(value)
+                FR.savedVars.settings.showHistorySyncDock = (value == true)
+                if FR.RefreshHistorySyncDockFragment then FR:RefreshHistorySyncDockFragment() end
+            end,
+            default = true,
+        },
+        {
+            type = "button",
+            name = "Open Guild History Fast-Sync Sprint",
+            tooltip = "Opens ESO's native Guild History screen with Fissal's Fast-Sync Sprint checklist docked beside it (~2s/tab).",
+            func = function()
+                if FR.OpenFastSyncSprint then FR:OpenFastSyncSprint() end
+            end,
+            width = "full",
+        },
+        {
             type = "slider",
             name = "History Depth (Days)",
             tooltip = "How many days of guild history to harvest if starting fresh.",
@@ -2273,6 +2885,9 @@ local function OnPlayerActivated()
     FR:CreateSettingsMenu()
     FR:CreateHUD()
     FR:CreateBumperUI()
+    if FR.CreateHistorySyncDock then
+        FR:CreateHistorySyncDock()
+    end
     if FR.CreateConsoleUI then
         FR:CreateConsoleUI()
     end
