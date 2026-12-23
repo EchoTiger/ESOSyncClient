@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.3.1"
+FR.version = "2.3.2"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -1992,6 +1992,37 @@ function FR:FixLibHistoire()
     end
 
     local cacheManager = LibHistoire.internal.historyCache
+    local rm = cacheManager and cacheManager.requestManager
+    if rm then
+        -- Persist & restore ZOS's 240s automated cooldown timestamp across /reloadui so HUD & LibHistoire stay accurate
+        local savedTs = tonumber(self.savedVars and self.savedVars.lastAutoHistorySendTs) or 0
+        local nowTs = GetTimeStamp()
+        if not rm.lastRequestSendTime and savedTs > 0 and (nowTs - savedTs) >= 0 and (nowTs - savedTs) < 241 then
+            rm.lastRequestSendTime = savedTs
+            self._lastAutoHistorySendTs = savedTs
+        elseif rm.lastRequestSendTime and rm.lastRequestSendTime > savedTs and self.savedVars then
+            self.savedVars.lastAutoHistorySendTs = rm.lastRequestSendTime
+        end
+        if not rm._fissalLogSendPatched and type(rm.LogTimeSinceLastRequest) == "function" then
+            local origLogTime = rm.LogTimeSinceLastRequest
+            rm.LogTimeSinceLastRequest = function(mgr, wasSent, ...)
+                local res = origLogTime(mgr, wasSent, ...)
+                if wasSent then
+                    local ts = mgr.lastRequestSendTime or GetTimeStamp()
+                    FR._lastAutoHistorySendTs = ts
+                    if FR.savedVars then
+                        FR.savedVars.lastAutoHistorySendTs = ts
+                    end
+                    if FR.ScheduleAutoCooldownNudge then
+                        FR:ScheduleAutoCooldownNudge()
+                    end
+                end
+                return res
+            end
+            rm._fissalLogSendPatched = true
+        end
+    end
+
     local numGuilds = GetNumGuilds()
 
     for i = 1, numGuilds do
@@ -2025,13 +2056,17 @@ end
 
 function FR:GetNextAutoRequestEtaSeconds()
     local ZOS_AUTO_COOLDOWN_S = 241
-    if not LibHistoire or not LibHistoire.internal or not LibHistoire.internal.historyCache then
+    local rm = LibHistoire and LibHistoire.internal and LibHistoire.internal.historyCache
+        and LibHistoire.internal.historyCache.requestManager or nil
+    local rmTs = tonumber(rm and rm.lastRequestSendTime) or 0
+    local memTs = tonumber(self._lastAutoHistorySendTs) or 0
+    local svTs = tonumber(self.savedVars and self.savedVars.lastAutoHistorySendTs) or 0
+    local lastSend = math.max(rmTs, memTs, svTs)
+    if lastSend <= 0 then
         return nil
     end
-    local rm = LibHistoire.internal.historyCache.requestManager
-    local lastSend = (rm and rm.lastRequestSendTime) or self._lastAutoHistorySendTs
-    if not lastSend or lastSend <= 0 then
-        return nil
+    if self.savedVars and rmTs > svTs then
+        self.savedVars.lastAutoHistorySendTs = rmTs
     end
     local elapsed = math.max(0, GetTimeStamp() - lastSend)
     return math.max(0, ZOS_AUTO_COOLDOWN_S - elapsed)
@@ -2690,9 +2725,18 @@ function FR:StartHistoryPumper()
             FR._lastHistoryResponseMs = nowMs
             local inGuildHistoryUi = SCENE_MANAGER and SCENE_MANAGER.IsShowing and SCENE_MANAGER:IsShowing("guildHistory")
             if inGuildHistoryUi then
-                FR._lastManualHistoryResponseMs = nowMs
+                -- Distinguish human manual clicks from an automated LibHistoire send that just fired
+                local rm = LibHistoire and LibHistoire.internal and LibHistoire.internal.historyCache
+                    and LibHistoire.internal.historyCache.requestManager or nil
+                local rmSend = tonumber(rm and rm.lastRequestSendTime) or 0
+                if rmSend <= 0 or (nowTs - rmSend) > 3 then
+                    FR._lastManualHistoryResponseMs = nowMs
+                end
             else
                 FR._lastAutoHistorySendTs = nowTs
+                if FR.savedVars then
+                    FR.savedVars.lastAutoHistorySendTs = math.max(tonumber(FR.savedVars.lastAutoHistorySendTs) or 0, nowTs)
+                end
                 FR:ScheduleAutoCooldownNudge()
             end
             FR:MarkHudDirty()

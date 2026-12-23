@@ -538,7 +538,7 @@ function FR:CreateHUD()
                 end
             end
             for _, d in ipairs(details) do
-                local badge = d.isRedfur and "|cFFD700★|r " or ""
+                local badge = d.isRedfur and "|cFFD700[RF]|r " or ""
                 table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s",
                     badge, d.guildName,
                     FormatChan(d.trader, "No Trader"),
@@ -1256,6 +1256,14 @@ function FR:JumpToHistoryChannel(guildIndex, category)
         okCat = pcall(function() hist:SelectNodeForEventCategory(category, 1, true) end)
     end
 
+    -- Ensure we land on Page 1 (never stranded on Page 9 looking at 3-day-old cached rows)
+    if hist.currentPage and hist.currentPage > 1 and hist.SetCurrentPage then
+        local prevAuto = hist.autoRequestEnabled
+        hist.autoRequestEnabled = false
+        pcall(function() hist:SetCurrentPage(1, false) end)
+        hist.autoRequestEnabled = prevAuto
+    end
+
     if self.PlayFissalSound then
         self:PlayFissalSound(SOUNDS and SOUNDS.CLICK)
     end
@@ -1543,7 +1551,7 @@ function FR:CreateHistorySyncDock()
     jumpBtn:SetAnchor(BOTTOMLEFT, dock, BOTTOMLEFT, 10, -10)
     jumpBtn:SetDimensions(196, 26)
     jumpBtn:SetFont("ZoFontGameBold")
-    jumpBtn:SetText("Jump Next Unlinked ▶")
+    jumpBtn:SetText("Jump Next Unlinked >>")
     if self.StyleTactileButton then
         self:StyleTactileButton(jumpBtn, {
             normalBg = { 0.05, 0.16, 0.09, 0.94 },
@@ -1632,24 +1640,35 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
     end
 
     dock.countBadge:SetText(allLinked
-        and string.format("|c59E08A%d/%d ✓|r", linkedCount, total)
+        and string.format("|c59E08A%d/%d OK|r", linkedCount, total)
         or string.format("|cFFD700%d/%d|r", linkedCount, total))
     dock.bg:SetEdgeColor(allLinked and 0.25 or 0.78, allLinked and 0.88 or 0.54, allLinked and 0.45 or 0.12, 0.94)
 
-    -- Live manual (~2s) vs automated (4m) cooldown readout
+    -- Live manual (~2s) vs automated (4m) cooldown readout (persisted across /reloadui)
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
     local minManualMs = (GetGuildHistoryRequestMinCooldownMs and tonumber(GetGuildHistoryRequestMinCooldownMs())) or 2000
+    if minManualMs <= 0 then minManualMs = 2000 end
     local manualRemMs = self._lastManualHistoryResponseMs and math.max(0, minManualMs - (nowMs - self._lastManualHistoryResponseMs)) or 0
     local manualTxt = (manualRemMs > 100)
         and string.format("|cFFD700Cooling %.1fs|r", manualRemMs / 1000)
         or "|c59E08A● Ready (~2s)|r"
     local autoEta = self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
-    local autoTxt = (autoEta and autoEta > 2) and FormatETA(autoEta) or "Ready"
-    dock.cdLbl:SetText(string.format("Manual: %s  •  Auto (4m): |c00FFCC%s|r", manualTxt, autoTxt))
-
-    -- Context-aware 1-line next-action guide
+    local autoTxt
     if allLinked then
-        dock.guideLbl:SetText(string.format("|c59E08A✓ All %d/%d channels 100%% linked!|r", linkedCount, total))
+        autoTxt = "|c59E08AIdle|r"
+    elseif autoEta and autoEta > 2 then
+        autoTxt = "|c00FFCC" .. FormatETA(autoEta) .. "|r"
+    elseif autoEta ~= nil then
+        autoTxt = "|c59E08AReady|r"
+    else
+        autoTxt = "|cFFD700Server CD|r"
+    end
+    dock.cdLbl:SetText(string.format("Manual: %s  •  Auto (4m): %s", manualTxt, autoTxt))
+
+    -- Context-aware 1-line next-action guide (100% ESO ZoFont-safe glyphs + Page > 1 guidance)
+    local curPage = (GUILD_HISTORY_KEYBOARD and tonumber(GUILD_HISTORY_KEYBOARD.currentPage)) or 1
+    if allLinked then
+        dock.guideLbl:SetText(string.format("|c59E08A● All %d/%d channels 100%% linked!|r", linkedCount, total))
     elseif viewingRow and not viewingRow.linked then
         local okShowMore, canShowMore = false, false
         if GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.CanShowMore then
@@ -1657,19 +1676,21 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
         end
         canShowMore = okShowMore and (canShowMore == true)
         if viewingRow.inFlight or viewingRow.processing then
-            dock.guideLbl:SetText("|c00FFCC⟳ Receiving chunk for " .. viewingRow.shortTag .. " " .. viewingRow.catLabel .. "...|r")
+            dock.guideLbl:SetText("|c00FFCC● Receiving chunk for " .. viewingRow.shortTag .. " " .. viewingRow.catLabel .. "...|r")
         elseif canShowMore then
-            dock.guideLbl:SetText("|c59E08A▶ Press [E] (Show More) now (~2s)!|r")
+            dock.guideLbl:SetText("|c59E08A>> Press [E] (Show More) now (~2s)!|r")
+        elseif curPage > 1 then
+            dock.guideLbl:SetText(string.format("|cFFD700>> On Pg %d! Shift+Click [<] (Pg 1) or [>] (Gap)|r", curPage))
         else
-            dock.guideLbl:SetText("|cFFD700▶ Click " .. viewingRow.catLabel .. " in ESO's left tree (~2s)!|r")
+            dock.guideLbl:SetText("|cFFD700>> Click " .. viewingRow.catLabel .. " in left tree (or Shift+Click [>])|r")
         end
     elseif firstUnlinked then
-        dock.guideLbl:SetText(string.format("|c00FFCC▶ Click [Jump Next] → %s %s|r", firstUnlinked.shortTag, firstUnlinked.catLabel))
+        dock.guideLbl:SetText(string.format("|c00FFCC>> Click [Jump Next] -> %s %s|r", firstUnlinked.shortTag, firstUnlinked.catLabel))
     else
         dock.guideLbl:SetText("|c888888Waiting for LibHistoire...|r")
     end
 
-    -- Render ordered channel rows
+    -- Render ordered channel rows (100% ESO ZoFont-safe glyphs — zero missing unicode boxes)
     local nowTs = GetTimeStamp()
     local shownRows = math.min(total, HISTORY_DOCK_MAX_ROWS)
     for i = 1, HISTORY_DOCK_MAX_ROWS do
@@ -1683,20 +1704,21 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
 
             local iconTxt
             if data.linked then
-                iconTxt = "|c59E08A✓|r"
+                iconTxt = "|c59E08A●|r"
             elseif data.inFlight or data.processing then
-                iconTxt = "|c00FFCC⟳|r"
+                iconTxt = "|c00FFCC>>|r"
             elseif isNextTarget then
-                iconTxt = "|cFFD700▶|r"
+                iconTxt = "|cFFD700>>|r"
             else
-                iconTxt = "|cFF9900○|r"
+                iconTxt = "|cFF9900●|r"
             end
 
-            local star = data.isRedfur and "|cFFD700★|r" or "|c777777•|r"
-            rowBtn.leftLbl:SetText(string.format("%s %s |cFFFFFF%s|r |cAAAAAA%s|r", iconTxt, star, data.shortTag, data.catLabel))
+            local tag = tostring(data.shortTag or "Guild"):gsub("%s+$", "")
+            local guildColor = data.isRedfur and "FFD700" or "CCCCCC"
+            rowBtn.leftLbl:SetText(string.format("%s |c%s%s|r |cAAAAAA%s|r", iconTxt, guildColor, tag, data.catLabel))
 
             if data.linked then
-                rowBtn.rightLbl:SetText("|c59E08ALinked ✓|r")
+                rowBtn.rightLbl:SetText("|c59E08ALinked|r")
             elseif data.inFlight then
                 rowBtn.rightLbl:SetText("|c00FFCCFetching...|r")
             elseif data.processing then
@@ -1728,7 +1750,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
 
     local desiredHeight = 76 + (math.max(1, shownRows) * 23) + 46
     dock:SetHeight(desiredHeight)
-    dock.jumpBtn:SetText(allLinked and "All Channels Linked ✓" or "Jump Next Unlinked ▶")
+    dock.jumpBtn:SetText(allLinked and "All Channels Linked" or "Jump Next Unlinked >>")
 end
 
 --[[ =========================================================================
