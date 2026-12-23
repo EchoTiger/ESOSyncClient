@@ -343,4 +343,19 @@ FissalRelay_SavedVariables = {
         Assert.Equal("Rubyn Denile", v.Trader);
         Assert.Equal("OldTrader", v.DisplacedFromTrader);
     }
+
+    [Fact]
+    public void ComputeNonSalesSyncDigest_DetectsRosterEventsAndMemberJoinDatesChanges()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var f1 = tempDir.WriteFile("r1.lua", "FissalRelay_SavedVariables={[\"Default\"]={[\"@E\"]={[\"$AccountWide\"]={[\"staff\"]={[\"rosterEvents\"]={[\"101\"]={[\"ts\"]=1797966100,[\"guildId\"]=788815,[\"kind\"]=\"join\",[\"actor\"]=\"@NewCat\",},},[\"memberJoinDates\"]={[788815]={[\"newcat\"]=1797966100,},},},},},},}");
+        var f2 = tempDir.WriteFile("r2.lua", "FissalRelay_SavedVariables={[\"Default\"]={[\"@E\"]={[\"$AccountWide\"]={[\"staff\"]={[\"rosterEvents\"]={[\"101\"]={[\"ts\"]=1797966100,[\"guildId\"]=788815,[\"kind\"]=\"join\",[\"actor\"]=\"@NewCat\",},[\"102\"]={[\"ts\"]=1797966200,[\"guildId\"]=788815,[\"kind\"]=\"leave\",[\"actor\"]=\"@OldCat\",},},[\"memberJoinDates\"]={[788815]={[\"newcat\"]=1797966100,},},},},},},}");
+
+        var (h1, d1) = FissalRelayScanner.ComputeNonSalesSyncDigest(f1, TestContext.Current.CancellationToken);
+        var (h2, d2) = FissalRelayScanner.ComputeNonSalesSyncDigest(f2, TestContext.Current.CancellationToken);
+
+        Assert.True(h1);
+        Assert.True(h2);
+        Assert.NotEqual(d1, d2);
+    }
 }

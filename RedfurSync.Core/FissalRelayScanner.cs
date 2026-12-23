@@ -57,6 +57,8 @@ namespace RedfurSync
             "bids",
             "bidRefunds",
             "rosterSnapshots",
+            "rosterEvents",
+            "memberJoinDates",
             "autoRanks",
             "autoWelcome",
             "categorySync",

@@ -2131,6 +2131,24 @@ function FR:BindAuditorRow(row, m)
             end
         end
 
+        if FR.GetMemberJoinTimestamp then
+            local joinTs, joinSrc = FR:GetMemberJoinTimestamp(rowGuildId, m.name)
+            if joinTs and joinTs > 0 then
+                local dateStr = nil
+                if GetDateStringFromTimestamp then
+                    local okD, dVal = pcall(GetDateStringFromTimestamp, joinTs)
+                    if okD and dVal and dVal ~= "" then dateStr = dVal end
+                end
+                local agoStr = ZO_FormatDurationAgo and ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - joinTs)) or ""
+                local srcTag = (joinSrc == "roster_history") and "" or " (approx)"
+                if dateStr and agoStr ~= "" then
+                    table.insert(lines, string.format("|c888888Joined Guild:|r |c59E08A%s|r |c888888(%s ago%s)|r", dateStr, agoStr, srcTag))
+                elseif dateStr then
+                    table.insert(lines, string.format("|c888888Joined Guild:|r |c59E08A%s|r%s", dateStr, srcTag))
+                end
+            end
+        end
+
         if mailCount > 0 then
             local agoStr = "just now"
             local ago = math.max(0, GetTimeStamp() - lastMailTime)

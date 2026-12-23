@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.3.2"
+FR.version = "2.4.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -58,6 +58,8 @@ local DEFAULT_SAVED_VARS = {
     staff = {
         bankDeposits = {},
         rosterSnapshots = {},
+        rosterEvents = {},
+        memberJoinDates = {},
         inactivityAudits = {},
         bids = {},
         bidRefunds = {},
@@ -94,6 +96,7 @@ local DEFAULT_SAVED_VARS = {
         bumperBorderlessConfigured = false,
         autoTrickleKioskProbes = true,
         bankGuilds = {},
+        rosterGuilds = {},
         raffleMail = {
             autoShowOnMail = true,
             soundEffects = true,
@@ -752,6 +755,158 @@ function FR:AddBankDeposit(event, guildId)
     return true
 end
 
+local ROSTER_EVENT_RETENTION_DAYS = 180
+local ROSTER_EVENT_MAX_RECORDS = 12000
+
+local ROSTER_EVENT_KIND_MAP = {}
+if GUILD_HISTORY_ROSTER_EVENT_JOIN then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_JOIN] = "join" end
+if GUILD_HISTORY_ROSTER_EVENT_LEAVE then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_LEAVE] = "leave" end
+if GUILD_HISTORY_ROSTER_EVENT_KICKED then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_KICKED] = "kick" end
+if GUILD_HISTORY_ROSTER_EVENT_INVITE then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_INVITE] = "invite" end
+if GUILD_HISTORY_ROSTER_EVENT_PROMOTE then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_PROMOTE] = "promote" end
+if GUILD_HISTORY_ROSTER_EVENT_DEMOTE then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_DEMOTE] = "demote" end
+if GUILD_HISTORY_ROSTER_EVENT_APPLICATION_ACCEPTED then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_APPLICATION_ACCEPTED] = "app_accept" end
+if GUILD_HISTORY_ROSTER_EVENT_APPLICATION_DECLINED then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_APPLICATION_DECLINED] = "app_decline" end
+if GUILD_HISTORY_ROSTER_EVENT_ADDED_TO_BLACKLIST then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_ADDED_TO_BLACKLIST] = "bl_add" end
+if GUILD_HISTORY_ROSTER_EVENT_REMOVED_FROM_BLACKLIST then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_REMOVED_FROM_BLACKLIST] = "bl_remove" end
+if GUILD_HISTORY_ROSTER_EVENT_EDIT_BLACKLIST_NOTE then ROSTER_EVENT_KIND_MAP[GUILD_HISTORY_ROSTER_EVENT_EDIT_BLACKLIST_NOTE] = "bl_note" end
+
+local function NormalizeRosterTag(name)
+    if type(name) ~= "string" then return nil end
+    local s = name:gsub("[{}\r\n]", ""):match("^%s*(.-)%s*$")
+    if not s or s == "" then return nil end
+    if s:sub(1, 1) ~= "@" then
+        s = "@" .. s
+    end
+    return s:sub(1, 64)
+end
+
+function FR:GetMemberJoinTimestamp(guildId, displayName, includeWelcomeFallback)
+    if not guildId or not displayName or displayName == "" or not self.savedVars then
+        return nil, nil
+    end
+    local clean = string.gsub(string.lower(tostring(displayName)), "^@", "")
+    if clean == "" then return nil, nil end
+
+    local joinMap = self.savedVars.staff and self.savedVars.staff.memberJoinDates and self.savedVars.staff.memberJoinDates[guildId]
+    if type(joinMap) == "table" then
+        local ts = tonumber(joinMap[clean] or joinMap["@" .. clean])
+        if ts and ts > 0 then
+            return ts, "roster_history"
+        end
+    end
+
+    local aw = self.savedVars.autoWelcome
+    local firstSeenMap = aw and aw.firstSeen and aw.firstSeen[guildId]
+    if type(firstSeenMap) == "table" then
+        local ts = tonumber(firstSeenMap[clean] or firstSeenMap["@" .. clean])
+        if ts and ts > 0 then
+            return ts, "first_seen"
+        end
+    end
+
+    if includeWelcomeFallback ~= false then
+        local ar = self.savedVars.autoRanks
+        local welcomeSeenMap = ar and ar.welcomeFirstSeen and ar.welcomeFirstSeen[guildId]
+        if type(welcomeSeenMap) == "table" then
+            local ts = tonumber(welcomeSeenMap[clean] or welcomeSeenMap["@" .. clean])
+            if ts and ts > 0 then
+                return ts, "welcome_seen"
+            end
+        end
+    end
+
+    return nil, nil
+end
+
+function FR:GetRosterEventsCount()
+    if self._hudCachedRosterEventsCount == nil then
+        self._hudCachedRosterEventsCount = NonContiguousCount(self.savedVars and self.savedVars.staff and self.savedVars.staff.rosterEvents or {})
+    end
+    return self._hudCachedRosterEventsCount or 0
+end
+
+function FR:AddRosterEvent(event, guildId)
+    if not event or not guildId or not self.savedVars or not self.savedVars.staff then return false end
+    if event.IsRedacted and event:IsRedacted() then return false end
+
+    local evType = event.GetEventType and event:GetEventType() or nil
+    local kind = evType and ROSTER_EVENT_KIND_MAP[evType] or nil
+    if not kind then return false end
+
+    local info = event.GetEventInfo and event:GetEventInfo() or nil
+    if not info then return false end
+
+    local eventId = event:GetEventId()
+    local eventIdStr = Id64ToString(eventId)
+    local nowTs = GetTimeStamp()
+    local eventTime = tonumber(event:GetEventTimestampS()) or nowTs
+
+    if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER) then
+        local lKey = "roster_" .. tostring(guildId)
+        self.savedVars.lastLinkedEventTs = self.savedVars.lastLinkedEventTs or {}
+        if eventTime > (self.savedVars.lastLinkedEventTs[lKey] or 0) then
+            self.savedVars.lastLinkedEventTs[lKey] = eventTime
+        end
+    end
+
+    local actor = NormalizeRosterTag(info.actingDisplayName)
+    local target = NormalizeRosterTag(info.targetDisplayName)
+    if not actor and not target then return false end
+
+    -- Always keep exact ESO server join date up to date (even across event pruning / reloads)
+    if kind == "join" and actor then
+        local cleanJoiner = string.gsub(string.lower(actor), "^@", "")
+        if cleanJoiner ~= "" then
+            self.savedVars.staff.memberJoinDates = self.savedVars.staff.memberJoinDates or {}
+            self.savedVars.staff.memberJoinDates[guildId] = self.savedVars.staff.memberJoinDates[guildId] or {}
+            local prevJoinTs = tonumber(self.savedVars.staff.memberJoinDates[guildId][cleanJoiner]) or 0
+            if eventTime > prevJoinTs then
+                self.savedVars.staff.memberJoinDates[guildId][cleanJoiner] = eventTime
+            end
+        end
+    end
+
+    -- Enforce retention window so expired backfill records aren't staged then immediately pruned
+    local rosterCutoff = nowTs - (ROSTER_EVENT_RETENTION_DAYS * 86400)
+    if eventTime < rosterCutoff then
+        return false
+    end
+
+    if not self.savedVars.staff.rosterEvents then self.savedVars.staff.rosterEvents = {} end
+    if self.savedVars.staff.rosterEvents[eventIdStr] then
+        return false
+    end
+
+    -- In-session safety guard: if already at ROSTER_EVENT_MAX_RECORDS, skip inserting >30d backfill events
+    local curCount = self:GetRosterEventsCount()
+    if curCount >= ROSTER_EVENT_MAX_RECORDS and eventTime < (nowTs - (30 * 86400)) then
+        return false
+    end
+
+    local rankName = nil
+    if (kind == "promote" or kind == "demote") and type(info.rankName) == "string" and info.rankName ~= "" then
+        rankName = info.rankName:gsub("[{}\r\n]", ""):sub(1, 64)
+    end
+
+    self.savedVars.staff.rosterEvents[eventIdStr] = {
+        ts = eventTime,
+        guildId = guildId,
+        kind = kind,
+        actor = actor,
+        target = target,
+        rank = rankName,
+    }
+
+    if self._hudCachedRosterEventsCount ~= nil then
+        self._hudCachedRosterEventsCount = self._hudCachedRosterEventsCount + 1
+    end
+    self:MarkHudDirty()
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("roster_event") end
+
+    return true
+end
+
 function FR:AddKioskBid(event, guildId)
     local info = event:GetEventInfo()
     if not info then return false end
@@ -1175,6 +1330,55 @@ function FR:PruneExpiredData(isManual)
             if lastTs > 0 and lastTs < mailCutoff then
                 self.savedVars.staff.mailHistory[handle] = nil
                 prunedMetaCount = prunedMetaCount + 1
+            end
+        end
+    end
+
+    -- Prune staff.rosterEvents (>180d or above safety cap) and departed staff.memberJoinDates (>180d)
+    if self.savedVars.staff and type(self.savedVars.staff.rosterEvents) == "table" then
+        local rosterCutoff = now - (ROSTER_EVENT_RETENTION_DAYS * 86400)
+        local prunedRosterEv = 0
+        local remainingEvents = {}
+        for id, ev in pairs(self.savedVars.staff.rosterEvents) do
+            local ts = tonumber(ev and (ev.ts or ev.timestamp)) or 0
+            if ts > 0 and ts < rosterCutoff then
+                self.savedVars.staff.rosterEvents[id] = nil
+                prunedRosterEv = prunedRosterEv + 1
+            else
+                remainingEvents[#remainingEvents + 1] = { id = id, ts = ts }
+            end
+        end
+        if #remainingEvents > ROSTER_EVENT_MAX_RECORDS then
+            table.sort(remainingEvents, function(a, b) return a.ts < b.ts end)
+            local excess = #remainingEvents - ROSTER_EVENT_MAX_RECORDS
+            for i = 1, excess do
+                self.savedVars.staff.rosterEvents[remainingEvents[i].id] = nil
+                prunedRosterEv = prunedRosterEv + 1
+            end
+        end
+        if prunedRosterEv > 0 then
+            prunedStaffCount = prunedStaffCount + prunedRosterEv
+            self._hudCachedRosterEventsCount = nil
+        end
+    end
+
+    if self.savedVars.staff and type(self.savedVars.staff.memberJoinDates) == "table" then
+        local joinCutoff = now - (ROSTER_EVENT_RETENTION_DAYS * 86400)
+        for gId, map in pairs(self.savedVars.staff.memberJoinDates) do
+            if type(map) == "table" then
+                local numGId = tonumber(gId)
+                local memberCount = (GetNumGuildMembers and numGId) and (GetNumGuildMembers(numGId) or 0) or 0
+                if memberCount > 0 then
+                    local rosterSet = self:GetGuildMemberLookupSet(numGId)
+                    for cleanHandle, tsVal in pairs(map) do
+                        local clean = string.gsub(string.lower(tostring(cleanHandle)), "^@", "")
+                        local inRoster = rosterSet["@" .. clean] or rosterSet[clean]
+                        if not inRoster and (tonumber(tsVal) or 0) < joinCutoff then
+                            map[cleanHandle] = nil
+                            prunedMetaCount = prunedMetaCount + 1
+                        end
+                    end
+                end
             end
         end
     end
@@ -1862,11 +2066,29 @@ function FR:CanTrackGuildBank(guildId)
     return true
 end
 
+function FR:CanTrackGuildRoster(guildId)
+    if not guildId or guildId == 0 then return false end
+    if not GUILD_HISTORY_EVENT_CATEGORY_ROSTER then return false end
+
+    -- 1. Check explicit per-guild user preference override in settings
+    if self.savedVars and self.savedVars.settings and self.savedVars.settings.rosterGuilds then
+        local userVal = self.savedVars.settings.rosterGuilds[guildId]
+        if userVal ~= nil then
+            return userVal == true
+        end
+    end
+
+    -- 2. Default ON for Redfur guilds only (keeps SavedVariables lean & avoids extra ZOS cooldown slots for non-Redfur guilds)
+    return self.IsRedfurGuild and self:IsRedfurGuild(guildId) or false
+end
+
 function FR:CanTrackCategory(guildId, category)
     if category == GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY then
         return self:CanTrackGuildBank(guildId)
     elseif category == GUILD_HISTORY_EVENT_CATEGORY_TRADER then
         return self:CanTrackGuildTrader(guildId)
+    elseif category == GUILD_HISTORY_EVENT_CATEGORY_ROSTER then
+        return self:CanTrackGuildRoster(guildId)
     end
     return false
 end
@@ -1970,8 +2192,8 @@ function FR:FixLibHistoire()
             GHCC._fissalSearchPatched = true
         end
 
-        -- Runtime patch 3: Prioritize Redfur Trader & Bank Currency channels ahead of non-Redfur guilds
-        -- and background categories (Roster/Banked Items/Milestones), strictly below SHOWN_GUILD_PRIORITY_BONUS (1000)
+        -- Runtime patch 3: Prioritize Redfur Trader & Bank Currency channels ahead of Roster and non-Redfur guilds,
+        -- strictly below SHOWN_GUILD_PRIORITY_BONUS (1000) so Sales & Raffle sync ALWAYS go first!
         if not GHCC._fissalPriorityPatched and type(GHCC.GetRequestPriority) == "function" then
             local origGetRequestPriority = GHCC.GetRequestPriority
             GHCC.GetRequestPriority = function(self, ...)
@@ -1982,6 +2204,10 @@ function FR:FixLibHistoire()
                             prio = prio + 100
                         elseif self.category == GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY then
                             prio = prio + 90
+                        elseif self.category == GUILD_HISTORY_EVENT_CATEGORY_ROSTER then
+                            -- LibHistoire BASE_PRIORITY: TRADER=40, BANKED_CURRENCY=30, BANKED_ITEM=20, ROSTER=10.
+                            -- +15 keeps Redfur Roster above background categories while letting ALL guilds' Sales & Bank finish first!
+                            prio = prio + 15
                         end
                     end
                 end
@@ -2027,7 +2253,7 @@ function FR:FixLibHistoire()
 
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        for _, category in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
+        for _, category in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY, GUILD_HISTORY_EVENT_CATEGORY_ROSTER }) do
             local cache = cacheManager:GetCategoryCache(guildId, category)
             if cache then
                 local canTrack = self:CanTrackCategory(guildId, category)
@@ -2118,6 +2344,9 @@ function FR:GetLibHistoireChannelDetails()
         local canTrackBank = self:CanTrackGuildBank(guildId)
         local bankCache = cacheManager:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY)
 
+        local canTrackRoster = self:CanTrackGuildRoster(guildId)
+        local rosterCache = cacheManager:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER)
+
         table.insert(details, {
             guildId = guildId,
             guildIndex = i,
@@ -2126,6 +2355,7 @@ function FR:GetLibHistoireChannelDetails()
             isRedfur = isRedfur,
             trader = InspectCache(traderCache, canTrackTrader),
             bank = InspectCache(bankCache, canTrackBank),
+            roster = InspectCache(rosterCache, canTrackRoster),
         })
     end
 
@@ -2527,6 +2757,54 @@ function FR:UpdateCategorySyncTelemetry()
             }
         end
 
+        -- 3. Roster Category Telemetry (Joins / Leaves / Kicks / Promotes / Demotes)
+        local rosterCache = cacheManager:GetCategoryCache(guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER)
+        local canTrackRoster = self:CanTrackGuildRoster(guildId)
+        local rosterData = nil
+
+        if rosterCache and canTrackRoster then
+            local hasLinked = rosterCache.HasLinked and rosterCache:HasLinked() or false
+            local isProcessing = rosterCache.IsProcessing and rosterCache:IsProcessing() or false
+            local hasPending = (rosterCache.HasPendingRequest and rosterCache:HasPendingRequest()) or (rosterCache.request ~= nil) or false
+            local lastLinked = rosterCache.GetLastLinkedTime and rosterCache:GetLastLinkedTime() or 0
+            if hasLinked and lastLinked == 0 then lastLinked = now end
+
+            local oldestEventTime, newestEventTime = 0, 0
+            if rosterCache.GetOldestManagedEventInfo then
+                local _, ts = rosterCache:GetOldestManagedEventInfo()
+                oldestEventTime = ts or 0
+            end
+            if rosterCache.GetNewestManagedEventInfo then
+                local _, ts = rosterCache:GetNewestManagedEventInfo()
+                newestEventTime = ts or 0
+            end
+            local isGreenBar = hasLinked and (not isProcessing) and (not hasPending)
+
+            rosterData = {
+                canTrack = true,
+                hasLinked = hasLinked,
+                isProcessing = isProcessing,
+                hasPendingRequest = hasPending,
+                lastLinkedTime = lastLinked,
+                oldestManagedEventTime = oldestEventTime,
+                newestManagedEventTime = newestEventTime,
+                isGreenBar = isGreenBar,
+                updatedAt = now,
+            }
+        else
+            rosterData = {
+                canTrack = canTrackRoster,
+                hasLinked = false,
+                isProcessing = false,
+                hasPendingRequest = false,
+                lastLinkedTime = 0,
+                oldestManagedEventTime = 0,
+                newestManagedEventTime = 0,
+                isGreenBar = false,
+                updatedAt = now,
+            }
+        end
+
         local function TelemetryChanged(prev, cur)
             if type(prev) ~= "table" or type(cur) ~= "table" then return true end
             return prev.canTrack ~= cur.canTrack
@@ -2544,6 +2822,7 @@ function FR:UpdateCategorySyncTelemetry()
             or prevEntry.guildName ~= guildName
             or TelemetryChanged(prevEntry.bank, bankData)
             or TelemetryChanged(prevEntry.trader, traderData)
+            or TelemetryChanged(prevEntry.roster, rosterData)
 
         if changed then
             self.savedVars.staff.categorySync[guildId] = {
@@ -2551,6 +2830,7 @@ function FR:UpdateCategorySyncTelemetry()
                 guildName = guildName,
                 bank = bankData,
                 trader = traderData,
+                roster = rosterData,
                 updatedAt = now,
             }
         end
@@ -2580,7 +2860,7 @@ function FR:PumpLibHistoire(isManual)
 
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        for _, category in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
+        for _, category in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY, GUILD_HISTORY_EVENT_CATEGORY_ROSTER }) do
             local canTrack = self:CanTrackCategory(guildId, category)
             if not canTrack then
                 skippedCount = skippedCount + 1
@@ -2884,6 +3164,42 @@ function FR:SetupProcessors()
                 local bankProc = self.processors["bank_" .. guildId]
                 if bankProc.Stop then bankProc:Stop() end
                 self.processors["bank_" .. guildId] = nil
+            end
+        end
+
+        -- 3. Roster History Processor (Joins, Leaves, Kicks, Invites, Promotes, Demotes; lower priority than Sales/Bank)
+        if self:CanTrackGuildRoster(guildId) then
+            EnsureCategoryAuto(guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER)
+
+            if not self.processors["roster_" .. guildId] then
+                local rosterProc = LibHistoire:CreateGuildHistoryProcessor(
+                    guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER, "FissalRelay_Roster"
+                )
+
+                if rosterProc then
+                    local rosterCutoff = GetTimeStamp() - (ROSTER_EVENT_RETENTION_DAYS * 86400)
+                    local afterTs = rosterCutoff
+                    if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_ROSTER) then
+                        local lastLinkedTs = self.savedVars.lastLinkedEventTs and self.savedVars.lastLinkedEventTs["roster_" .. tostring(guildId)]
+                        if lastLinkedTs and lastLinkedTs > rosterCutoff then
+                            afterTs = math.max(rosterCutoff, lastLinkedTs - 3600)
+                        end
+                    end
+                    rosterProc:SetAfterEventTime(afterTs)
+
+                    rosterProc:SetEventCallback(function(event)
+                        FR:AddRosterEvent(event, guildId)
+                    end)
+
+                    rosterProc:Start()
+                    self.processors["roster_" .. guildId] = rosterProc
+                end
+            end
+        else
+            if self.processors["roster_" .. guildId] then
+                local rosterProc = self.processors["roster_" .. guildId]
+                if rosterProc.Stop then rosterProc:Stop() end
+                self.processors["roster_" .. guildId] = nil
             end
         end
     end
@@ -4827,6 +5143,8 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.staff.bidRefunds then FR.savedVars.staff.bidRefunds = {} end
     if not FR.savedVars.staff.kioskBidSnapshots then FR.savedVars.staff.kioskBidSnapshots = {} end
     if not FR.savedVars.staff.rosterSnapshots then FR.savedVars.staff.rosterSnapshots = {} end
+    if not FR.savedVars.staff.rosterEvents then FR.savedVars.staff.rosterEvents = {} end
+    if not FR.savedVars.staff.memberJoinDates then FR.savedVars.staff.memberJoinDates = {} end
     if not FR.savedVars.staff.inactivityAudits then FR.savedVars.staff.inactivityAudits = {} end
     if not FR.savedVars.staff.categorySync then FR.savedVars.staff.categorySync = {} end
     if not FR.savedVars.nextSeq then FR.savedVars.nextSeq = 0 end
@@ -4835,6 +5153,7 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.raffle.allowedOfficers.caravan then FR.savedVars.raffle.allowedOfficers.caravan = {} end
     if not FR.savedVars.raffle.voided then FR.savedVars.raffle.voided = { users = {}, entries = {} } end
     if not FR.savedVars.settings then FR.savedVars.settings = {} end
+    if not FR.savedVars.settings.rosterGuilds then FR.savedVars.settings.rosterGuilds = {} end
     if FR.savedVars.settings.prioritizeRedfurSync == nil then FR.savedVars.settings.prioritizeRedfurSync = true end
     if FR.savedVars.settings.showHistorySyncDock == nil then FR.savedVars.settings.showHistorySyncDock = true end
     if not FR.savedVars.settings.historyDockPos then FR.savedVars.settings.historyDockPos = { x = 0, y = 0 } end
@@ -5018,7 +5337,7 @@ local function OnAddOnLoaded(eventCode, addOnName)
             FR._guildNameCache = {}
             FR:InvalidateGuildMemberLookup(guildServerId)
             if guildServerId and FR.processors then
-                for _, prefix in ipairs({ "trader_", "bank_" }) do
+                for _, prefix in ipairs({ "trader_", "bank_", "roster_" }) do
                     local key = prefix .. tostring(guildServerId)
                     local proc = FR.processors[key]
                     if proc then

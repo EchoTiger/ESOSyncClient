@@ -53,7 +53,7 @@ local function GetLibHistoireSyncStatus()
     local numGuilds = GetNumGuilds()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
+        for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY, GUILD_HISTORY_EVENT_CATEGORY_ROSTER }) do
             local canTrack = FR.CanTrackCategory and FR:CanTrackCategory(guildId, cat)
 
             if canTrack then
@@ -539,10 +539,14 @@ function FR:CreateHUD()
             end
             for _, d in ipairs(details) do
                 local badge = d.isRedfur and "|cFFD700[RF]|r " or ""
-                table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s",
+                local rosterSuffix = (d.roster and d.roster.canTrack)
+                    and ("  •  Roster: " .. FormatChan(d.roster, "Off"))
+                    or ""
+                table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s%s",
                     badge, d.guildName,
                     FormatChan(d.trader, "No Trader"),
-                    FormatChan(d.bank, "No Perms")))
+                    FormatChan(d.bank, "No Perms"),
+                    rosterSuffix))
             end
         end
         table.insert(lines, "")
@@ -1082,8 +1086,14 @@ function FR:UpdateHUD()
     end
     local rosters = self._hudCachedRostersCount
     local deposits = self:GetCount("deposits")
-    self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r guilds • |cFFAA00%s|r deps",
-        rosters, ZO_LocalizeDecimalNumber(deposits)))
+    local rosterEvents = self.GetRosterEventsCount and self:GetRosterEventsCount() or 0
+    if rosterEvents > 0 then
+        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r g • |cFFAA00%s|r dep • |c59E08A%s|r log",
+            rosters, ZO_LocalizeDecimalNumber(deposits), ZO_LocalizeDecimalNumber(rosterEvents)))
+    else
+        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r guilds • |cFFAA00%s|r deps",
+            rosters, ZO_LocalizeDecimalNumber(deposits)))
+    end
 
     -- 5. Upload Readiness & Telemetry Buffer Status
     if self.hudElements.readyVal then
@@ -1185,7 +1195,7 @@ end
 ========================================================================= ]]--
 
 local HISTORY_DOCK_WIDTH = 348
-local HISTORY_DOCK_MAX_ROWS = 10
+local HISTORY_DOCK_MAX_ROWS = 15
 
 function FR:GetOrderedHistorySyncChannels()
     local details = self.GetLibHistoireChannelDetails and self:GetLibHistoireChannelDetails() or {}
@@ -1224,6 +1234,23 @@ function FR:GetOrderedHistorySyncChannels()
                 processing = d.bank.processing == true,
                 newestTime = d.bank.newestTime or 0,
                 sortWeight = (gOrder * 100) + 20 + (d.guildIndex or 9),
+            })
+        end
+        if d.roster and d.roster.canTrack then
+            table.insert(rows, {
+                guildId = d.guildId,
+                guildIndex = d.guildIndex,
+                guildName = d.guildName,
+                shortTag = d.shortTag,
+                isRedfur = d.isRedfur,
+                category = GUILD_HISTORY_EVENT_CATEGORY_ROSTER,
+                catLabel = "Roster",
+                linked = d.roster.linked == true,
+                pending = d.roster.pending == true,
+                inFlight = d.roster.inFlight == true,
+                processing = d.roster.processing == true,
+                newestTime = d.roster.newestTime or 0,
+                sortWeight = (gOrder * 100) + 30 + (d.guildIndex or 9),
             })
         end
     end
@@ -2891,6 +2918,46 @@ function FR:CreateSettingsMenu()
                 if FR.UpdateHUD then FR:UpdateHUD() end
             end,
             default = (isGM or hasPermission) and true or false,
+        })
+    end
+
+    table.insert(optionsData, {
+        type = "header",
+        name = "Guild Roster History Tracking",
+    })
+    table.insert(optionsData, {
+        type = "description",
+        text = "Captures guild joins, leaves, kicks, invites, promotions, and demotions via LibHistoire (180-day ESO history) for RedfurBot analytics and exact Auto-Ranks probation dates. Enabled by default for Redfur guilds at lower priority than Sales & Bank Gold so trader/raffle sync always goes first.",
+    })
+
+    numGuilds = GetNumGuilds()
+    for i = 1, numGuilds do
+        local guildId = GetGuildId(i)
+        local guildName = GetGuildName(guildId) or ("Guild " .. tostring(i))
+        local isRedfur = FR.IsRedfurGuild and FR:IsRedfurGuild(guildId) or false
+        local rosterTag = isRedfur and "|cFFD700(Redfur Default)|r" or "|c888888(Optional)|r"
+
+        table.insert(optionsData, {
+            type = "checkbox",
+            name = string.format("%s %s", guildName, rosterTag),
+            tooltip = string.format("Enable or disable LibHistoire Roster history syncing (joins/leaves/kicks/promotes/demotes) for %s.", guildName),
+            getFunc = function()
+                if FR.savedVars and FR.savedVars.settings and FR.savedVars.settings.rosterGuilds then
+                    local val = FR.savedVars.settings.rosterGuilds[guildId]
+                    if val ~= nil then return val end
+                end
+                return isRedfur
+            end,
+            setFunc = function(value)
+                if not FR.savedVars.settings.rosterGuilds then
+                    FR.savedVars.settings.rosterGuilds = {}
+                end
+                FR.savedVars.settings.rosterGuilds[guildId] = value
+                if FR.SetupProcessors then FR:SetupProcessors() end
+                if FR.UpdateHUD then FR:UpdateHUD() end
+                if FR.UpdateHistorySyncDock then FR:UpdateHistorySyncDock() end
+            end,
+            default = isRedfur,
         })
     end
 

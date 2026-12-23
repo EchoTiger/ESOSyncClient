@@ -1605,15 +1605,16 @@ end
 local function UpdateOverviewHistoireCard(self, targetGuildIds)
     local saleCount = self:GetCount("sales")
     local depositCount = self:GetCount("deposits")
+    local rosterEventsCount = self.GetRosterEventsCount and self:GetRosterEventsCount() or 0
     if self.overviewRecordsLbl then
-        self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888bank deps|r",
-            ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount)))
+        self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888deps|r • |c59E08A%s|r |c888888roster|r",
+            ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount), ZO_LocalizeDecimalNumber(rosterEventsCount)))
     end
 
     local totalCategories, linkedCategories, totalPendingEvents, totalSpeed = 0, 0, 0, 0
     if LibHistoire and LibHistoire.internal and LibHistoire.internal.historyCache then
         for _, gId in ipairs(targetGuildIds or {}) do
-            for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY }) do
+            for _, cat in ipairs({ GUILD_HISTORY_EVENT_CATEGORY_TRADER, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY, GUILD_HISTORY_EVENT_CATEGORY_ROSTER }) do
                 if self:CanTrackCategory(gId, cat) then
                     totalCategories = totalCategories + 1
                     local cache = LibHistoire.internal.historyCache:GetCategoryCache(gId, cat)

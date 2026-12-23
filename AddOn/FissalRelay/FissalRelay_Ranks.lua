@@ -1248,8 +1248,9 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
         local isNoteProtected, noteShieldReason, noteAllowPromote = CheckProtectedRankNote(cleanNote, arSettings.protectDNR ~= false)
 
         local aw = self.savedVars and self.savedVars.autoWelcome
+        local exactJoinTs = self.GetMemberJoinTimestamp and self:GetMemberJoinTimestamp(guildId, displayName, false) or nil
         local firstSeenMap = aw and aw.firstSeen and aw.firstSeen[guildId]
-        local firstSeenTs = firstSeenMap and (firstSeenMap[rawName] or firstSeenMap["@" .. rawName]) or nil
+        local firstSeenTs = exactJoinTs or (firstSeenMap and (firstSeenMap[rawName] or firstSeenMap["@" .. rawName])) or nil
         local welcomeJoinTs = firstSeenTs or welcomeSeenMap[rawName]
         if isWelcomeRank then
             if not welcomeJoinTs then
@@ -1913,10 +1914,11 @@ function FR:StartAutoRankBatch(guildId)
                 local holdDaysLive = tonumber(gConfig.welcomeHoldDays)
                 if holdDaysLive == nil then holdDaysLive = 7 end
                 if holdDaysLive > 0 and (gConfig.welcomeEarlyPromote ~= true) then
+                    local exactJoinLive = FR.GetMemberJoinTimestamp and FR:GetMemberJoinTimestamp(itemGuildId, item.displayName) or nil
                     local awLive = FR.savedVars and FR.savedVars.autoWelcome
                     local awMap = awLive and awLive.firstSeen and awLive.firstSeen[itemGuildId]
                     local wrMap = arSettings and arSettings.welcomeFirstSeen and arSettings.welcomeFirstSeen[itemGuildId]
-                    local jTs = (awMap and (awMap[cleanLive] or awMap["@" .. cleanLive])) or (wrMap and wrMap[cleanLive]) or nil
+                    local jTs = exactJoinLive or (awMap and (awMap[cleanLive] or awMap["@" .. cleanLive])) or (wrMap and wrMap[cleanLive]) or nil
                     if jTs and (GetTimeStamp() - jTs) < (holdDaysLive * 86400) then
                         liveSkipReason = "Welcome / Trainee hold period still active"
                     end
