@@ -478,4 +478,133 @@ public sealed class AddonInstallerServiceTests
         Assert.False(second.changed);
         Assert.DoesNotContain(logs, m => m.Contains("/reloadui", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void IsProtectedDevOrSystemPath_ProtectsTargetBuildAndGitDirs_AllowsUserDropZones()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var targetExe = Path.Combine(tempDir.CreateDirectory("Programs", "FissalRelay"), "RedfurSync.exe");
+        var devBin = Path.Combine(tempDir.CreateDirectory("repo", "bin", "Release"), "RedfurSync.exe");
+        var gitDir = tempDir.CreateDirectory("gitrepo");
+        Directory.CreateDirectory(Path.Combine(gitDir, ".git"));
+        var gitExe = Path.Combine(gitDir, "RedfurSync.exe");
+        var downloadsExe = Path.Combine(tempDir.CreateDirectory("Downloads"), "RedfurSync.exe");
+        var legacyClientExe = Path.Combine(tempDir.CreateDirectory("ESO", "live", "AddOns", "FissalRelay", "Client"), "RedfurSync.exe");
+
+        Assert.True(AddonInstallerService.IsProtectedDevOrSystemPath(targetExe, targetExe));
+        Assert.True(AddonInstallerService.IsProtectedDevOrSystemPath(devBin, targetExe));
+        Assert.True(AddonInstallerService.IsProtectedDevOrSystemPath(gitExe, targetExe));
+        Assert.True(AddonInstallerService.IsProtectedDevOrSystemPath(@"\\fileserver\share\RedfurSync.exe", targetExe));
+        Assert.False(AddonInstallerService.IsProtectedDevOrSystemPath(downloadsExe, targetExe));
+        Assert.False(AddonInstallerService.IsProtectedDevOrSystemPath(legacyClientExe, targetExe));
+    }
+
+    [Fact]
+    public void VersionComparisons_NormalizeThreePartAndFourPartVersionsEqually()
+    {
+        Assert.False(RelayVersion.IsServerNewer("2.4.1.0", "2.4.1"));
+        Assert.False(RelayVersion.IsServerNewer("2.4.1", "2.4.1.0"));
+        Assert.True(RelayVersion.IsServerNewer("2.4.2", "2.4.1.0"));
+        Assert.False(AddonInstallerService.IsStrictlyOlderVersion("2.4.1", "2.4.1.0"));
+        Assert.False(AddonInstallerService.IsStrictlyOlderVersion("2.4.1.0", "2.4.1"));
+        Assert.True(AddonInstallerService.IsStrictlyOlderVersion("1.9.10.0", "2.4.1"));
+        Assert.True(AddonInstallerService.ShouldOverwriteInstalledExe("2.4.1", "2.4.1.0"));
+        Assert.True(AddonInstallerService.ShouldOverwriteInstalledExe("2.4.1.0", "2.4.1"));
+    }
+
+    [Fact]
+    public void CleanupRelocatedOriginAndLeaveShortcut_DeletesOriginAndDropsShortcutOutsideEsoAddOns()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var targetExe = Path.Combine(tempDir.CreateDirectory("Programs", "FissalRelay"), "RedfurSync.exe");
+        File.WriteAllText(targetExe, "target");
+
+        var dlDir = tempDir.CreateDirectory("Downloads");
+        var originExe = Path.Combine(dlDir, "RedfurSync.exe");
+        File.WriteAllText(originExe, "old-origin");
+
+        var esoLive = tempDir.CreateDirectory("ESO", "live");
+        var legacyClientDir = tempDir.CreateDirectory("ESO", "live", "AddOns", "FissalRelay", "Client");
+        var legacyClientExe = Path.Combine(legacyClientDir, "RedfurSync.exe");
+        File.WriteAllText(legacyClientExe, "legacy-client");
+
+        var shortcuts = new List<(string link, string target)>();
+
+        bool cleanedDl = AddonInstallerService.CleanupRelocatedOriginAndLeaveShortcut(
+            originExe,
+            targetExe,
+            esoLive,
+            maxRetries: 2,
+            retryDelayMs: 0,
+            inspectorOverride: _ => (true, "2.4.1"),
+            shortcutCreatorOverride: (lnk, tgt) => shortcuts.Add((lnk, tgt)));
+
+        Assert.True(cleanedDl);
+        Assert.False(File.Exists(originExe));
+        Assert.Single(shortcuts);
+        Assert.Equal(Path.Combine(dlDir, "Fissal Relay.lnk"), shortcuts[0].link);
+        Assert.Equal(targetExe, shortcuts[0].target);
+
+        shortcuts.Clear();
+        bool cleanedEso = AddonInstallerService.CleanupRelocatedOriginAndLeaveShortcut(
+            legacyClientExe,
+            targetExe,
+            esoLive,
+            maxRetries: 2,
+            retryDelayMs: 0,
+            inspectorOverride: _ => (true, "1.9.10"),
+            shortcutCreatorOverride: (lnk, tgt) => shortcuts.Add((lnk, tgt)));
+
+        Assert.True(cleanedEso);
+        Assert.False(File.Exists(legacyClientExe));
+        Assert.False(Directory.Exists(legacyClientDir));
+        Assert.Empty(shortcuts);
+    }
+
+    [Fact]
+    public void SweepLegacyStaleCopies_RemovesOnlyStrictlyOlderRelayExes_PreservesNewerAndUnrelatedFiles()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var targetExe = Path.Combine(tempDir.CreateDirectory("Programs", "FissalRelay"), "RedfurSync.exe");
+        File.WriteAllText(targetExe, "v2.4.1");
+
+        var dlDir = tempDir.CreateDirectory("Downloads");
+        var staleExe = Path.Combine(dlDir, "RedfurSync.exe");
+        var newerExe = Path.Combine(dlDir, "RedfurSync (2).exe");
+        var unrelatedExe = Path.Combine(dlDir, "ChromeSetup.exe");
+        File.WriteAllText(staleExe, "1.9.10");
+        File.WriteAllText(newerExe, "2.5.0");
+        File.WriteAllText(unrelatedExe, "chrome");
+
+        var esoLive = tempDir.CreateDirectory("ESO", "live");
+        var clientDir = tempDir.CreateDirectory("ESO", "live", "AddOns", "FissalRelay", "Client");
+        var legacyEsoExe = Path.Combine(clientDir, "RedfurSync.exe");
+        File.WriteAllText(legacyEsoExe, "1.9.5");
+
+        var versions = new Dictionary<string, (bool isRelay, string? version)>(StringComparer.OrdinalIgnoreCase)
+        {
+            [staleExe] = (true, "1.9.10"),
+            [newerExe] = (true, "2.5.0"),
+            [unrelatedExe] = (false, "1.0.0"),
+            [legacyEsoExe] = (true, "1.9.5"),
+        };
+
+        var shortcuts = new List<(string link, string target)>();
+        int swept = AddonInstallerService.SweepLegacyStaleCopies(
+            targetExe,
+            esoLive,
+            currentVersionOverride: "2.4.1",
+            candidateDirsOverride: new[] { (dlDir, true), (clientDir, false) },
+            inspectorOverride: p => versions.TryGetValue(p, out var v) ? v : (false, null),
+            shortcutCreatorOverride: (lnk, tgt) => shortcuts.Add((lnk, tgt)));
+
+        Assert.Equal(2, swept);
+        Assert.False(File.Exists(staleExe));
+        Assert.True(File.Exists(newerExe));
+        Assert.True(File.Exists(unrelatedExe));
+        Assert.False(File.Exists(legacyEsoExe));
+        Assert.False(Directory.Exists(clientDir));
+        Assert.Single(shortcuts);
+        Assert.Equal(Path.Combine(dlDir, "Fissal Relay.lnk"), shortcuts[0].link);
+    }
 }

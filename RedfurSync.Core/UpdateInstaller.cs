@@ -2,11 +2,21 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 
 namespace RedfurSync
 {
+    /// <summary>Metadata persisted beside a verified staged Update.tmp for seamless auto-apply on next startup.</summary>
+    public sealed class StagedUpdateMeta
+    {
+        public string Version { get; set; } = string.Empty;
+        public long Sequence { get; set; }
+        public string Sha256 { get; set; } = string.Empty;
+        public long SizeBytes { get; set; }
+        public long DownloadedAt { get; set; }
+    }
     /// <summary>
     /// Filesystem surface used by <see cref="UpdateInstaller"/> so the backup →
     /// replace → launch sequence can be driven against a fake in tests without
@@ -384,6 +394,135 @@ namespace RedfurSync
                 fs.MoveFile(prevFile, targetFile);
             }
             catch { }
+        }
+
+        public static string GetStagedMetaPath(string stagedPath) => stagedPath + ".meta.json";
+
+        public static void WriteStagedUpdateMeta(string stagedPath, StagedUpdateMeta meta)
+        {
+            if (string.IsNullOrWhiteSpace(stagedPath) || meta == null) return;
+            string metaPath = GetStagedMetaPath(stagedPath);
+            string tmpPath = metaPath + ".tmp";
+            try
+            {
+                File.WriteAllText(tmpPath, JsonSerializer.Serialize(meta));
+                File.Move(tmpPath, metaPath, overwrite: true);
+            }
+            catch { }
+            finally
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
+        }
+
+        public static void ClearStagedUpdate(string stagedPath)
+        {
+            if (string.IsNullOrWhiteSpace(stagedPath)) return;
+            try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { }
+            try
+            {
+                string metaPath = GetStagedMetaPath(stagedPath);
+                if (File.Exists(metaPath)) File.Delete(metaPath);
+            }
+            catch { }
+        }
+
+        public static bool TryLoadValidStagedUpdate(
+            string stagedPath,
+            string currentVersion,
+            IReadOnlyCollection<long>? quarantinedSequences,
+            out StagedUpdateMeta? meta)
+        {
+            meta = null;
+            if (string.IsNullOrWhiteSpace(stagedPath) || !File.Exists(stagedPath))
+                return false;
+
+            string metaPath = GetStagedMetaPath(stagedPath);
+            if (!File.Exists(metaPath))
+                return false;
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<StagedUpdateMeta>(
+                    File.ReadAllText(metaPath),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+                if (parsed == null
+                    || string.IsNullOrWhiteSpace(parsed.Version)
+                    || string.IsNullOrWhiteSpace(parsed.Sha256)
+                    || parsed.Sha256.Length != 64)
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+
+                if (!RelayVersion.IsServerNewer(parsed.Version, currentVersion))
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+
+                if (parsed.Sequence > 0 && quarantinedSequences != null)
+                {
+                    foreach (var q in quarantinedSequences)
+                    {
+                        if (q == parsed.Sequence)
+                        {
+                            ClearStagedUpdate(stagedPath);
+                            return false;
+                        }
+                    }
+                }
+
+                var fi = new FileInfo(stagedPath);
+                if (!fi.Exists || fi.Length <= 0 || fi.Length > 500L * 1024 * 1024)
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+                if (parsed.SizeBytes > 0 && fi.Length != parsed.SizeBytes)
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+
+                byte[] expectedHash;
+                try { expectedHash = Convert.FromHexString(parsed.Sha256); }
+                catch
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+
+                byte[] actualHash;
+                using (var stream = File.OpenRead(stagedPath))
+                {
+                    actualHash = SHA256.HashData(stream);
+                }
+
+                if (!CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
+                {
+                    ClearStagedUpdate(stagedPath);
+                    return false;
+                }
+
+                meta = parsed;
+                return true;
+            }
+            catch (IOException)
+            {
+                // Transient AV/file lock — keep staged update intact for next startup instead of destroying it
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+            catch
+            {
+                ClearStagedUpdate(stagedPath);
+                return false;
+            }
         }
     }
 }

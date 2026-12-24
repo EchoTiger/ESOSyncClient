@@ -32,15 +32,20 @@ namespace RedfurSync
             _cachedVersion = null;
         }
 
+        public static Version? TryParseNormalized(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            var clean = NormalizeVersionString(raw);
+            if (!Version.TryParse(clean, out var parsed)) return null;
+            // Normalize -1 unset Build/Revision components to 0 so "2.4.1" == "2.4.1.0" and "2.4" == "2.4.0.0"
+            return new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build), Math.Max(0, parsed.Revision));
+        }
+
         public static bool IsServerNewer(string? serverVersionStr, string? localVersionStr)
         {
-            if (string.IsNullOrWhiteSpace(serverVersionStr) || string.IsNullOrWhiteSpace(localVersionStr))
-                return false;
-
-            var cleanServer = NormalizeVersionString(serverVersionStr);
-            var cleanLocal = NormalizeVersionString(localVersionStr);
-
-            if (Version.TryParse(cleanServer, out var serverVer) && Version.TryParse(cleanLocal, out var localVer))
+            var serverVer = TryParseNormalized(serverVersionStr);
+            var localVer = TryParseNormalized(localVersionStr);
+            if (serverVer != null && localVer != null)
             {
                 return serverVer > localVer;
             }

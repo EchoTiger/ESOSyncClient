@@ -714,7 +714,7 @@ namespace RedfurSync
 
             try
             {
-                long seq = AppConfig.Instance.LastVerifiedSequence;
+                long seq = job.UpdateSequence > 0 ? job.UpdateSequence : AppConfig.Instance.WithLock(c => c.LastVerifiedSequence);
                 string fromVer = RelayVersion.Current;
                 string toVer = job.UpdateVersion;
                 string stagedPath = job.FilePath;
@@ -727,10 +727,10 @@ namespace RedfurSync
                         var psi = new ProcessStartInfo
                         {
                             FileName = path,
-                            Arguments = "--post-update-verify",
-                            UseShellExecute = true,
+                            UseShellExecute = false,
                             WorkingDirectory = Path.GetDirectoryName(path)
                         };
+                        psi.ArgumentList.Add("--post-update-verify");
                         Process.Start(psi);
                     });
                     return installer.ApplyWithHandshake(
@@ -746,6 +746,19 @@ namespace RedfurSync
 
                 if (!outcome.Ok)
                 {
+                    UpdateInstaller.ClearStagedUpdate(stagedPath);
+                    if (seq > 0)
+                    {
+                        var cfg = AppConfig.Instance;
+                        cfg.WithLock(c =>
+                        {
+                            c.QuarantinedSequences ??= new();
+                            if (!c.QuarantinedSequences.Contains(seq))
+                                c.QuarantinedSequences.Add(seq);
+                            return true;
+                        });
+                        cfg.Save();
+                    }
                     _applyingUpdate = false;
                     UpdateStatus($"Update failed — running v{RelayVersion.Current}");
                     ShowAlert("Update Failed!", $"Fissal's claws slipped: {outcome.Message}", FissalAlert.AlertLevel.TotalError);
@@ -753,6 +766,7 @@ namespace RedfurSync
                 }
 
                 // Exit message loop cleanly; Program.Main disposes TrayApp BEFORE releasing the single-instance mutex
+                UpdateInstaller.ClearStagedUpdate(stagedPath);
                 _trayIcon.Visible = false;
                 Application.Exit();
             }

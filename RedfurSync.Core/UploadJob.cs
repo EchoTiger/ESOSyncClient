@@ -12,6 +12,7 @@ namespace RedfurSync
     public class UpdatePayload
     {
         public string Version { get; set; } = string.Empty;
+        public long Sequence { get; set; } = 0;
         public string DownloadUrl { get; set; } = string.Empty;
         public string Changelog { get; set; } = string.Empty;
         public long SizeBytes { get; set; } = 0;
@@ -38,6 +39,7 @@ namespace RedfurSync
         public bool IsUpdate { get; init; } = false;
         public string CurrentVersion { get; init; } = string.Empty;
         public string UpdateVersion { get; init; } = string.Empty;
+        public long UpdateSequence { get; init; } = 0;
         public string Changelog { get; set; } = string.Empty;
         public string DownloadUrl { get; init; } = string.Empty;
         public string UpdateSha256 { get; init; } = string.Empty;
@@ -92,6 +94,7 @@ namespace RedfurSync
                 IsUpdate = true,
                 CurrentVersion = localVersion,           
                 UpdateVersion = payload.Version,      
+                UpdateSequence = payload.Sequence,
                 Changelog = payload.Changelog,        
                 FileSizeBytes = payload.SizeBytes,    
                 DownloadUrl = payload.DownloadUrl,    

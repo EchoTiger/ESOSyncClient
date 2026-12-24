@@ -248,6 +248,60 @@ public sealed class UpdateInstallerTests
         Assert.Equal(exePath, launches[0]);
     }
 
+    [Fact]
+    public void TryLoadValidStagedUpdate_AcceptsValidNewerUpdate_RejectsStaleTamperedAndQuarantined()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var stagedPath = Path.Combine(tempDir.Path, "Update.tmp");
+        var payload = Bytes(4096, 0x42);
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+
+        // 1. Valid newer update
+        File.WriteAllBytes(stagedPath, payload);
+        UpdateInstaller.WriteStagedUpdateMeta(stagedPath, new StagedUpdateMeta
+        {
+            Version = "2.4.1",
+            Sequence = 91,
+            Sha256 = sha,
+            SizeBytes = payload.Length,
+            DownloadedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        });
+
+        Assert.True(UpdateInstaller.TryLoadValidStagedUpdate(stagedPath, "2.4.0", Array.Empty<long>(), out var loaded));
+        Assert.NotNull(loaded);
+        Assert.Equal("2.4.1", loaded!.Version);
+        Assert.Equal(91, loaded.Sequence);
+
+        // 2. Quarantined sequence -> rejected and cleaned up
+        Assert.False(UpdateInstaller.TryLoadValidStagedUpdate(stagedPath, "2.4.0", new long[] { 91 }, out _));
+        Assert.False(File.Exists(stagedPath));
+        Assert.False(File.Exists(UpdateInstaller.GetStagedMetaPath(stagedPath)));
+
+        // 3. Already applied version (<= current) -> rejected and cleaned up
+        File.WriteAllBytes(stagedPath, payload);
+        UpdateInstaller.WriteStagedUpdateMeta(stagedPath, new StagedUpdateMeta
+        {
+            Version = "2.4.1",
+            Sequence = 91,
+            Sha256 = sha,
+            SizeBytes = payload.Length
+        });
+        Assert.False(UpdateInstaller.TryLoadValidStagedUpdate(stagedPath, "2.4.1", Array.Empty<long>(), out _));
+        Assert.False(File.Exists(stagedPath));
+
+        // 4. Tampered SHA-256 -> rejected and cleaned up
+        File.WriteAllBytes(stagedPath, payload);
+        UpdateInstaller.WriteStagedUpdateMeta(stagedPath, new StagedUpdateMeta
+        {
+            Version = "2.5.0",
+            Sequence = 92,
+            Sha256 = new string('0', 64),
+            SizeBytes = payload.Length
+        });
+        Assert.False(UpdateInstaller.TryLoadValidStagedUpdate(stagedPath, "2.4.1", Array.Empty<long>(), out _));
+        Assert.False(File.Exists(stagedPath));
+    }
+
     private static FakeUpdateFileSystem FakeFileSystem() => new();
 
     private static byte[] Bytes(int length, byte seed)

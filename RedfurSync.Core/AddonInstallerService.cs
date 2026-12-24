@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "2.4.0";
-        public const int LatestAddonVersionCode = 24000;
+        public const string LatestAddonVersion = "2.4.1";
+        public const int LatestAddonVersionCode = 24100;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -847,21 +847,449 @@ namespace RedfurSync
             if (string.IsNullOrWhiteSpace(installedVersion)) return true;
             if (string.IsNullOrWhiteSpace(currentVersion)) return false;
 
-            static Version? ParseClean(string v)
-            {
-                var clean = v.Trim().TrimStart('v', 'V');
-                int plus = clean.IndexOf('+');
-                if (plus > 0) clean = clean[..plus];
-                int dash = clean.IndexOf('-');
-                if (dash > 0) clean = clean[..dash];
-                return Version.TryParse(clean, out var parsed) ? parsed : null;
-            }
-
-            var cur = ParseClean(currentVersion);
-            var inst = ParseClean(installedVersion);
+            var cur = ParseCleanVersion(currentVersion);
+            var inst = ParseCleanVersion(installedVersion);
             if (cur == null || inst == null) return true;
             // Never downgrade a newer installed Relay executable when an older copy is accidentally launched
             return cur >= inst;
+        }
+
+        internal static Version? ParseCleanVersion(string? v)
+        {
+            return RelayVersion.TryParseNormalized(v);
+        }
+
+        internal static bool IsStrictlyOlderVersion(string? candidateVersion, string? runningVersion)
+        {
+            var cand = ParseCleanVersion(candidateVersion);
+            var cur = ParseCleanVersion(runningVersion);
+            if (cand == null || cur == null) return false;
+            return cand < cur;
+        }
+
+        private static readonly HashSet<string> ProtectedSegmentNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "obj", "publish", "updates"
+        };
+
+        private static bool HasReparsePointInPath(string fullPath)
+        {
+            try
+            {
+                if (File.Exists(fullPath) && (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+                    return true;
+            }
+            catch { return true; }
+
+            try
+            {
+                var dir = Path.GetDirectoryName(fullPath);
+                while (!string.IsNullOrWhiteSpace(dir))
+                {
+                    if (Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+                        return true;
+                    var parent = Path.GetDirectoryName(dir);
+                    if (string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase)) break;
+                    dir = parent;
+                }
+            }
+            catch { return true; }
+
+            return false;
+        }
+
+        private static bool IsOfflineCloudPlaceholder(string filePath)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(filePath);
+                const int RecallOnOpen = 0x00040000;
+                const int RecallOnDataAccess = 0x00400000;
+                if ((attrs & FileAttributes.Offline) != 0) return true;
+                if (((int)attrs & (RecallOnOpen | RecallOnDataAccess)) != 0) return true;
+            }
+            catch { return true; }
+            return false;
+        }
+
+        private static bool IsInsideFolder(string fullPath, Environment.SpecialFolder folder)
+        {
+            try
+            {
+                var root = Environment.GetFolderPath(folder);
+                if (string.IsNullOrWhiteSpace(root)) return false;
+                var normRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return fullPath.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Guards against ever deleting developer build outputs, git repositories, staging folders,
+        /// Windows/Program Files system directories, UNC/reparse-point targets, or the anchored
+        /// %LOCALAPPDATA%\Programs\FissalRelay install directory itself.
+        /// </summary>
+        public static bool IsProtectedDevOrSystemPath(string? filePath, string? targetExePath = null)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return true;
+
+            string trimmed = filePath.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+                return true;
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(trimmed);
+                if (Uri.TryCreate(fullPath, UriKind.Absolute, out var uri) && uri.IsUnc)
+                    return true;
+            }
+            catch { return true; }
+
+            if (OperatingSystem.IsWindows())
+            {
+                if (IsInsideFolder(fullPath, Environment.SpecialFolder.Windows)
+                    || IsInsideFolder(fullPath, Environment.SpecialFolder.System)
+                    || IsInsideFolder(fullPath, Environment.SpecialFolder.ProgramFiles)
+                    || IsInsideFolder(fullPath, Environment.SpecialFolder.ProgramFilesX86))
+                {
+                    return true;
+                }
+            }
+
+            if (HasReparsePointInPath(fullPath))
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(targetExePath))
+            {
+                try
+                {
+                    string fullTarget = Path.GetFullPath(targetExePath);
+                    if (string.Equals(fullPath, fullTarget, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    string? targetDir = Path.GetDirectoryName(fullTarget);
+                    string? fileDir = Path.GetDirectoryName(fullPath);
+                    if (!string.IsNullOrWhiteSpace(targetDir) && !string.IsNullOrWhiteSpace(fileDir) &&
+                        string.Equals(fileDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                            targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch { return true; }
+            }
+
+            // Segment-boundary checks (never raw substring match against usernames)
+            var segments = fullPath.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < segments.Length - 1; i++)
+            {
+                var seg = segments[i];
+                if (ProtectedSegmentNames.Contains(seg))
+                    return true;
+                if (seg.StartsWith("fissal-relay-", StringComparison.OrdinalIgnoreCase) && seg.EndsWith("-stage", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(seg, "bin", StringComparison.OrdinalIgnoreCase) && i + 1 < segments.Length - 1 &&
+                    (string.Equals(segments[i + 1], "debug", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(segments[i + 1], "release", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+                if (string.Equals(seg, "redfurbot", StringComparison.OrdinalIgnoreCase) && i + 1 < segments.Length - 1 &&
+                    string.Equals(segments[i + 1], "relay", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            try
+            {
+                var dir = Path.GetDirectoryName(fullPath);
+                while (!string.IsNullOrWhiteSpace(dir))
+                {
+                    if (Directory.Exists(Path.Combine(dir, ".git")))
+                        return true;
+                    if (Directory.Exists(dir) &&
+                        (Directory.EnumerateFiles(dir, "*.csproj").Any() || Directory.EnumerateFiles(dir, "*.sln").Any()))
+                    {
+                        return true;
+                    }
+                    var parent = Path.GetDirectoryName(dir);
+                    if (string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase)) break;
+                    dir = parent;
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        internal static bool HasRelayExeFileName(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return false;
+            var name = Path.GetFileName(filePath);
+            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            return name.StartsWith("RedfurSync", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("FissalRelay", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("ESOSyncClient", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsFissalRelayExecutable(string? filePath, Func<string, (bool isRelay, string? version)>? inspectorOverride = null)
+        {
+            if (!HasRelayExeFileName(filePath) || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return false;
+
+            if (inspectorOverride != null)
+                return inspectorOverride(filePath).isRelay;
+
+            if (!OperatingSystem.IsWindows())
+                return false;
+
+            if (IsOfflineCloudPlaceholder(filePath))
+                return false;
+
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(filePath);
+                bool matchesProduct = !string.IsNullOrWhiteSpace(info.ProductName)
+                    && (info.ProductName.Contains("Fissal", StringComparison.OrdinalIgnoreCase)
+                        || info.ProductName.Contains("Redfur", StringComparison.OrdinalIgnoreCase));
+                bool matchesCompany = !string.IsNullOrWhiteSpace(info.CompanyName)
+                    && info.CompanyName.Contains("Redfur", StringComparison.OrdinalIgnoreCase);
+                bool matchesOrig = !string.IsNullOrWhiteSpace(info.OriginalFilename)
+                    && (info.OriginalFilename.StartsWith("RedfurSync", StringComparison.OrdinalIgnoreCase)
+                        || info.OriginalFilename.StartsWith("ESOSyncClient", StringComparison.OrdinalIgnoreCase));
+                return matchesProduct || matchesCompany || matchesOrig;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string? ReadExeVersion(string filePath, Func<string, (bool isRelay, string? version)>? inspectorOverride = null)
+        {
+            if (inspectorOverride != null)
+                return inspectorOverride(filePath).version;
+
+            if (!OperatingSystem.IsWindows() || IsOfflineCloudPlaceholder(filePath))
+                return null;
+
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(filePath);
+                return !string.IsNullOrWhiteSpace(info.ProductVersion) ? info.ProductVersion : info.FileVersion;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsInsideEsoAddOnsDirectory(string dirPath, string? esoLiveDir)
+        {
+            if (string.IsNullOrWhiteSpace(dirPath)) return false;
+            if (!string.IsNullOrWhiteSpace(esoLiveDir))
+            {
+                try
+                {
+                    var addonsRoot = Path.GetFullPath(Path.Combine(esoLiveDir, "AddOns"))
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var fullDir = Path.GetFullPath(dirPath)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (fullDir.StartsWith(addonsRoot, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+            return dirPath.Contains($"{Path.DirectorySeparatorChar}AddOns{Path.DirectorySeparatorChar}FissalRelay", StringComparison.OrdinalIgnoreCase)
+                || dirPath.Contains("/AddOns/FissalRelay", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// After relocating to %LOCALAPPDATA%\Programs\FissalRelay\RedfurSync.exe, safely removes the
+        /// original downloaded/stale executable once the spawning process exits, and leaves behind a
+        /// 'Fissal Relay.lnk' shortcut in its place (except inside ESO's AddOns folder) so future
+        /// double-clicks always launch the live auto-updated binary.
+        /// </summary>
+        public static bool CleanupRelocatedOriginAndLeaveShortcut(
+            string? originExePath,
+            string targetExePath,
+            string? esoLiveDir = null,
+            int maxRetries = 20,
+            int retryDelayMs = 250,
+            Func<string, (bool isRelay, string? version)>? inspectorOverride = null,
+            Action<string, string>? shortcutCreatorOverride = null)
+        {
+            if (string.IsNullOrWhiteSpace(originExePath) || string.IsNullOrWhiteSpace(targetExePath))
+                return false;
+            if (IsProtectedDevOrSystemPath(originExePath, targetExePath))
+                return false;
+            if (!IsFissalRelayExecutable(originExePath, inspectorOverride))
+                return false;
+
+            bool deleted = false;
+            for (int attempt = 0; attempt < Math.Max(1, maxRetries); attempt++)
+            {
+                if (!File.Exists(originExePath))
+                {
+                    deleted = true;
+                    break;
+                }
+                try
+                {
+                    File.Delete(originExePath);
+                    deleted = true;
+                    break;
+                }
+                catch
+                {
+                    if (attempt + 1 < maxRetries && retryDelayMs > 0)
+                        Thread.Sleep(retryDelayMs);
+                }
+            }
+
+            if (!deleted) return false;
+
+            var originDir = Path.GetDirectoryName(originExePath);
+            if (!string.IsNullOrWhiteSpace(originDir) && Directory.Exists(originDir))
+            {
+                if (IsInsideEsoAddOnsDirectory(originDir, esoLiveDir))
+                {
+                    TryRemoveEmptyLegacyClientDir(originDir);
+                }
+                else
+                {
+                    var shortcutPath = Path.Combine(originDir, "Fissal Relay.lnk");
+                    if (shortcutCreatorOverride != null)
+                        shortcutCreatorOverride(shortcutPath, targetExePath);
+                    else
+                        CreateShortcutAt(shortcutPath, targetExePath);
+                }
+            }
+
+            return true;
+        }
+
+        private static void TryRemoveEmptyLegacyClientDir(string dirPath)
+        {
+            try
+            {
+                var name = Path.GetFileName(dirPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.Equals(name, ClientDirectoryName, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(dirPath) &&
+                    !Directory.EnumerateFileSystemEntries(dirPath).Any())
+                {
+                    Directory.Delete(dirPath, false);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Proactively sweeps strictly-older RedfurSync executables left behind in common drop zones
+        /// (Desktop, Downloads, and legacy ESO AddOns\FissalRelay\Client) and leaves a 'Fissal Relay.lnk'
+        /// shortcut in Desktop/Downloads pointing to the anchored install so pre-fix copies (e.g. v1.9.10)
+        /// can never downgrade a user again.
+        /// </summary>
+        public static int SweepLegacyStaleCopies(
+            string targetExePath,
+            string? esoLiveDir = null,
+            string? currentVersionOverride = null,
+            IEnumerable<(string dir, bool leaveShortcut)>? candidateDirsOverride = null,
+            Func<string, (bool isRelay, string? version)>? inspectorOverride = null,
+            Action<string, string>? shortcutCreatorOverride = null)
+        {
+            if (string.IsNullOrWhiteSpace(targetExePath)) return 0;
+            string currentVer = !string.IsNullOrWhiteSpace(currentVersionOverride) ? currentVersionOverride : RelayVersion.Current;
+
+            var dirs = new List<(string dir, bool leaveShortcut)>();
+            if (candidateDirsOverride != null)
+            {
+                dirs.AddRange(candidateDirsOverride);
+            }
+            else
+            {
+                try
+                {
+                    var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    if (!string.IsNullOrWhiteSpace(desktop))
+                        dirs.Add((desktop, true));
+                }
+                catch { }
+
+                try
+                {
+                    var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    if (!string.IsNullOrWhiteSpace(profile))
+                    {
+                        var profileDesktop = Path.Combine(profile, "Desktop");
+                        dirs.Add((profileDesktop, true));
+                        var downloads = Path.Combine(profile, "Downloads");
+                        dirs.Add((downloads, true));
+                        dirs.Add((Path.Combine(downloads, "RedfurSync-win-x64"), true));
+                    }
+                }
+                catch { }
+
+                if (!string.IsNullOrWhiteSpace(esoLiveDir))
+                {
+                    dirs.Add((Path.Combine(esoLiveDir, "AddOns", AddonDirectoryName, ClientDirectoryName), false));
+                }
+            }
+
+            int swept = 0;
+            var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (rawDir, leaveShortcut) in dirs)
+            {
+                if (string.IsNullOrWhiteSpace(rawDir) || !Directory.Exists(rawDir)) continue;
+                string fullDir;
+                try { fullDir = Path.GetFullPath(rawDir); }
+                catch { continue; }
+                if (!seenDirs.Add(fullDir)) continue;
+
+                bool replacedAnyInDir = false;
+                try
+                {
+                    foreach (var exeCandidate in Directory.EnumerateFiles(fullDir, "*.exe", SearchOption.TopDirectoryOnly))
+                    {
+                        if (!HasRelayExeFileName(exeCandidate)) continue;
+                        if (IsProtectedDevOrSystemPath(exeCandidate, targetExePath)) continue;
+                        if (!IsFissalRelayExecutable(exeCandidate, inspectorOverride)) continue;
+
+                        var candVer = ReadExeVersion(exeCandidate, inspectorOverride);
+                        if (!IsStrictlyOlderVersion(candVer, currentVer)) continue;
+
+                        try
+                        {
+                            File.Delete(exeCandidate);
+                            swept++;
+                            replacedAnyInDir = true;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+
+                if (replacedAnyInDir)
+                {
+                    if (leaveShortcut && !IsInsideEsoAddOnsDirectory(fullDir, esoLiveDir))
+                    {
+                        var shortcutPath = Path.Combine(fullDir, "Fissal Relay.lnk");
+                        if (shortcutCreatorOverride != null)
+                            shortcutCreatorOverride(shortcutPath, targetExePath);
+                        else
+                            CreateShortcutAt(shortcutPath, targetExePath);
+                    }
+                    else
+                    {
+                        TryRemoveEmptyLegacyClientDir(fullDir);
+                    }
+                }
+            }
+
+            return swept;
         }
 
         public static void RelocateSelfAndCreateShortcut(string? esoLiveDir, string targetExePath)
@@ -917,8 +1345,9 @@ namespace RedfurSync
                 }
             }
 
-            // Create Desktop Shortcut via native Windows Shell COM (no PowerShell spawn)
+            // Create Desktop & Start Menu Shortcuts via native Windows Shell COM (no PowerShell spawn)
             CreateDesktopShortcut(targetExePath);
+            CreateStartMenuShortcut(targetExePath);
         }
 
         [ComImport]
@@ -950,17 +1379,17 @@ namespace RedfurSync
             void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
         }
 
-        public static void CreateDesktopShortcut(string targetExePath)
+        public static void CreateShortcutAt(string shortcutPath, string targetExePath)
         {
             if (!OperatingSystem.IsWindows()) return;
+            if (string.IsNullOrWhiteSpace(shortcutPath) || string.IsNullOrWhiteSpace(targetExePath)) return;
 
             try
             {
-                var desktopPath = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                if (string.IsNullOrWhiteSpace(desktopPath) || !Directory.Exists(desktopPath)) return;
-
-                var shortcutPath = Path.Combine(desktopPath, "Fissal Relay.lnk");
-                var workingDir = Path.GetDirectoryName(targetExePath) ?? desktopPath;
+                var shortcutDir = Path.GetDirectoryName(shortcutPath);
+                if (string.IsNullOrWhiteSpace(shortcutDir) || !Directory.Exists(shortcutDir)) return;
+                var targetDir = Path.GetDirectoryName(targetExePath);
+                var workingDir = !string.IsNullOrWhiteSpace(targetDir) ? targetDir : shortcutDir;
 
                 var linkObj = new ShellLinkCoClass();
                 try
@@ -982,8 +1411,36 @@ namespace RedfurSync
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[AddonInstaller] Desktop shortcut creation skipped: {ex.Message}");
+                Debug.WriteLine($"[AddonInstaller] Shortcut creation skipped ({shortcutPath}): {ex.Message}");
             }
+        }
+
+        public static void CreateDesktopShortcut(string targetExePath)
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            try
+            {
+                var desktopPath = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (string.IsNullOrWhiteSpace(desktopPath) || !Directory.Exists(desktopPath)) return;
+                CreateShortcutAt(Path.Combine(desktopPath, "Fissal Relay.lnk"), targetExePath);
+            }
+            catch { }
+        }
+
+        public static void CreateStartMenuShortcut(string targetExePath, bool onlyIfMissing = false)
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            try
+            {
+                var programsPath = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                if (string.IsNullOrWhiteSpace(programsPath) || !Directory.Exists(programsPath)) return;
+                var shortcutPath = Path.Combine(programsPath, "Fissal Relay.lnk");
+                if (onlyIfMissing && File.Exists(shortcutPath)) return;
+                CreateShortcutAt(shortcutPath, targetExePath);
+            }
+            catch { }
         }
 
         public static void OpenFolderInExplorer(string path)
@@ -1518,10 +1975,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.0|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.1|r
 ## Author: Echo & Fissal
-## Version: 2.4.0
-## AddOnVersion: 24000
+## Version: 2.4.1
+## AddOnVersion: 24100
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

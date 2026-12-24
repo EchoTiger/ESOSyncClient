@@ -287,6 +287,7 @@ namespace RedfurSync
                         var payload = new UpdatePayload
                         {
                             Version = manifest.Version,
+                            Sequence = manifest.Sequence,
                             DownloadUrl = primaryArtifact.Url,
                             SizeBytes = primaryArtifact.Size,
                             Sha256 = primaryArtifact.Sha256,
@@ -367,14 +368,26 @@ namespace RedfurSync
                 }
 
                 job.Progress = 1f;
-                await ReportEventAsync("updated", targetVersion: job.UpdateVersion, bytes: job.FileSizeBytes).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(job.UpdateVersion) && !string.IsNullOrWhiteSpace(job.FilePath))
+                {
+                    long seq = job.UpdateSequence > 0 ? job.UpdateSequence : _config.WithLock(c => c.LastVerifiedSequence);
+                    UpdateInstaller.WriteStagedUpdateMeta(job.FilePath, new StagedUpdateMeta
+                    {
+                        Version = job.UpdateVersion,
+                        Sequence = seq,
+                        Sha256 = job.UpdateSha256,
+                        SizeBytes = job.FileSizeBytes,
+                        DownloadedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                    });
+                }
+                await ReportEventAsync("update_available", targetVersion: job.UpdateVersion, bytes: job.FileSizeBytes, detail: "staged_ready").ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex)
             {
                 if (wroteFile && !string.IsNullOrWhiteSpace(job.FilePath))
                 {
-                    try { if (File.Exists(job.FilePath)) File.Delete(job.FilePath); } catch { }
+                    UpdateInstaller.ClearStagedUpdate(job.FilePath);
                 }
                 LastError = job.ErrorMessage = $"Download failed: {ex.Message}";
                 return false;
@@ -908,6 +921,11 @@ namespace RedfurSync
         }
 
         private static string CurrentVersion => RelayVersion.Current;
+
+        public Task ReportVerifiedUpdateAsync(string targetVersion, string detail = "verified_boot")
+        {
+            return ReportEventAsync("updated", targetVersion: targetVersion, detail: detail);
+        }
 
         private async Task ReportEventAsync(string type, string? targetVersion = null, string? filename = null,
             long? bytes = null, long? durationMs = null, string? detail = null)

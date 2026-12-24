@@ -41,14 +41,18 @@ namespace RedfurSync
 
             bool isPostUpdateVerify = false;
             bool startMinimized = false;
-            foreach (var arg in args)
+            string? cleanupOriginPath = null;
+            for (int i = 0; i < args.Length; i++)
             {
+                var arg = args[i];
                 if (arg.Equals("--post-update-verify", StringComparison.OrdinalIgnoreCase))
                     isPostUpdateVerify = true;
                 else if (arg.Equals("--startup", StringComparison.OrdinalIgnoreCase) ||
                          arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase) ||
                          arg.Equals("--tray", StringComparison.OrdinalIgnoreCase))
                     startMinimized = true;
+                else if (arg.Equals("--cleanup-origin", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    cleanupOriginPath = args[++i];
             }
 
             // ── Post-update verification handshake (verify config & theme before HEALTHY) ──
@@ -216,14 +220,14 @@ namespace RedfurSync
                         if (!startMinimized)
                         {
                             string addonNote = !string.IsNullOrWhiteSpace(esoLiveDir)
-                                ? "A desktop shortcut 'Fissal Relay' has been forged, and the FissalRelay in-game addon is installed!\n\n"
-                                : "A desktop shortcut 'Fissal Relay' has been forged! You can link your ESO folder anytime in the Addon tab.\n\n";
+                                ? "A desktop & Start Menu shortcut 'Fissal Relay' has been forged, and the FissalRelay in-game addon is installed!\n\n"
+                                : "A desktop & Start Menu shortcut 'Fissal Relay' has been forged! You can link your ESO folder anytime in the Addon tab.\n\n";
 
                             FissalBox.Show(
                                 "Fissal has anchored our Relay in your local programs chamber:\n\n" +
                                 targetExePath + "\n\n" +
                                 addonNote +
-                                "Launching from your brass chamber now...",
+                                "The downloaded copy will be replaced with a live shortcut so future updates always stick. Launching now...",
                                 "Fissal's Cogwork Relocation");
                         }
 
@@ -237,10 +241,17 @@ namespace RedfurSync
                         var psi = new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = targetExePath,
-                            Arguments = startMinimized ? "--startup" : string.Empty,
-                            UseShellExecute = true,
+                            UseShellExecute = false,
                             WorkingDirectory = Path.GetDirectoryName(targetExePath)
                         };
+                        if (startMinimized)
+                            psi.ArgumentList.Add("--startup");
+                        if (!string.IsNullOrWhiteSpace(exePath) &&
+                            !AddonInstallerService.IsProtectedDevOrSystemPath(exePath, targetExePath))
+                        {
+                            psi.ArgumentList.Add("--cleanup-origin");
+                            psi.ArgumentList.Add(exePath);
+                        }
                         System.Diagnostics.Process.Start(psi);
                         return;
                     }
@@ -264,11 +275,38 @@ namespace RedfurSync
                 }
                 else
                 {
+                    var liveDir = AddonInstallerService.FindEsoLiveDirectory();
                     if (!string.IsNullOrEmpty(exePath))
                     {
                         StartupHelper.RepairStartupPathIfEnabled(exePath);
+                        AddonInstallerService.CreateStartMenuShortcut(exePath, onlyIfMissing: true);
+
+                        // Clean up the relocated source executable (e.g. Downloads\RedfurSync.exe) and leave a live shortcut
+                        if (!string.IsNullOrWhiteSpace(cleanupOriginPath))
+                        {
+                            try
+                            {
+                                bool cleaned = AddonInstallerService.CleanupRelocatedOriginAndLeaveShortcut(cleanupOriginPath, exePath, liveDir);
+                                if (cleaned) TraceLog($"Replaced relocated origin with shortcut: {cleanupOriginPath}");
+                            }
+                            catch { }
+                        }
+
+                        // Proactively sweep strictly-older stale copies (e.g. pre-v1.9.12 copies in Desktop/Downloads/ESO Client)
+                        try
+                        {
+                            int swept = AddonInstallerService.SweepLegacyStaleCopies(exePath, liveDir);
+                            if (swept > 0) TraceLog($"Swept {swept} stale legacy RedfurSync copy(ies) and left live shortcut(s).");
+                        }
+                        catch { }
+
+                        // Seamlessly auto-apply any SHA-256-verified Update.tmp left ready from a previous session
+                        if (!isPostUpdateVerify && TryApplyStagedUpdateOnStartup(exePath, startMinimized))
+                        {
+                            return;
+                        }
                     }
-                    var liveDir = AddonInstallerService.FindEsoLiveDirectory();
+
                     if (!string.IsNullOrWhiteSpace(liveDir))
                     {
                         try
@@ -281,6 +319,19 @@ namespace RedfurSync
                         }
                         catch { }
                     }
+                }
+
+                if (isPostUpdateVerify)
+                {
+                    _ = System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using var svc = new UploadService(AppConfig.Instance);
+                            await svc.ReportVerifiedUpdateAsync(RelayVersion.Current).ConfigureAwait(false);
+                        }
+                        catch { }
+                    });
                 }
 
                 FissalTheme.SetTheme(AppConfig.Instance.Theme);
@@ -306,6 +357,70 @@ namespace RedfurSync
                 try { _mutex?.Dispose(); } catch { }
                 _mutex = null;
             }
+        }
+
+        private static bool TryApplyStagedUpdateOnStartup(string exePath, bool startMinimized)
+        {
+            string stagedPath = Path.Combine(AppConfig.ConfigDirectory, "Update.tmp");
+            var cfg = AppConfig.Instance;
+            if (!UpdateInstaller.TryLoadValidStagedUpdate(stagedPath, RelayVersion.Current, cfg.QuarantinedSequences, out var stagedMeta) || stagedMeta == null)
+            {
+                return false;
+            }
+
+            TraceLog($"Auto-applying previously downloaded verified update v{stagedMeta.Version} (seq {stagedMeta.Sequence}) on startup...");
+            try
+            {
+                var installer = new UpdateInstaller(new PhysicalUpdateFileSystem(), path =>
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = path,
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(path)
+                    };
+                    psi.ArgumentList.Add("--post-update-verify");
+                    if (startMinimized)
+                        psi.ArgumentList.Add("--startup");
+                    System.Diagnostics.Process.Start(psi);
+                });
+
+                var outcome = installer.ApplyWithHandshake(
+                    exePath,
+                    stagedPath,
+                    sequence: stagedMeta.Sequence,
+                    fromVersion: RelayVersion.Current,
+                    toVersion: stagedMeta.Version,
+                    handshakeTimeout: TimeSpan.FromSeconds(30));
+
+                if (outcome.Ok)
+                {
+                    UpdateInstaller.ClearStagedUpdate(stagedPath);
+                    TraceLog($"Startup auto-apply succeeded -> handing over to v{stagedMeta.Version}.");
+                    return true;
+                }
+
+                TraceLog($"Startup auto-apply rolled back: {outcome.Message}");
+                UpdateInstaller.ClearStagedUpdate(stagedPath);
+                if (stagedMeta.Sequence > 0)
+                {
+                    cfg.WithLock(c =>
+                    {
+                        c.QuarantinedSequences ??= new();
+                        if (!c.QuarantinedSequences.Contains(stagedMeta.Sequence))
+                            c.QuarantinedSequences.Add(stagedMeta.Sequence);
+                        return true;
+                    });
+                    cfg.Save();
+                }
+            }
+            catch (Exception ex)
+            {
+                TraceLog($"Startup auto-apply error: {ex.Message}");
+                UpdateInstaller.ClearStagedUpdate(stagedPath);
+            }
+
+            return false;
         }
 
         private static void ShowFaultSafe(string title, string message)

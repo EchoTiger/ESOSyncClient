@@ -472,6 +472,7 @@ namespace RedfurSync
                     IsUpdate = true,
                     CurrentVersion = version,
                     UpdateVersion = payload.Version,
+                    UpdateSequence = payload.Sequence,
                     Changelog = payload.Changelog,
                     DownloadUrl = payload.DownloadUrl,
                     UpdateSha256 = payload.Sha256,
@@ -485,6 +486,15 @@ namespace RedfurSync
 
                 lock (_jobLock)
                 {
+                    // Remove any superseded older UpdateReady jobs sharing Update.tmp
+                    for (int i = Jobs.Count - 1; i >= 0; i--)
+                    {
+                        if (Jobs[i].IsUpdate && Jobs[i].Status == UploadStatus.UpdateReady &&
+                            !string.Equals(Jobs[i].UpdateVersion, payload.Version, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Jobs.RemoveAt(i);
+                        }
+                    }
                     PruneOldJobs();
                     Jobs.Add(job);
                 }
