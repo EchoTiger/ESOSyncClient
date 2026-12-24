@@ -211,7 +211,7 @@ function FR:GetRaffleWeeks(guildKey)
                 weekStart = off.weekStart,
                 isSealedDraw = true,
                 isSynced = true,
-                syncBadge = "|c59E08A[SYNCED ✓]|r",
+                syncBadge = "|c59E08A[SYNCED OK]|r",
                 syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
                 pot = off.pot or 0,
                 tickets = off.tickets or 0,
@@ -329,7 +329,7 @@ function FR:GetRaffleWeeks(guildKey)
                     weekKey = svKey,
                     weekStart = sv.weekStart,
                     isSynced = true,
-                    syncBadge = "|c59E08A[SYNCED ✓]|r",
+                    syncBadge = "|c59E08A[SYNCED OK]|r",
                     syncTooltip = "Sealed draw synced from Discord relay.",
                     pot = sv.pot or 0,
                     tickets = sv.tickets or 0,
@@ -601,7 +601,7 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     if self.PlayFissalSound then
         self:PlayFissalSound(SOUNDS and (SOUNDS.GUILD_ROSTER_ADDED or SOUNDS.NOTE_SAVED))
     end
-    self.PrintChat(string.format("✓ |c59E08AMotD updated for %s!|r (%d chars, %d bytes)", guildName, charCount, byteCount))
+    self.PrintChat(string.format("[OK] |c59E08AMotD updated for %s!|r (%d chars, %d bytes)", guildName, charCount, byteCount))
     if self.raffleMailStatusLabel then
         self.raffleMailStatusLabel:SetText(string.format("|c59E08AMotD updated for %s!|r", guildName))
     end
@@ -777,14 +777,14 @@ function FR:SetPayoutSent(guildKey, weekKey, place, sent, metadata)
             local curIdx = self.currentRaffleWeekIdxByGuild and self.currentRaffleWeekIdxByGuild[guildKey] or 1
             if curIdx ~= gStats.oldestUnpaidWeekIdx then
                 self.currentRaffleWeekIdxByGuild[guildKey] = gStats.oldestUnpaidWeekIdx
-                self.PrintChat(string.format("|c00FFCC[Raffle Backlog]|r Week complete for %s — switched to next unpaid draw (%d unpaid week(s) left).",
+                self.PrintChat(string.format("|c00FFCC[Raffle Backlog]|r Week complete for %s - switched to next unpaid draw (%d unpaid week(s) left).",
                     ResolveGuildLabel(guildKey), gStats.unpaidWeeks))
                 if self.RefreshRaffleMailUI then
                     self:RefreshRaffleMailUI()
                 end
             end
         elseif backlog.missingDraws > 0 then
-            self.PrintChat(string.format("|cFFD700[New Draw Ready]|r Behind by %d draw(s)%s — click |c00FFCC[Reload UI]|r or type /reloadui to load the latest Discord draw!",
+            self.PrintChat(string.format("|cFFD700[New Draw Ready]|r Behind by %d draw(s)%s - click |c00FFCC[Reload UI]|r or type /reloadui to load the latest Discord draw!",
                 backlog.missingDraws, (backlog.missingLabel ~= "" and (" (e.g. " .. backlog.missingLabel .. ")") or "")))
         end
     end
@@ -896,7 +896,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
             end, 180)
             return
         else
-            self.PrintChat("|cFF5555[Blocked]|r Mail Send window could not be opened — open ESO Mail first before staging prize gold.")
+            self.PrintChat("|cFF5555[Blocked]|r Mail Send window could not be opened - open ESO Mail first before staging prize gold.")
             if self.raffleMailStatusLabel then
                 self.raffleMailStatusLabel:SetText("|cFF5555Blocked:|r Open ESO Mail Send tab first")
             end
@@ -1004,7 +1004,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
             ))
         end
         if self.raffleMailStatusLabel then
-            self.raffleMailStatusLabel:SetText("|cFF5555Gold verification failed — mail cleared!|r")
+            self.raffleMailStatusLabel:SetText("|cFF5555Gold verification failed - mail cleared!|r")
         end
         if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
         return
@@ -1029,7 +1029,7 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
 
     if self.raffleMailStatusLabel then
         self.raffleMailStatusLabel:SetText(string.format(
-            "|c00FFCCStaged:|r |cFFFFFF%s|r (%s) • |cFF9900%sg|r",
+            "|c00FFCCStaged:|r |cFFFFFF%s|r (%s) | |cFF9900%sg|r",
             winner.name, PLACE_NAMES[winner.place] or "Winner", ZO_CommaDelimitNumber(prize)
         ))
     end
@@ -1410,7 +1410,7 @@ function FR:CreateRaffleMailUI()
     sumSyncLbl:SetMaxLineCount(1)
     sumSyncLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     sumSyncLbl:SetFont("ZoFontGameSmall")
-    sumSyncLbl:SetText("|c59E08A[SYNCED ✓]|r")
+    sumSyncLbl:SetText("|c59E08A[SYNCED OK]|r")
     sumSyncLbl:SetMouseEnabled(true)
 
     prevWeekBtn:SetHandler("OnClicked", function()
@@ -1474,7 +1474,7 @@ function FR:CreateRaffleMailUI()
     end)
     sourceBtn:SetHandler("OnMouseEnter", function(c)
         InitializeTooltip(InformationTooltip, c, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Toggle between:\n• Official Ledger: Synchronized with #raffle-announcements & bot database.\n• Local Addon Roll: Reads live RaffleGold in-game SavedVariables.")
+        SetTooltipText(InformationTooltip, "Toggle between:\n- Official Ledger: Synchronized with #raffle-announcements & bot database.\n- Local Addon Roll: Reads live RaffleGold in-game SavedVariables.")
     end)
     sourceBtn:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
@@ -1571,6 +1571,7 @@ function FR:CreateRaffleMailUI()
         local cardName = wm:CreateControl("$(parent)_Name", card, CT_LABEL)
         cardName:SetAnchor(TOPLEFT, cardRank, BOTTOMLEFT, 0, 3)
         cardName:SetAnchor(RIGHT, card, RIGHT, -110, 0)
+        cardName:SetMaxLineCount(1)
         cardName:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         cardName:SetFont("ZoFontGameBold")
         cardName:SetText("|cFFFFFF@username|r")
@@ -1605,6 +1606,7 @@ function FR:CreateRaffleMailUI()
         local cardDetails = wm:CreateControl("$(parent)_Details", card, CT_LABEL)
         cardDetails:SetAnchor(TOPLEFT, cardName, BOTTOMLEFT, 0, 3)
         cardDetails:SetAnchor(RIGHT, fillBtn, LEFT, -12, 0)
+        cardDetails:SetMaxLineCount(1)
         cardDetails:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         cardDetails:SetFont("ZoFontGameSmall")
         cardDetails:SetColor(0.75, 0.75, 0.75, 1)
@@ -1636,7 +1638,7 @@ function FR:CreateRaffleMailUI()
     statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     statusLbl:SetFont("ZoFontGameSmall")
     statusLbl:SetColor(0.8, 0.8, 0.8, 1)
-    statusLbl:SetText("|c59E08A● Ready|r |c888888• Auto-attaches prize gold & logs payouts to ledger|r")
+    statusLbl:SetText("|c59E08A[OK] Ready|r  |  |c888888Auto-attaches prize gold & logs payouts to ledger|r")
     self.raffleMailStatusLabel = statusLbl
 
     local resetBtn = wm:CreateControl("$(parent)_ResetBtn", win, CT_BUTTON)
@@ -1658,7 +1660,7 @@ function FR:CreateRaffleMailUI()
     end
     resetBtn:SetHandler("OnClicked", function()
         self:ResetMailComposeForm()
-        statusLbl:SetText("|c59E08A● Ready|r |c888888• Mail form, items, gold & COD cleared|r")
+        statusLbl:SetText("|c59E08A[OK] Ready|r  |  |c888888Mail form, items, gold & COD cleared|r")
     end)
 
     local reloadBtn = wm:CreateControl("$(parent)_ReloadManifestBtn", win, CT_BUTTON)
@@ -1802,7 +1804,7 @@ function FR:RefreshRaffleMailUI()
         local badgeTxt = data.syncBadge or ""
         local badgeTip = data.syncTooltip or "Raffle week status."
         if backlog.missingDraws > 0 then
-            badgeTxt = "|cFF9900[NEW DRAW — RELOAD]|r"
+            badgeTxt = "|cFF9900[NEW DRAW - RELOAD]|r"
             badgeTip = string.format("ESO's in-RAM manifest is behind by %d concluded draw(s)%s.\nIf RedfurSync has already pulled the draw from Discord, click [Reload UI] or type /reloadui to load it!",
                 backlog.missingDraws, (backlog.missingLabel ~= "" and (" (latest expected: " .. backlog.missingLabel .. ")") or ""))
         elseif gBacklog.unpaidWeeks >= 2 then
@@ -1825,12 +1827,12 @@ function FR:RefreshRaffleMailUI()
         self.raffleMailStatusLabel:SetAnchor(BOTTOMLEFT, self.raffleMailWindow, BOTTOMLEFT, 12, -18)
         if backlog.missingDraws > 0 and self.raffleMailReloadBtn then
             self.raffleMailStatusLabel:SetAnchor(BOTTOMRIGHT, self.raffleMailReloadBtn, BOTTOMLEFT, -8, -4)
-            self.raffleMailStatusLabel:SetText(string.format("|cFFD700⚠ Behind %d draw(s)%s — click Reload UI|r",
+            self.raffleMailStatusLabel:SetText(string.format("|cFFD700[!] Behind %d draw(s)%s - click Reload UI|r",
                 backlog.missingDraws, (backlog.missingLabel ~= "" and (" (" .. backlog.missingLabel .. ")") or "")))
         else
             self.raffleMailStatusLabel:SetAnchor(BOTTOMRIGHT, self.raffleMailResetBtn or self.raffleMailWindow, BOTTOMLEFT, -10, -4)
             if gBacklog.unpaidWeeks >= 2 then
-                self.raffleMailStatusLabel:SetText(string.format("|cFFD700● Backlog:|r %d unpaid week(s) (%d payouts left) in %s",
+                self.raffleMailStatusLabel:SetText(string.format("|cFFD700[-] Backlog:|r %d unpaid week(s) (%d payouts left) in %s",
                     gBacklog.unpaidWeeks, gBacklog.unpaidWinners, ResolveGuildLabel(gKey)))
             end
         end
@@ -1852,7 +1854,7 @@ function FR:RefreshRaffleMailUI()
     if self.raffleMailTicketsLbl then
         local tixStr = ZO_CommaDelimitNumber(data.tickets or 0)
         local entCount = tonumber(data.entrantCount) or (type(data.entrants) == "number" and data.entrants) or (type(data.entrants) == "table" and NonContiguousCount(data.entrants)) or 0
-        self.raffleMailTicketsLbl:SetText(string.format("Tickets: |c58E08A%s|r  •  Entrants: |c00FFCC%d|r", tixStr, entCount))
+        self.raffleMailTicketsLbl:SetText(string.format("Tickets: |c58E08A%s|r  |  Entrants: |c00FFCC%d|r", tixStr, entCount))
     end
 
     local rankTitles = {
@@ -1867,7 +1869,7 @@ function FR:RefreshRaffleMailUI()
         local ctrl1 = self.winnerControls[1]
         if ctrl1 then
             ctrl1.card:SetHidden(false)
-            ctrl1.rank:SetText("|cFFD700★ Active Cycle In Progress|r")
+            ctrl1.rank:SetText("|cFFD700* Active Cycle In Progress|r")
             ctrl1.name:SetText("|cFFFFFFDrawing Pending|r")
             ctrl1.details:SetText("Live bank deposits accumulating. Official draw scheduled for Sunday 7:00 PM ET.")
             ctrl1.status:SetText("|c888888[IN PROGRESS]|r")
@@ -1942,7 +1944,7 @@ function FR:RefreshRaffleMailUI()
                     if isPaid then
                         local confirmMsg = string.format(
                             "|cE6C387Winner:|r |cFFFFFF%s|r (%s Place)\n" ..
-                            "|cE6C387Prize:|r |cFFD700%sg|r  •  |cE6C387Week:|r |c00FFCC%s|r\n\n" ..
+                            "|cE6C387Prize:|r |cFFD700%sg|r  |  |cE6C387Week:|r |c00FFCC%s|r\n\n" ..
                             "|cFF6666WARNING: This payout is ALREADY marked [PAID] in the ledger!|r\n" ..
                             "Confirm only if you have verified the gold was never sent.",
                             tostring(w.name or ""), PLACE_NAMES[i] or "", ZO_CommaDelimitNumber(w.prize or 0), tostring(data.weekLabel or "")

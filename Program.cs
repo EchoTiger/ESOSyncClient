@@ -180,7 +180,7 @@ namespace RedfurSync
                 string? exePath = Environment.ProcessPath;
                 if (!string.IsNullOrEmpty(exePath))
                 {
-                    foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp" })
+                    foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp", ".new" })
                     {
                         string stale = exePath + suffix;
                         if (File.Exists(stale))

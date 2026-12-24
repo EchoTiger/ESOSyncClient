@@ -378,6 +378,31 @@ public sealed class UpdateTrustAndHandshakeTests : IDisposable
         Assert.Equal("recovered_rollback", pending.State);
     }
 
+    [Fact]
+    public void ApplyWithHandshake_MissingStagedFile_FailsBeforeTouchingExeOrWritingPending()
+    {
+        var fs = new InMemoryTestFileSystem();
+        fs.WriteAllText("/app/RedfurSync.exe", "ORIGINAL_BINARY");
+        bool launched = false;
+
+        var installer = new UpdateInstaller(fs, _ => launched = true);
+
+        var result = installer.ApplyWithHandshake(
+            "/app/RedfurSync.exe",
+            "/stage/Update.tmp",
+            sequence: 50,
+            fromVersion: "1.4.8",
+            toVersion: "1.5.0",
+            handshakeTimeout: TimeSpan.FromMilliseconds(200));
+
+        Assert.False(result.Ok);
+        Assert.False(launched);
+        Assert.Equal("ORIGINAL_BINARY", fs.ReadAllText("/app/RedfurSync.exe"));
+        Assert.False(fs.FileExists("/app/RedfurSync.exe.prev"));
+        Assert.False(fs.FileExists("/app/pending.json"));
+        Assert.False(fs.FileExists("/app/HEALTHY"));
+    }
+
     private sealed class InMemoryTestFileSystem : IUpdateFileSystem
     {
         private readonly Dictionary<string, string> _files = new(StringComparer.OrdinalIgnoreCase);

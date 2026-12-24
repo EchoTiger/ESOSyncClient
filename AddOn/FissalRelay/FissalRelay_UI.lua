@@ -237,7 +237,7 @@ function FR:CreateHUD()
     closeBtn:SetFont("ZoFontGameBold")
     closeBtn:SetNormalFontColor(0.65, 0.65, 0.65, 1)
     closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-    closeBtn:SetText("×")
+    closeBtn:SetText("X")
     closeBtn:SetHandler("OnClicked", function()
         self:ToggleHUD(false)
     end)
@@ -256,14 +256,14 @@ function FR:CreateHUD()
     collapseBtn:SetFont("ZoFontGameBold")
     collapseBtn:SetNormalFontColor(0.95, 0.76, 0.32, 1)
     collapseBtn:SetMouseOverFontColor(1, 0.95, 0.65, 1)
-    collapseBtn:SetText("▴")
+    collapseBtn:SetText("^")
     collapseBtn:SetHandler("OnClicked", function()
         self:ToggleHUDCollapsed()
     end)
     collapseBtn:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
         local isCol = self.savedVars and self.savedVars.settings and self.savedVars.settings.hudCollapsed
-        SetTooltipText(InformationTooltip, isCol and "Expand Unified Fissal HUD (Status / Recon / Bid Trail / Zone Nav)" or "Collapse into 396×34 Compact Pill")
+        SetTooltipText(InformationTooltip, isCol and "Expand Unified Fissal HUD (Status / Recon / Bid Trail / Zone Nav)" or "Collapse into 396x34 Compact Pill")
     end)
     collapseBtn:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
@@ -318,7 +318,7 @@ function FR:CreateHUD()
     pillLbl:SetMaxLineCount(1)
     pillLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     pillLbl:SetFont("ZoFontGameBold")
-    pillLbl:SetText("|cFF9900Fissal|r • |c00FF00● Ready|r")
+    pillLbl:SetText("|cFF9900Fissal|r | |c00FF00* Ready|r")
     pillLbl:SetHidden(true)
     pillLbl:SetMouseEnabled(true)
     pillLbl:SetHandler("OnMouseUp", function(_, button, upInside)
@@ -330,7 +330,7 @@ function FR:CreateHUD()
     end)
     pillLbl:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, TOP, 0, -4)
-        SetTooltipText(InformationTooltip, "Left-click to expand HUD • Right-click to open Fissal Command Console.")
+        SetTooltipText(InformationTooltip, "Left-click to expand HUD | Right-click to open Fissal Command Console.")
     end)
     pillLbl:SetHandler("OnMouseExit", function() ClearTooltip(InformationTooltip) end)
 
@@ -454,13 +454,13 @@ function FR:CreateHUD()
         local lastSaveTs = (FR.savedVars and FR.savedVars.lastPrioritySaveTs) or FR._lastPrioritySaveTs or 0
         local saveStatus
         if supportsPriority then
-            saveStatus = isDirty and "|cFFD700● Staged (Auto-Save Pending)|r"
-                or (lastSaveTs > 0 and string.format("|c59E08A● Flushed (%s ago)|r", ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - lastSaveTs)))
-                or "|c59E08A● Staged & Ready|r")
+            saveStatus = isDirty and "|cFFD700* Staged (Auto-Save Pending)|r"
+                or (lastSaveTs > 0 and string.format("|c59E08A* Flushed (%s ago)|r", ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - lastSaveTs)))
+                or "|c59E08A* Staged & Ready|r")
         else
             saveStatus = isDirty
-                and "|cFFD700● Staged in RAM (flushes on /reloadui or logout)|r"
-                or "|c59E08A● Ready (flushes on /reloadui or logout)|r"
+                and "|cFFD700* Staged in RAM (flushes on /reloadui or logout)|r"
+                or "|c59E08A* Ready (flushes on /reloadui or logout)|r"
         end
         local lines = {
             "|cFF9900Fissal Relay Sync Engine|r",
@@ -487,7 +487,7 @@ function FR:CreateHUD()
             table.insert(lines, "RedfurSync.exe immediately uploads the updated file.")
         end
         table.insert(lines, "")
-        table.insert(lines, "|c888888• Zero manual exporting needed.\n• Safe, non-destructive background caching.|r")
+        table.insert(lines, "|c888888- Zero manual exporting needed.\n- Safe, non-destructive background caching.|r")
         SetTooltipText(InformationTooltip, table.concat(lines, "\n"))
     end
     if readyLbl then
@@ -540,9 +540,9 @@ function FR:CreateHUD()
             for _, d in ipairs(details) do
                 local badge = d.isRedfur and "|cFFD700[RF]|r " or ""
                 local rosterSuffix = (d.roster and d.roster.canTrack)
-                    and ("  •  Roster: " .. FormatChan(d.roster, "Off"))
+                    and ("  |  Roster: " .. FormatChan(d.roster, "Off"))
                     or ""
-                table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  •  Bank: %s%s",
+                table.insert(lines, string.format("%s|cFFFFFF%s|r\n  Sales: %s  |  Bank: %s%s",
                     badge, d.guildName,
                     FormatChan(d.trader, "No Trader"),
                     FormatChan(d.bank, "No Perms"),
@@ -626,8 +626,8 @@ function FR:CreateHUD()
             table.insert(lines, "")
             table.insert(lines, "|cE6C387Sales by Bumped Guild:|r")
             for _, g in ipairs(telem.guilds) do
-                local liftStr = g.lift > 0 and string.format(" • |c59E08A+%.0f%%|r", g.lift) or ""
-                table.insert(lines, string.format("• |cFFFFFF%s:|r |c00FFCC%d sales|r (|cFFD700%sg|r)%s",
+                local liftStr = g.lift > 0 and string.format(" | |c59E08A+%.0f%%|r", g.lift) or ""
+                table.insert(lines, string.format("- |cFFFFFF%s:|r |c00FFCC%d sales|r (|cFFD700%sg|r)%s",
                     g.name, g.salesSince, ZO_LocalizeDecimalNumber(g.goldSince), liftStr))
             end
         end
@@ -668,12 +668,12 @@ function FR:CreateHUD()
 
         if kt.active then
             if kt.phase == "guild_finder" then
-                table.insert(lines, string.format("|c888888Status:|r |cFFD700⟳ ACTIVE — Phase 1/2 (Guild Finder)|r"))
+                table.insert(lines, string.format("|c888888Status:|r |cFFD700~ ACTIVE - Phase 1/2 (Guild Finder)|r"))
                 table.insert(lines, string.format("|c888888Current Pass:|r |cFFFFFF%d / %d|r |c00FFCC(%s)|r",
                     kt.passIndex, kt.totalPasses, kt.currentPassLabel ~= "" and kt.currentPassLabel or "Searching"))
             else
                 local probePct = kt.totalProbes > 0 and math.floor((kt.probeIndex / kt.totalProbes) * 100) or 0
-                table.insert(lines, string.format("|c888888Status:|r |c00FFCC⟳ ACTIVE — Phase 2/2 (Guild ID Probe)|r"))
+                table.insert(lines, string.format("|c888888Status:|r |c00FFCC~ ACTIVE - Phase 2/2 (Guild ID Probe)|r"))
                 table.insert(lines, string.format("|c888888Probe Progress:|r |cFFFFFF%d / %d (%d%%)|r  |c888888%s|r",
                     kt.probeIndex, kt.totalProbes, probePct, FormatETA(kt.etaSeconds)))
                 if kt.currentGuildName and kt.currentGuildName ~= "" then
@@ -685,21 +685,21 @@ function FR:CreateHUD()
         else
             if kt.lastCompletedTs and kt.lastCompletedTs > 0 then
                 local ago = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - kt.lastCompletedTs))
-                table.insert(lines, string.format("|c888888Status:|r |c59E08A● Complete|r |c888888(Swept %s ago — %d harvested)|r",
+                table.insert(lines, string.format("|c888888Status:|r |c59E08A* Complete|r |c888888(Swept %s ago - %d harvested)|r",
                     ago, kt.lastHarvested or 0))
             else
-                table.insert(lines, "|c888888Status:|r |c59E08A● Standby / Passive Recon Active|r")
+                table.insert(lines, "|c888888Status:|r |c59E08A* Standby / Passive Recon Active|r")
             end
         end
 
         table.insert(lines, "")
         table.insert(lines, string.format("|cE6C387This Week's Tamriel Coverage:|r |c00FFCC%d / %d|r (|cFFD700%.1f%%|r)", kt.weekCount, totalDir, pct))
-        table.insert(lines, string.format("  • Guild Finder Sweep: |cFFFFFF%d|r", kt.bySource.guildFinder))
-        table.insert(lines, string.format("  • Unlisted Guild ID Probe: |cFFFFFF%d|r", kt.bySource.guildProbe))
-        table.insert(lines, string.format("  • Owned Guild Stalls: |c59E08A%d|r", kt.bySource.owned))
-        table.insert(lines, string.format("  • In-Person / Reticle Recon: |c00FFCC%d|r", kt.bySource.scouted))
+        table.insert(lines, string.format("  - Guild Finder Sweep: |cFFFFFF%d|r", kt.bySource.guildFinder))
+        table.insert(lines, string.format("  - Unlisted Guild ID Probe: |cFFFFFF%d|r", kt.bySource.guildProbe))
+        table.insert(lines, string.format("  - Owned Guild Stalls: |c59E08A%d|r", kt.bySource.owned))
+        table.insert(lines, string.format("  - In-Person / Reticle Recon: |c00FFCC%d|r", kt.bySource.scouted))
         if kt.bySource.vacant > 0 then
-            table.insert(lines, string.format("  • Confirmed Vacant / Open: |cFFD700%d|r", kt.bySource.vacant))
+            table.insert(lines, string.format("  - Confirmed Vacant / Open: |cFFD700%d|r", kt.bySource.vacant))
         end
         table.insert(lines, string.format("|c888888Trading Guilds Indexed:|r |cFFFFFF%d|r |c888888(%d probed this week)|r",
             kt.totalKnownGuilds, kt.probedThisWeek))
@@ -714,7 +714,7 @@ function FR:CreateHUD()
             if hired and hired ~= "" then
                 local res = FR.ResolveCanonicalKiosk and FR:ResolveCanonicalKiosk(hired)
                 local locStr = (res and res.matchedDirectory) and string.format("%s (%s)", res.trader, res.city) or hired
-                table.insert(ownedLines, string.format("  • |c00FFCC%s:|r |cFFFFFF%s|r", gName, locStr))
+                table.insert(ownedLines, string.format("  - |c00FFCC%s:|r |cFFFFFF%s|r", gName, locStr))
             end
         end
         if #ownedLines > 0 then
@@ -787,7 +787,7 @@ function FR:CreateHUD()
     footer:SetMaxLineCount(1)
     footer:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     footer:SetFont("ZoFontGameSmall")
-    footer:SetText("|c00FF00●|r Courier Ready • LibHistoire: Auto • /fissal")
+    footer:SetText("|c00FF00*|r Courier Ready | LibHistoire: Auto | /fissal")
     self.hudElements.footer = footer
 
     -- 12b. Single Unified Reference + Scene Fragment strictly on HUD_SCENE & HUD_UI_SCENE
@@ -897,7 +897,7 @@ function FR:ApplyHudCollapsedState()
         self.hudElements.pillLbl:SetHidden(not collapsed)
     end
     if self.hudElements.collapseBtn then
-        self.hudElements.collapseBtn:SetText(collapsed and "▾" or "▴")
+        self.hudElements.collapseBtn:SetText(collapsed and "v" or "^")
     end
     self.hud:SetDimensions(UNIFIED_HUD_WIDTH, collapsed and UNIFIED_HUD_COLLAPSED_H or UNIFIED_HUD_EXPANDED_H)
     self:UpdateUnifiedModeTabStyles()
@@ -972,7 +972,7 @@ function FR:UpdateHUD()
         self._hudCachedBidsCount = NonContiguousCount(self.savedVars.staff and self.savedVars.staff.bids or {})
     end
     local bidCount = self._hudCachedBidsCount
-    self.hudElements.kiosksVal:SetText(string.format("|c00FF00%d|r owned • |c00FFCC%d/%d|r wk • |cFFD700%d|r bids",
+    self.hudElements.kiosksVal:SetText(string.format("|c00FF00%d|r owned | |c00FFCC%d/%d|r wk | |cFFD700%d|r bids",
         ownedCount, weekKiosks, totalDir, bidCount))
 
     -- Update Collapsed Micro-Pill Summary if present (reflects active HUD mode cleanly)
@@ -980,27 +980,27 @@ function FR:UpdateHUD()
         local mode = self.wayfinderMode or "status"
         if mode == "bidtrail" then
             local bStats = self.bidTrailStats or { placed = 0, total = 0 }
-            self.hudElements.pillLbl:SetText(string.format("|cFFD700Bid Trail|r • |c59E08A%d/%d|r Placed",
+            self.hudElements.pillLbl:SetText(string.format("|cFFD700Bid Trail|r | |c59E08A%d/%d|r Placed",
                 bStats.placed or 0, bStats.total or 0))
         elseif mode == "speedrun" then
             local srStats = self.speedrunStats or {}
-            self.hudElements.pillLbl:SetText(string.format("|c59E08ARecon|r • |c00FFCC%d/%d|r • |cFFD700%d|r Stops",
+            self.hudElements.pillLbl:SetText(string.format("|c59E08ARecon|r | |c00FFCC%d/%d|r | |cFFD700%d|r Stops",
                 srStats.verifiedWeekCount or weekKiosks, totalDir, srStats.hubCount or 0))
         elseif mode == "zonenav" then
             local tgtName = (self.zoneNavTarget and (self.zoneNavTarget.trader or self.zoneNavTarget.city)) or "Pick Trader"
-            self.hudElements.pillLbl:SetText(string.format("|c00FFCCZone Nav|r • |cFFFFFF%s|r", tgtName))
+            self.hudElements.pillLbl:SetText(string.format("|c00FFCCZone Nav|r | |cFFFFFF%s|r", tgtName))
         else
             local linkPill
             if kt and kt.active then
-                linkPill = "|cFFD700⟳ Sweeping|r"
+                linkPill = "|cFFD700~ Sweeping|r"
             elseif pendingEvents > 0 or requesting > 0 then
-                linkPill = string.format("|cFFCC00⟳ %d/%d|r", linked, totalCats)
+                linkPill = string.format("|cFFCC00~ %d/%d|r", linked, totalCats)
             elseif linked > 0 and linked == totalCats then
-                linkPill = "|c00FF00● Linked|r"
+                linkPill = "|c00FF00* Linked|r"
             else
-                linkPill = string.format("|c00FFCC● %d/%d|r", linked, totalCats)
+                linkPill = string.format("|c00FFCC* %d/%d|r", linked, totalCats)
             end
-            self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r • %s • |c00FFCC%d/%d|r",
+            self.hudElements.pillLbl:SetText(string.format("|cFF9900Fissal|r | %s | |c00FFCC%d/%d|r",
                 linkPill, weekKiosks, totalDir))
         end
     end
@@ -1021,7 +1021,7 @@ function FR:UpdateHUD()
             end
 
             if telem.salesSince > 0 then
-                local liftStr = telem.pctLift > 0 and string.format(" • |c59E08A+%.0f%%|r", telem.pctLift) or ""
+                local liftStr = telem.pctLift > 0 and string.format(" | |c59E08A+%.0f%%|r", telem.pctLift) or ""
                 self.hudElements.bumpVal:SetText(string.format("|c00FFCC%s|r |c59E08A(+%d sales%s)|r",
                     agoStr, telem.salesSince, liftStr))
             else
@@ -1035,10 +1035,10 @@ function FR:UpdateHUD()
     -- 3c. Kiosk Sweep Live Status Row
     if self.hudElements.sweepVal then
         if kt and kt.active then
-            local pulse = (GetTimeStamp() % 2 == 0) and "|cFFD700⟳|r" or "|c00FFCC⟳|r"
+            local pulse = (GetTimeStamp() % 2 == 0) and "|cFFD700~|r" or "|c00FFCC~|r"
             if kt.phase == "guild_finder" then
                 local passLbl = (kt.currentPassLabel and kt.currentPassLabel ~= "") and kt.currentPassLabel or "Searching"
-                self.hudElements.sweepVal:SetText(string.format("%s |cFFD700Pass %d/%d|r |c888888(%s)|r • |c00FFCC%d|r",
+                self.hudElements.sweepVal:SetText(string.format("%s |cFFD700Pass %d/%d|r |c888888(%s)|r | |c00FFCC%d|r",
                     pulse, kt.passIndex, kt.totalPasses, passLbl, kt.kiosksHarvested))
             else
                 local pct = kt.totalProbes > 0 and math.floor((kt.probeIndex / kt.totalProbes) * 100) or 0
@@ -1050,13 +1050,13 @@ function FR:UpdateHUD()
             if kt.lastCompletedTs and kt.lastCompletedTs > 0 then
                 local elapsed = math.max(0, GetTimeStamp() - kt.lastCompletedTs)
                 local agoStr = elapsed < 60 and "just now" or (elapsed < 3600 and string.format("%dm ago", math.floor(elapsed / 60)) or string.format("%dh ago", math.floor(elapsed / 3600)))
-                self.hudElements.sweepVal:SetText(string.format("|c59E08A✓ %d/%d wk|r • |c00FFCCSwept %s|r",
+                self.hudElements.sweepVal:SetText(string.format("|c59E08AOK %d/%d wk|r | |c00FFCCSwept %s|r",
                     kt.weekCount, totalDir, agoStr))
             elseif kt.weekCount > 0 then
-                self.hudElements.sweepVal:SetText(string.format("|c59E08A● %d/%d wk|r • |cFF9900[Click to Sweep]|r",
+                self.hudElements.sweepVal:SetText(string.format("|c59E08A* %d/%d wk|r | |cFF9900[Click to Sweep]|r",
                     kt.weekCount, totalDir))
             else
-                self.hudElements.sweepVal:SetText(string.format("|cFFCC00○ 0/%d wk|r • |cFF9900[Click to Sweep]|r", totalDir))
+                self.hudElements.sweepVal:SetText(string.format("|cFFCC00o 0/%d wk|r | |cFF9900[Click to Sweep]|r", totalDir))
             end
         else
             self.hudElements.sweepVal:SetText("|c888888Standby|r")
@@ -1088,10 +1088,10 @@ function FR:UpdateHUD()
     local deposits = self:GetCount("deposits")
     local rosterEvents = self.GetRosterEventsCount and self:GetRosterEventsCount() or 0
     if rosterEvents > 0 then
-        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r g • |cFFAA00%s|r dep • |c59E08A%s|r log",
+        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r g | |cFFAA00%s|r dep | |c59E08A%s|r log",
             rosters, ZO_LocalizeDecimalNumber(deposits), ZO_LocalizeDecimalNumber(rosterEvents)))
     else
-        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r guilds • |cFFAA00%s|r deps",
+        self.hudElements.rosterVal:SetText(string.format("|c00FFFF%d|r guilds | |cFFAA00%s|r deps",
             rosters, ZO_LocalizeDecimalNumber(deposits)))
     end
 
@@ -1102,30 +1102,30 @@ function FR:UpdateHUD()
             local supportsPriority = self.SupportsPrioritySave and self:SupportsPrioritySave() or false
             local badge
             if supportsPriority then
-                badge = self._svDirty and "|cFFD700● Staged|r" or "|c59E08A● Synced|r"
+                badge = self._svDirty and "|cFFD700* Staged|r" or "|c59E08A* Synced|r"
             else
-                badge = self._svDirty and "|cFFD700● RAM|r" or "|c59E08A● Ready|r"
+                badge = self._svDirty and "|cFFD700* RAM|r" or "|c59E08A* Ready|r"
             end
-            self.hudElements.readyVal:SetText(string.format("%s |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888deps|r",
+            self.hudElements.readyVal:SetText(string.format("%s |c00FFCC%s|r |c888888sales|r | |cFFAA00%s|r |c888888deps|r",
                 badge, ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(deposits)))
         else
-            self.hudElements.readyVal:SetText("|c888888○ Idle (0 staged)|r")
+            self.hudElements.readyVal:SetText("|c888888o Idle (0 staged)|r")
         end
     end
 
     -- 6. Heartbeat & Listener Health
     local isListening = self.isReady and (NonContiguousCount(self.processors or {}) > 0)
     if kt and kt.active then
-        local etaStr = kt.etaSeconds > 0 and (" • " .. FormatETA(kt.etaSeconds)) or ""
-        self.hudElements.footer:SetText(string.format("|cFFD700⟳|r Sweeping Kiosks (%d/%d wk)%s • Click Sweep to Stop",
+        local etaStr = kt.etaSeconds > 0 and (" | " .. FormatETA(kt.etaSeconds)) or ""
+        self.hudElements.footer:SetText(string.format("|cFFD700~|r Sweeping Kiosks (%d/%d wk)%s | Click Sweep to Stop",
             kt.weekCount, totalDir, etaStr))
     elseif pendingEvents > 0 then
         local etaStr = FormatETA(timeLeft)
-        self.hudElements.footer:SetText(string.format("|cFFCC00●|r Catching Up %s • /fissal", etaStr))
+        self.hudElements.footer:SetText(string.format("|cFFCC00*|r Catching Up %s | /fissal", etaStr))
     else
-        local statusDot = isListening and "|c00FF00●|r" or "|cFF9900●|r"
+        local statusDot = isListening and "|c00FF00*|r" or "|cFF9900*|r"
         local statusText = isListening and "Courier Ready" or "Waiting on History"
-        self.hudElements.footer:SetText(string.format("%s %s • LibHistoire: Auto • /fissal", statusDot, statusText))
+        self.hudElements.footer:SetText(string.format("%s %s | LibHistoire: Auto | /fissal", statusDot, statusText))
     end
 end
 
@@ -1460,7 +1460,7 @@ function FR:CreateHistorySyncDock()
     closeBtn:SetFont("ZoFontGameBold")
     closeBtn:SetNormalFontColor(0.65, 0.65, 0.65, 1)
     closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-    closeBtn:SetText("×")
+    closeBtn:SetText("X")
     closeBtn:SetHandler("OnClicked", function()
         if self.savedVars and self.savedVars.settings then
             self.savedVars.settings.showHistorySyncDock = false
@@ -1507,7 +1507,7 @@ function FR:CreateHistorySyncDock()
     cdLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     cdLbl:SetFont("ZoFontGameSmall")
     cdLbl:SetColor(0.76, 0.78, 0.82, 1)
-    cdLbl:SetText("Manual (~2s): Ready  •  Auto (4m): --")
+    cdLbl:SetText("Manual (~2s): Ready  |  Auto (4m): --")
     dock.cdLbl = cdLbl
 
     local div2 = wm:CreateControl("$(parent)_Div2", dock, CT_TEXTURE)
@@ -1562,7 +1562,7 @@ function FR:CreateHistorySyncDock()
                     or (c.inFlight and "|c00FFCCIn-Flight (Receiving...)|r"
                     or (c.pending and "|cFFD700Queued for ZOS Auto Slot|r" or "|cFF9900Unlinked|r"))
                 SetTooltipText(InformationTooltip, string.format(
-                    "|cFF9900%s — %s|r\nStatus: %s\n\n|c00FFCCClick:|r Jump Guild History window here cleanly.\nThen press |c59E08A[E] (Show More)|r or click the left category tab to pull at ~2s human speed!",
+                    "|cFF9900%s - %s|r\nStatus: %s\n\n|c00FFCCClick:|r Jump Guild History window here cleanly.\nThen press |c59E08A[E] (Show More)|r or click the left category tab to pull at ~2s human speed!",
                     c.guildName, c.catLabel, statusStr))
             end
         end)
@@ -1678,7 +1678,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
     local manualRemMs = self._lastManualHistoryResponseMs and math.max(0, minManualMs - (nowMs - self._lastManualHistoryResponseMs)) or 0
     local manualTxt = (manualRemMs > 100)
         and string.format("|cFFD700Cooling %.1fs|r", manualRemMs / 1000)
-        or "|c59E08A● Ready (~2s)|r"
+        or "|c59E08A[OK] Ready (~2s)|r"
     local autoEta = self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
     local autoTxt
     if allLinked then
@@ -1690,12 +1690,12 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
     else
         autoTxt = "|cFFD700Server CD|r"
     end
-    dock.cdLbl:SetText(string.format("Manual: %s  •  Auto (4m): %s", manualTxt, autoTxt))
+    dock.cdLbl:SetText(string.format("Manual: %s  |  Auto (4m): %s", manualTxt, autoTxt))
 
     -- Context-aware 1-line next-action guide (100% ESO ZoFont-safe glyphs + Page > 1 guidance)
     local curPage = (GUILD_HISTORY_KEYBOARD and tonumber(GUILD_HISTORY_KEYBOARD.currentPage)) or 1
     if allLinked then
-        dock.guideLbl:SetText(string.format("|c59E08A● All %d/%d channels 100%% linked!|r", linkedCount, total))
+        dock.guideLbl:SetText(string.format("|c59E08A[OK] All %d/%d channels 100%% linked!|r", linkedCount, total))
     elseif viewingRow and not viewingRow.linked then
         local okShowMore, canShowMore = false, false
         if GUILD_HISTORY_KEYBOARD and GUILD_HISTORY_KEYBOARD.CanShowMore then
@@ -1703,7 +1703,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
         end
         canShowMore = okShowMore and (canShowMore == true)
         if viewingRow.inFlight or viewingRow.processing then
-            dock.guideLbl:SetText("|c00FFCC● Receiving chunk for " .. viewingRow.shortTag .. " " .. viewingRow.catLabel .. "...|r")
+            dock.guideLbl:SetText("|c00FFCC* Receiving chunk for " .. viewingRow.shortTag .. " " .. viewingRow.catLabel .. "...|r")
         elseif canShowMore then
             dock.guideLbl:SetText("|c59E08A>> Press [E] (Show More) now (~2s)!|r")
         elseif curPage > 1 then
@@ -1717,7 +1717,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
         dock.guideLbl:SetText("|c888888Waiting for LibHistoire...|r")
     end
 
-    -- Render ordered channel rows (100% ESO ZoFont-safe glyphs — zero missing unicode boxes)
+    -- Render ordered channel rows (pure ASCII ZoFont-safe glyphs - zero missing unicode boxes)
     local nowTs = GetTimeStamp()
     local shownRows = math.min(total, HISTORY_DOCK_MAX_ROWS)
     for i = 1, HISTORY_DOCK_MAX_ROWS do
@@ -1731,13 +1731,13 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
 
             local iconTxt
             if data.linked then
-                iconTxt = "|c59E08A●|r"
+                iconTxt = "|c59E08A[OK]|r"
             elseif data.inFlight or data.processing then
                 iconTxt = "|c00FFCC>>|r"
             elseif isNextTarget then
                 iconTxt = "|cFFD700>>|r"
             else
-                iconTxt = "|cFF9900●|r"
+                iconTxt = "|cFF9900[-]|r"
             end
 
             local tag = tostring(data.shortTag or "Guild"):gsub("%s+$", "")
@@ -1854,7 +1854,7 @@ function FR:CreateBumperUI()
     closeBtn:SetFont("ZoFontGameBold")
     closeBtn:SetNormalFontColor(0.6, 0.6, 0.6, 1)
     closeBtn:SetMouseOverFontColor(1, 0.3, 0.3, 1)
-    closeBtn:SetText("×")
+    closeBtn:SetText("X")
     closeBtn:SetHandler("OnClicked", function()
         if self.isBumping or self.isWaitingForLibHistoireReload then
             self:CancelBump("closed by user")
@@ -2149,7 +2149,7 @@ function FR:CreateBumperUI()
     end)
     bumper:SetHandler("OnMouseEnter", function(ctrl)
         InitializeTooltip(InformationTooltip, ctrl, BOTTOM, 0, 4)
-        SetTooltipText(InformationTooltip, "Drag to move • Right-click for debug options.")
+        SetTooltipText(InformationTooltip, "Drag to move | Right-click for debug options.")
     end)
     bumper:SetHandler("OnMouseExit", function()
         ClearTooltip(InformationTooltip)
@@ -2228,10 +2228,10 @@ function FR:UpdateBumperUI(customStatus)
             local isSelected = self:IsGuildBumpSelected(gId)
             if isSelected then
                 -- H5: filled amber square for selected guild
-                rowData.checkBtn:SetText("|cFFB347■|r")
+                rowData.checkBtn:SetText("|cFFB347[X]|r")
             else
                 -- H5: hollow square for unselected guild
-                rowData.checkBtn:SetText("|c555555□|r")
+                rowData.checkBtn:SetText("|c555555[ ]|r")
             end
 
             if kioskName and kioskName ~= "" then
@@ -2305,12 +2305,12 @@ function FR:UpdateBumperUI(customStatus)
 
     if self.bumperAutoReloadCheck then
         if isAutoReload then
-            self.bumperAutoReloadCheck:SetText("|c59E08A■|r")
+            self.bumperAutoReloadCheck:SetText("|c59E08A[X]|r")
             if self.bumperAutoReloadLbl then
                 self.bumperAutoReloadLbl:SetText("|cFFFFFFAuto-Reload UI after bump|r")
             end
         else
-            self.bumperAutoReloadCheck:SetText("|c555555□|r")
+            self.bumperAutoReloadCheck:SetText("|c555555[ ]|r")
             if self.bumperAutoReloadLbl then
                 self.bumperAutoReloadLbl:SetText("|c888888Auto-Reload UI after bump|r")
             end
@@ -2319,17 +2319,17 @@ function FR:UpdateBumperUI(customStatus)
 
     if self.bumperWaitLHCheck then
         if not isAutoReload then
-            self.bumperWaitLHCheck:SetText("|c333333□|r")
+            self.bumperWaitLHCheck:SetText("|c333333[ ]|r")
             if self.bumperWaitLHLbl then
                 self.bumperWaitLHLbl:SetText("|c555555Wait for LibHistoire requests|r")
             end
         elseif isWaitLH then
-            self.bumperWaitLHCheck:SetText("|c00FFCC■|r")
+            self.bumperWaitLHCheck:SetText("|c00FFCC[X]|r")
             if self.bumperWaitLHLbl then
                 self.bumperWaitLHLbl:SetText("|c00FFCCWait for LibHistoire requests|r")
             end
         else
-            self.bumperWaitLHCheck:SetText("|c555555□|r")
+            self.bumperWaitLHCheck:SetText("|c555555[ ]|r")
             if self.bumperWaitLHLbl then
                 self.bumperWaitLHLbl:SetText("|c888888Wait for LibHistoire requests|r")
             end
@@ -2339,12 +2339,12 @@ function FR:UpdateBumperUI(customStatus)
     local isBorderless = (not self.savedVars or not self.savedVars.settings or self.savedVars.settings.bumperBorderlessMode ~= false)
     if self.bumperBorderlessCheck then
         if isBorderless then
-            self.bumperBorderlessCheck:SetText("|c00FFCC■|r")
+            self.bumperBorderlessCheck:SetText("|c00FFCC[X]|r")
             if self.bumperBorderlessLbl then
                 self.bumperBorderlessLbl:SetText("|c00FFCCAlt-Tab Safe Mode (UI Lock + Borderless)|r")
             end
         else
-            self.bumperBorderlessCheck:SetText("|c555555□|r")
+            self.bumperBorderlessCheck:SetText("|c555555[ ]|r")
             if self.bumperBorderlessLbl then
                 self.bumperBorderlessLbl:SetText("|c888888Alt-Tab Safe Mode (UI Lock + Borderless)|r")
             end

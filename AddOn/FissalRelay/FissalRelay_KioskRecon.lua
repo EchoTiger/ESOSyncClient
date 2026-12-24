@@ -1344,7 +1344,7 @@ end
 function FR:PrintPostFlipVacancyReport()
     local sum = self:GetCurrentWeekVacancySummary()
     self.PrintChat(string.format(
-        "|cFF9900=== Post-Flip Empty Kiosk Intel ===|r Total Confirmed Empty: |cFFD700%d|r  •  Still Open: |c59E08A%d|r  •  Claimed Later: |c00FFCC%d|r",
+        "|cFF9900=== Post-Flip Empty Kiosk Intel ===|r Total Confirmed Empty: |cFFD700%d|r  |  Still Open: |c59E08A%d|r  |  Claimed Later: |c00FFCC%d|r",
         sum.totalLogged, sum.openNowCount, sum.claimedCount
     ))
     if #sum.records == 0 then
@@ -1358,7 +1358,7 @@ function FR:PrintPostFlipVacancyReport()
                 and string.format(" [lost prior stall %s, %s]", r.displacedFromTrader, r.displacedFromCity or "?")
                 or ""
             self.PrintChat(string.format(
-                "  |cFF9900⚑ CLAIMED:|r |cFFFFFF%s|r (%s, %s) -> |c00FFCC%s|r after %s open |cFFAA33(lost Tuesday bids%s)|r",
+                "  |cFF9900[F] CLAIMED:|r |cFFFFFF%s|r (%s, %s) -> |c00FFCC%s|r after %s open |cFFAA33(lost Tuesday bids%s)|r",
                 r.trader or "?", r.city or "?", r.zone or "?", r.claimedByGuildName or "Guild",
                 FormatVacancyDurationShort(r.vacancyDurationSec), dispTxt
             ))
@@ -1367,7 +1367,7 @@ function FR:PrintPostFlipVacancyReport()
                 and string.format(" (Prior: %s)", r.priorGuildName)
                 or ""
             self.PrintChat(string.format(
-                "  |c59E08A★ OPEN NOW:|r |cFFD700%s|r in |c00FFCC%s|r (%s)%s",
+                "  |c59E08A* OPEN NOW:|r |cFFD700%s|r in |c00FFCC%s|r (%s)%s",
                 r.trader or "?", r.city or "?", r.zone or "?", priorTxt
             ))
         end
@@ -1566,7 +1566,7 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
             and string.format(" (displaced from %s, %s)", postFlipClaimRec.displacedFromTrader, postFlipClaimRec.displacedFromCity or "?")
             or ""
         self.PrintChat(string.format(
-            "|cFF9900★ POST-FLIP CLAIM DETECTED [%s]:|r |c00FFCC%s|r took confirmed-empty |cFFD700%s|r in %s after %s open — |cFFAA33confirms %s LOST their Tuesday auction bid(s)%s!|r",
+            "|cFF9900* POST-FLIP CLAIM DETECTED [%s]:|r |c00FFCC%s|r took confirmed-empty |cFFD700%s|r in %s after %s open - |cFFAA33confirms %s LOST their Tuesday auction bid(s)%s!|r",
             baseSourceTag,
             guildName,
             resolved.trader,
@@ -1685,7 +1685,7 @@ local function WarnUnmappedTraderOnce(self, unitName)
     local key = string.lower(clean)
     if not self._warnedUnmappedTraders[key] then
         self._warnedUnmappedTraders[key] = true
-        self.PrintChat(string.format("|cFFAA00Recon Notice:|r Unmapped trader NPC |cFFFFFF%s|r — please report to Fissal to alias it!", clean))
+        self.PrintChat(string.format("|cFFAA00Recon Notice:|r Unmapped trader NPC |cFFFFFF%s|r - please report to Fissal to alias it!", clean))
     end
 end
 
@@ -2963,7 +2963,7 @@ function FR:StartKioskSweep(opts)
             local phaseStr = (st.phase == "guild_finder")
                 and string.format("Phase 1/2 (Guild Finder Pass %d/%d: %s)", st.passIndex or 0, st.totalPasses or 13, st.currentPassLabel or "")
                 or string.format("Phase 2/2 (Probing Guild IDs %d/%d)", st.probeIndex or 0, st.totalProbes or 0)
-            self.PrintChat(string.format("Tamriel Kiosk Sweep is actively running: %s — %s kiosks harvested so far (%s/%d week total). Click again to stop.",
+            self.PrintChat(string.format("Tamriel Kiosk Sweep is actively running: %s - %s kiosks harvested so far (%s/%d week total). Click again to stop.",
                 self.ColorText(phaseStr, "FFD700"),
                 self.ColorText(tostring(st.kiosksHarvested or 0), "00FFCC"),
                 self.ColorText(tostring(self:GetCurrentWeekKioskCount()), "59E08A"),
@@ -3027,7 +3027,7 @@ function FR:StartKioskSweep(opts)
             local curWeekStart = self:GetTuesdayTradeWeek(GetTimeStamp())
             if curWeekStart and curWeekStart > 0 and self._sessionLoadedAt < curWeekStart and not self._warnedPreResetReload then
                 self._warnedPreResetReload = true
-                self.PrintChat("|cFFAA00Reset Tip:|r You logged in before the Tuesday trader flip — run |cFFD700/reloadui|r once so ESO clears its pre-flip guild attribute cache before sweeping!")
+                self.PrintChat("|cFFAA00Reset Tip:|r You logged in before the Tuesday trader flip - run |cFFD700/reloadui|r once so ESO clears its pre-flip guild attribute cache before sweeping!")
             end
         end
         self.PrintChat(string.format("Initiating Polite Tamriel Kiosk Sweep (%d Guild Finder passes @ 3.2s pacing + capped %d-guild priority probe batch)... Watch live progress on the Fissal Relay HUD!",

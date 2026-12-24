@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.4.2"
+FR.version = "2.4.3"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -1340,22 +1340,44 @@ function FR:PruneExpiredData(isManual)
     if self.savedVars.staff and type(self.savedVars.staff.rosterEvents) == "table" then
         local rosterCutoff = now - (ROSTER_EVENT_RETENTION_DAYS * 86400)
         local prunedRosterEv = 0
-        local remainingEvents = {}
+        local survivorCount = 0
         for id, ev in pairs(self.savedVars.staff.rosterEvents) do
             local ts = tonumber(ev and (ev.ts or ev.timestamp)) or 0
-            if ts > 0 and ts < rosterCutoff then
+            if ts <= 0 or ts < rosterCutoff then
                 self.savedVars.staff.rosterEvents[id] = nil
                 prunedRosterEv = prunedRosterEv + 1
             else
-                remainingEvents[#remainingEvents + 1] = { id = id, ts = ts }
+                survivorCount = survivorCount + 1
             end
         end
-        if #remainingEvents > ROSTER_EVENT_MAX_RECORDS then
-            table.sort(remainingEvents, function(a, b) return a.ts < b.ts end)
-            local excess = #remainingEvents - ROSTER_EVENT_MAX_RECORDS
-            for i = 1, excess do
-                self.savedVars.staff.rosterEvents[remainingEvents[i].id] = nil
+        if survivorCount > ROSTER_EVENT_MAX_RECORDS then
+            local excess = survivorCount - ROSTER_EVENT_MAX_RECORDS
+            local lowPrioEvents = {}
+            for id, ev in pairs(self.savedVars.staff.rosterEvents) do
+                local kind = ev and ev.kind
+                if kind == "promote" or kind == "demote" or kind == "app_decline" then
+                    local ts = tonumber(ev and (ev.ts or ev.timestamp)) or 0
+                    lowPrioEvents[#lowPrioEvents + 1] = { id = id, ts = ts }
+                end
+            end
+            table.sort(lowPrioEvents, function(a, b) return a.ts < b.ts end)
+            local evictLow = math.min(excess, #lowPrioEvents)
+            for i = 1, evictLow do
+                self.savedVars.staff.rosterEvents[lowPrioEvents[i].id] = nil
                 prunedRosterEv = prunedRosterEv + 1
+            end
+            excess = excess - evictLow
+            if excess > 0 then
+                local lifecycleEvents = {}
+                for id, ev in pairs(self.savedVars.staff.rosterEvents) do
+                    local ts = tonumber(ev and (ev.ts or ev.timestamp)) or 0
+                    lifecycleEvents[#lifecycleEvents + 1] = { id = id, ts = ts }
+                end
+                table.sort(lifecycleEvents, function(a, b) return a.ts < b.ts end)
+                for i = 1, math.min(excess, #lifecycleEvents) do
+                    self.savedVars.staff.rosterEvents[lifecycleEvents[i].id] = nil
+                    prunedRosterEv = prunedRosterEv + 1
+                end
             end
         end
         if prunedRosterEv > 0 then
@@ -1927,7 +1949,7 @@ function FR:GetRedfurDuesRule(guildId)
             minGold = 0,
             raffleCountsAsSale = true,
             raffleGoldThreshold = 1000,
-            description = "≥1 sale OR ≥1,000g bank deposit within 10 days"
+            description = ">=1 sale OR >=1,000g bank deposit within 10 days"
         }
     elseif string.find(gName, "caravan") then
         return {
@@ -1938,7 +1960,7 @@ function FR:GetRedfurDuesRule(guildId)
             minGold = 0,
             raffleCountsAsSale = false,
             raffleGoldThreshold = 0,
-            description = "≥1 sale within 15 days"
+            description = ">=1 sale within 15 days"
         }
     elseif string.find(gName, "dealer") then
         return {
@@ -1949,7 +1971,7 @@ function FR:GetRedfurDuesRule(guildId)
             minGold = 25000,
             raffleCountsAsSale = false,
             raffleGoldThreshold = 25000,
-            description = "salesGold + bank deposits ≥ 25,000g within 10 days"
+            description = "salesGold + bank deposits >= 25,000g within 10 days"
         }
     else
         return {
@@ -1960,7 +1982,7 @@ function FR:GetRedfurDuesRule(guildId)
             minGold = 0,
             raffleCountsAsSale = true,
             raffleGoldThreshold = 1000,
-            description = "≥1 sale OR ≥1,000g deposit within 14 days"
+            description = ">=1 sale OR >=1,000g deposit within 14 days"
         }
     end
 end
@@ -3301,7 +3323,7 @@ function FR:EnsureBumpLockDialogRegistered()
     if self._bumpLockDialogRegistered or not ZO_Dialogs_RegisterCustomDialog then return end
     self._bumpLockDialogRegistered = true
     ZO_Dialogs_RegisterCustomDialog(BUMP_LOCK_DIALOG_NAME, {
-        title = { text = "Fissal TTC Bumper — Alt-Tab Safe Lock" },
+        title = { text = "Fissal TTC Bumper - Alt-Tab Safe Lock" },
         mainText = { text = "<<1>>" },
         canQueue = false,
         mustChoose = true,
@@ -3324,7 +3346,7 @@ function FR:ShowBumpLockDialog(statusLine)
     end
     if not ZO_Dialogs_ShowDialog then return end
     self:EnsureBumpLockDialogRegistered()
-    local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan — watch progress above.)|r",
+    local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan - watch progress above.)|r",
         tostring(statusLine or "Preparing guild store bump..."))
     if ZO_Dialogs_IsShowing and ZO_Dialogs_IsShowing(BUMP_LOCK_DIALOG_NAME) then
         self:UpdateBumpLockDialog(statusLine)
@@ -3341,7 +3363,7 @@ function FR:UpdateBumpLockDialog(statusLine)
     if not dialog then return end
     local textCtrl = dialog.GetNamedChild and (dialog:GetNamedChild("Text") or dialog:GetNamedChild("MainText")) or nil
     if textCtrl and textCtrl.SetText then
-        local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan — watch progress above.)|r",
+        local msg = string.format("%s\n\n|c00FFCCAlt-Tab Safe Lock is active:|r pressing Alt+Tab will NOT close the Guild Store.\n|cAAAAAA(Store UI won't visibly update during scan - watch progress above.)|r",
             tostring(statusLine or "Scanning guild store..."))
         textCtrl:SetText(msg)
     end
@@ -3454,7 +3476,7 @@ function FR:OnBumperTick()
                 -- Move to next guild if 3 retries on the same page timed out
                 local entry = self.bumpQueue and self.bumpQueue[self.currentBumpIndex]
                 local gName = entry and entry.name or "Guild"
-                PrintChat(string.format("✓ %s bumped (%d items).", ColorText(gName, "00FFCC"), self.bumpItemsScannedInGuild or 0))
+                PrintChat(string.format("[OK] %s bumped (%d items).", ColorText(gName, "00FFCC"), self.bumpItemsScannedInGuild or 0))
                 self.currentBumpIndex = self.currentBumpIndex + 1
                 self.bumpStepState = "next_guild_delay"
                 self.bumpNextActionMs = nowMs + 1000
@@ -3601,7 +3623,7 @@ function FR:TriggerBumperAutoReload()
                 combatWarned = true
                 PrintChat("|cFF9900In combat:|r Deferring TTC auto-reload until combat ends (click Cancel to abort)...")
                 if self.UpdateBumperUI then
-                    self:UpdateBumperUI("|cFF9900In combat — reload deferred...|r")
+                    self:UpdateBumperUI("|cFF9900In combat - reload deferred...|r")
                 end
             end
             zo_callLater(DoReload, 2000)
@@ -3669,7 +3691,7 @@ function FR:TriggerBumperAutoReload()
             if self.UpdateBumperUI then
                 self:UpdateBumperUI(string.format("|cFF9900Waiting for LibHistoire (%ds elapsed)...|r", elapsed))
             end
-            self:UpdateBumpLockDialog(string.format("Bump complete — waiting for LibHistoire (%ds elapsed)...", elapsed))
+            self:UpdateBumpLockDialog(string.format("Bump complete - waiting for LibHistoire (%ds elapsed)...", elapsed))
             zo_callLater(CheckLHPoll, 1500)
         end
     end
@@ -3700,7 +3722,7 @@ function FR:StepNextBumpGuild()
 
         local isAutoReload = self.savedVars and self.savedVars.settings and self.savedVars.settings.bumperAutoReload
         if isAutoReload then
-            self:UpdateBumpLockDialog("All guilds bumped — preparing safe UI reload...")
+            self:UpdateBumpLockDialog("All guilds bumped - preparing safe UI reload...")
             self:TriggerBumperAutoReload()
         else
             self:HideBumpLockDialog()
@@ -3760,7 +3782,7 @@ function FR:OnTradingHouseSearchResultsForBump()
             self:UpdateBumperUI(string.format("Bumping %s: Page %d (%d items)...",
                 guildName, currentPage + 1, self.bumpItemsScannedInGuild))
         end
-        self:UpdateBumpLockDialog(string.format("[%d/%d] Bumping %s — Page %d (%d items scanned, %d total)",
+        self:UpdateBumpLockDialog(string.format("[%d/%d] Bumping %s - Page %d (%d items scanned, %d total)",
             self.currentBumpIndex, #self.bumpQueue, guildName, currentPage + 1,
             self.bumpItemsScannedInGuild, self.bumpTotalItemsScanned))
 
@@ -3768,14 +3790,14 @@ function FR:OnTradingHouseSearchResultsForBump()
             self.bumpCurrentPage = currentPage + 1
             self:ExecuteBumpPage()
         else
-            PrintChat(string.format("✓ %s bumped (%d items).", ColorText(guildName, "00FFCC"), self.bumpItemsScannedInGuild))
+            PrintChat(string.format("[OK] %s bumped (%d items).", ColorText(guildName, "00FFCC"), self.bumpItemsScannedInGuild))
             self.currentBumpIndex = self.currentBumpIndex + 1
             local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
             self.bumpStepState = "next_guild_delay"
             self.bumpNextActionMs = nowMs + 1000
         end
     else
-        PrintChat(string.format("✓ %s bumped (%d items).", ColorText(guildName, "00FFCC"), self.bumpItemsScannedInGuild))
+        PrintChat(string.format("[OK] %s bumped (%d items).", ColorText(guildName, "00FFCC"), self.bumpItemsScannedInGuild))
         self.currentBumpIndex = self.currentBumpIndex + 1
         local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
         self.bumpStepState = "next_guild_delay"
@@ -4429,7 +4451,7 @@ function FR:UpdateGuildMotDRaffle(guildIndexOrId, dryRun, lookbackDays, ticketPr
         end
 
         SetGuildMotD(guildId, preview.updatedMotD)
-        PrintChat(string.format("✓ |c00FF00MotD Raffle Updated for %s!|r Pot: %s gold (%s tickets, %s entrants, %s deposits) [|c%s%d/%d chars|r].",
+        PrintChat(string.format("[OK] |c00FF00MotD Raffle Updated for %s!|r Pot: %s gold (%s tickets, %s entrants, %s deposits) [|c%s%d/%d chars|r].",
             ColorText(guildName, "00FFCC"), ColorText(preview.goldStr, "FFD700"), preview.ticketsStr, preview.entrantsStr, preview.entriesStr, charColor, charCount, MAX_MOTD_CHARS))
         PlayFissalSound()
         return true
@@ -4457,15 +4479,19 @@ function FR:HandleSlashCommand(arg)
     elseif cmd == "help" then
         PrintChat("=== Fissal Relay Prime: Command Console & Artificer ===")
         PrintChat("/fissal (or /fr)           - Open the Master Command Console.")
-        PrintChat("/fissal motd               - Open MotD Broadcast Studio with live tokens.")
-        PrintChat("/fissal audit              - Open Inactivity & Dues Auditor table.")
-        PrintChat("/fissal bids               - Open Kiosk Recon & Bids Vault.")
+        PrintChat("/fissal motd [preview/update g d] - MotD Broadcast Studio (or preview/push raffle block).")
+        PrintChat("/fissal audit [guildIdx] [days] - Open Inactivity & Dues Auditor (or print chat report).")
+        PrintChat("/fissal dues [guildIdx] [days]   - Audit guild bank deposit dues (alias: /fr bank).")
+        PrintChat("/fissal ranks [args]             - Open Auto-Ranks & Auto-Welcome (alias: /ar).")
+        PrintChat("/fissal scout (or /fr kiosks)    - Open Kiosk Recon tab (add arg to list in chat).")
+        PrintChat("/fissal bids [arg]               - Open Kiosk Recon & Bids Vault (add arg to list in chat).")
         PrintChat("/fissal bidplan (or /fr bidtrail) - Open In-Game Bid Planner & Auto-Bid Navigator.")
         PrintChat("/fissal bidnav [port]       - Activate Bid Trail HUD (optional auto-port to next stop).")
         PrintChat("/fissal bidimport          - Open FBP1/Markdown/CSV Bid Plan import modal.")
         PrintChat("/fissal bidtemplates (or /fr bidexport) - Save/Load Bid Templates & export Discord Markdown.")
         PrintChat("/fissal loadbids           - Load synced FissalRelay_BidPlan.lua manifest.")
         PrintChat("/fissal traders (or /fr zonenav)  - Quick-Nav 3D trail to current zone's Town / Overland / Outlaw traders.")
+        PrintChat("/fissal autoclear [on/off] - Toggle Zone Nav auto-clear on arrival.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
         PrintChat("/fissal probe              - Run Guild ID probe pass only (no Guild Finder sweep).")
         PrintChat("/fissal navlearn           - Toggle Nav3D Mapping Mode (Visit #1 coords & corridor learning).")
@@ -4473,11 +4499,15 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal navclear [all]     - Clear learned Nav3D corridors for current hub or all hubs.")
         PrintChat("/fissal navstats           - Show learned & baked Nav3D corridor counts.")
         PrintChat("/fissal speedrun (or /fr flip) - Open Flip Speedrun checklist (or '/fr port' for next stop).")
-        PrintChat("/fissal vacant (or /fr empty)  - Report confirmed post-flip empty stalls & guilds that claimed them.")
-        PrintChat("/fissal raffle             - Open Raffle Mail Assistant (docked to mail).")
+        PrintChat("/fissal speedrunhud (or /fr wayfinder) - Toggle Wayfinder / Speedrun HUD.")
+        PrintChat("/fissal vacant [ui] (or /fr empty) - Report post-flip empty stalls (optional 'ui' filter).")
+        PrintChat("/fissal raffle [sub]       - Raffle Mail Assistant; sub: allow/disallow/void/unvoid/status.")
+        PrintChat("/fissal tickets            - Show your raffle ticket counts & win odds.")
         PrintChat("/fissal ui (or /fissal hud) - Toggle floating Fissal status meter HUD.")
         PrintChat("/fissal bump (or /fissal ttc) - Open TTC guild bumper.")
         PrintChat("/fissal sync                - Align history queue, scan kiosks, and snap rosters.")
+        PrintChat("/fissal turbo (or /fr pump) - Manually pump LibHistoire queue.")
+        PrintChat("/fissal roster              - Capture guild roster snapshot for courier sync.")
         PrintChat("/fissal fastsync (or /fr sprint) - Open Guild History with Fissal's ~2s Fast-Sync Sprint dock.")
         PrintChat("/fissal status              - Check active relay listeners and stored records.")
         PrintChat("/fissal prune               - Purge sales older than history depth days.")
@@ -4609,7 +4639,7 @@ function FR:HandleSlashCommand(arg)
             end
         end
 
-        PrintChat(string.format("Relay Status: %s Sales • %s Kiosks • %s Bids • %s Rosters • %s Bank Deposits (%d Traders, %d Banks Monitored)",
+        PrintChat(string.format("Relay Status: %s Sales | %s Kiosks | %s Bids | %s Rosters | %s Bank Deposits (%d Traders, %d Banks Monitored)",
             ColorText(ZO_LocalizeDecimalNumber(saleCount), "00FFCC"),
             ColorText(tostring(kioskCount), "00FF00"),
             ColorText(tostring(bidCount), "FFD700"),
@@ -4635,7 +4665,7 @@ function FR:HandleSlashCommand(arg)
             local showMax = math.min(#list, 6)
             for i = 1, showMax do
                 local k = list[i]
-                df("  • %s (%s, %s) -> %s", ColorText(k.trader, "FFFFFF"), k.city or "?", k.zone or "?", ColorText(k.guildName, "00FFCC"))
+                df("  - %s (%s, %s) -> %s", ColorText(k.trader, "FFFFFF"), k.city or "?", k.zone or "?", ColorText(k.guildName, "00FFCC"))
             end
             if #list > showMax then
                 df("  ...and %d more scouted kiosks.", #list - showMax)
@@ -4659,7 +4689,7 @@ function FR:HandleSlashCommand(arg)
             for i = 1, showMax do
                 local b = list[i]
                 local statusColor = (b.status == "Won" or b.status == "Direct Purchase (Won)") and "00FF00" or (b.status == "Refunded (Lost)" and "FF5555" or "FFD700")
-                df("  • [%s] %s: %s gold by %s -> %s (%s)",
+                df("  - [%s] %s: %s gold by %s -> %s (%s)",
                     ColorText(b.guildName or "Guild", "00FFCC"),
                     ColorText(b.kioskName or "Kiosk", "FFFFFF"),
                     ColorText(ZO_LocalizeDecimalNumber(b.amount or 0), "FFD700"),
@@ -4687,7 +4717,7 @@ function FR:HandleSlashCommand(arg)
                 if res.hasEntered then
                     totalMyTickets = totalMyTickets + res.tickets
                     local srcBadge = res.isLive and "|c59E08A[Live Bank]|r" or "|c00FFCC[Sealed Ledger]|r"
-                    df("  • [%s] %s: |c00FFCC%s tickets|r (%s gold) — |c59E08A%.1f%% win odds|r %s",
+                    df("  - [%s] %s: |c00FFCC%s tickets|r (%s gold) - |c59E08A%.1f%% win odds|r %s",
                         ColorText(gName, "00FFCC"),
                         ColorText(myName, "FFFFFF"),
                         ZO_LocalizeDecimalNumber(res.tickets),
@@ -4695,7 +4725,7 @@ function FR:HandleSlashCommand(arg)
                         res.odds,
                         srcBadge)
                 else
-                    df("  • [%s] No tickets entered yet this cycle. (1,000g = 1 ticket)", ColorText(gName, "888888"))
+                    df("  - [%s] No tickets entered yet this cycle. (1,000g = 1 ticket)", ColorText(gName, "888888"))
                 end
             end
         end
@@ -4913,7 +4943,7 @@ function FR:HandleSlashCommand(arg)
         if self.GetNavCorridorStats then
             local st = self:GetNavCorridorStats()
             PrintChat(string.format(
-                "|c00FFCCNav3D v2 Corridors:|r Learned: |c59E08A%d path(s)|r across |cFFD700%d hub(s)|r (%d pts) • Curated Seed: %d path(s) across %d hub(s). Type |c00FFCC/fr exportnav|r to export.",
+                "|c00FFCCNav3D v2 Corridors:|r Learned: |c59E08A%d path(s)|r across |cFFD700%d hub(s)|r (%d pts) | Curated Seed: %d path(s) across %d hub(s). Type |c00FFCC/fr exportnav|r to export.",
                 st.learnedPaths, st.learnedHubs, st.learnedNodes, st.bakedPaths, st.bakedHubs
             ))
         end
@@ -4923,7 +4953,7 @@ function FR:HandleSlashCommand(arg)
         if self.UpdateHUD then self:UpdateHUD() end
         PlayFissalSound()
     else
-        PrintChat(string.format("Unknown command '%s'. Type /fissal for assistance.", cmd))
+        PrintChat(string.format("Unknown command '%s'. Type /fissal help for assistance.", cmd))
     end
 end
 
@@ -4985,7 +5015,7 @@ local function OnTradingHouseResponse(eventCode, responseType, result)
                 FR.bumpNextActionMs = nowMs + math.max(cdMs + 800, 2000)
             else
                 local gName = entry and entry.name or "Guild"
-                PrintChat(string.format("✓ %s bumped (%d items).", ColorText(gName, "00FFCC"), FR.bumpItemsScannedInGuild or 0))
+                PrintChat(string.format("[OK] %s bumped (%d items).", ColorText(gName, "00FFCC"), FR.bumpItemsScannedInGuild or 0))
                 FR.currentBumpIndex = FR.currentBumpIndex + 1
                 FR.bumpStepState = "next_guild_delay"
                 FR.bumpNextActionMs = nowMs + 1000

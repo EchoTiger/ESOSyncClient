@@ -747,6 +747,8 @@ namespace RedfurSync
                 if (!outcome.Ok)
                 {
                     UpdateInstaller.ClearStagedUpdate(stagedPath);
+                    job.ErrorMessage = outcome.Message;
+                    job.Status = UploadStatus.Failed; // staged file is gone; do not leave Apply re-armed
                     if (seq > 0)
                     {
                         var cfg = AppConfig.Instance;

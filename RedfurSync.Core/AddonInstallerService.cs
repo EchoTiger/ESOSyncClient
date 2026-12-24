@@ -44,8 +44,8 @@ namespace RedfurSync
         public const string ClientDirectoryName = "Client";
         public const string InstallFolderName = "FissalRelay";
         public const string TargetExeName = "RedfurSync.exe";
-        public const string LatestAddonVersion = "2.4.2";
-        public const int LatestAddonVersionCode = 24200;
+        public const string LatestAddonVersion = "2.4.3";
+        public const int LatestAddonVersionCode = 24300;
         public static readonly string[] AddonFiles = new[]
         {
             "FissalRelay.txt",
@@ -1292,6 +1292,27 @@ namespace RedfurSync
             return swept;
         }
 
+        /// <summary>
+        /// Copies <paramref name="src"/> next to <paramref name="dst"/> as <c>dst.new</c>, verifies the length,
+        /// then atomically replaces <paramref name="dst"/>. A failure at any point leaves an existing
+        /// <paramref name="dst"/> byte-for-byte untouched and removes the <c>.new</c> file.
+        /// </summary>
+        internal static void CopyExeAtomically(string src, string dst)
+        {
+            string tmp = dst + ".new";
+            try
+            {
+                File.Copy(src, tmp, overwrite: true);
+                if (new FileInfo(tmp).Length != new FileInfo(src).Length)
+                    throw new IOException("Copied executable length does not match the source.");
+                File.Move(tmp, dst, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
         public static void RelocateSelfAndCreateShortcut(string? esoLiveDir, string targetExePath)
         {
             var targetDir = Path.GetDirectoryName(targetExePath);
@@ -1331,7 +1352,7 @@ namespace RedfurSync
 
             if (shouldCopyExe)
             {
-                File.Copy(currentExe, targetExePath, overwrite: true);
+                CopyExeAtomically(currentExe, targetExePath);
             }
 
             // Copy app.ico if in the same folder
@@ -1975,10 +1996,10 @@ namespace RedfurSync
             }
         }
 
-        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.2|r
+        private const string AddonManifestTemplate = @"## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.3|r
 ## Author: Echo & Fissal
-## Version: 2.4.2
-## AddOnVersion: 24200
+## Version: 2.4.3
+## AddOnVersion: 24300
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

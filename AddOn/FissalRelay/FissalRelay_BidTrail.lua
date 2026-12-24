@@ -85,6 +85,11 @@ local function CleanStr(s)
     return s:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
+local function StripEsoMarkup(s)
+    if not s or type(s) ~= "string" then return "" end
+    return (s:gsub("|H%d:.-|h(.-)|h", "%1"):gsub("|t%d+:%d+:[^|]-|t", ""):gsub("|c%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
 local function KioskNamesMatch(a, b)
     if FR.KioskNamesMatch then
         return FR.KioskNamesMatch(a, b)
@@ -125,8 +130,9 @@ FR.FormatBidGoldShort = FormatGoldShort
 
 function FR:ParseGoldAmount(raw)
     if type(raw) == "number" then
+        if raw ~= raw or raw == math.huge or raw == -math.huge or raw <= 0 or raw > 1e11 then return nil end
         local n = math.floor(raw + 0.5)
-        return (n >= 100) and n or nil
+        return (n >= 100 and n <= 1e11) and n or nil
     end
     local s = tostring(raw or ""):lower():gsub(",", ""):gsub("%s+", ""):gsub("gold$", ""):gsub("g$", "")
     if s == "" then return nil end
@@ -139,13 +145,15 @@ function FR:ParseGoldAmount(raw)
         s = s:sub(1, -2)
     end
     local val = tonumber(s)
-    if not val or val <= 0 then return nil end
-    local gold = math.floor((val * mult) + 0.5)
-    if gold < 100 then return nil end
+    if not val or val ~= val or val == math.huge or val == -math.huge or val <= 0 then return nil end
+    local scaled = val * mult
+    if scaled ~= scaled or scaled == math.huge or scaled > 1e11 then return nil end
+    local gold = math.floor(scaled + 0.5)
+    if gold < 100 or gold > 1e11 then return nil end
     return gold
 end
 
-function FR:ResolveBidGuildInfo(rawGuild)
+function FR:ResolveBidGuildInfo(rawGuild, strict)
     local numId = tonumber(rawGuild)
     if numId and numId > 0 then
         local gName = (GetGuildName and GetGuildName(numId)) or nil
@@ -162,6 +170,7 @@ function FR:ResolveBidGuildInfo(rawGuild)
         if gName and gName ~= "" then
             return { guildKey = tostring(numId), guildId = numId, guildName = gName, shortName = gName:sub(1, 9) }
         end
+        if strict then return nil end
     end
 
     local lower = string.lower(CleanStr(tostring(rawGuild or "")))
@@ -176,25 +185,66 @@ function FR:ResolveBidGuildInfo(rawGuild)
                 shortName = m.shortName,
             }
         end
-        if string.find(lower, "post", 1, true) then return self:ResolveBidGuildInfo("post") end
-        if string.find(lower, "caravan", 1, true) then return self:ResolveBidGuildInfo("caravan") end
-        if string.find(lower, "dealer", 1, true) then return self:ResolveBidGuildInfo("dealers") end
+
+        -- Match player's real guilds (exact name, then exact short tag) BEFORE generic keyword checks
+        if GetNumGuilds and GetGuildId and GetGuildName then
+            local realGuilds = {}
+            for i = 1, GetNumGuilds() do
+                local gId = GetGuildId(i)
+                local gName = GetGuildName(gId) or ""
+                if gId and gId > 0 and gName ~= "" then
+                    local gLow = string.lower(CleanStr(gName))
+                    if gLow == lower then
+                        return self:ResolveBidGuildInfo(gId)
+                    end
+                    table.insert(realGuilds, { id = gId, name = gName, low = gLow })
+                end
+            end
+            for _, rg in ipairs(realGuilds) do
+                local shortTag = rg.low:sub(1, 9)
+                for _, meta in pairs(CANONICAL_GUILD_ALIASES) do
+                    if meta.guildId == rg.id then
+                        shortTag = string.lower(meta.shortName)
+                        break
+                    end
+                end
+                if shortTag == lower then
+                    return self:ResolveBidGuildInfo(rg.id)
+                end
+            end
+        end
+
+        if lower:match("%f[%a]post%f[%A]") then return self:ResolveBidGuildInfo("post") end
+        if lower:match("%f[%a]caravan%f[%A]") then return self:ResolveBidGuildInfo("caravan") end
+        if lower:match("%f[%a]dealers?%f[%A]") then return self:ResolveBidGuildInfo("dealers") end
 
         if GetNumGuilds and GetGuildId and GetGuildName then
+            local subMatch = nil
+            local subMatchCount = 0
             for i = 1, GetNumGuilds() do
                 local gId = GetGuildId(i)
                 local gName = GetGuildName(gId) or ""
                 if gName ~= "" and string.find(string.lower(gName), lower, 1, true) then
-                    return {
+                    local hit = {
                         guildKey = tostring(gId),
                         guildId = gId,
                         guildName = gName,
                         shortName = gName:sub(1, 9),
                     }
+                    if not strict then
+                        return hit
+                    end
+                    subMatch = hit
+                    subMatchCount = subMatchCount + 1
                 end
+            end
+            if strict and subMatchCount == 1 then
+                return subMatch
             end
         end
     end
+
+    if strict then return nil end
 
     -- Fallback to first guild with bid permission or Post
     if GetNumGuilds and GetGuildId then
@@ -270,6 +320,8 @@ function FR:EnsureBidTrailState()
         bt.placedKeys = {}
         bt.planLabel = "Custom Bid Plan"
         self._bidTrailTargetKey = nil
+        if self.CancelPendingBidAutoPort then self:CancelPendingBidAutoPort() end
+        if self.HideBidCopilotBanner then self:HideBidCopilotBanner() end
         if hadOldEntries and self.MarkSavedVarsDirty then
             self:MarkSavedVarsDirty("bid_plan_rollover_purge")
         end
@@ -304,7 +356,7 @@ function FR:EnsureBidTrailState()
     return bt, curWeekStart, curWeekEnd
 end
 
-function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStartOverride)
+function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStartOverride, strictGuild)
     if type(raw) ~= "table" then return nil end
     local traderRaw = CleanStr(raw.trader or raw.kioskName or raw.kiosk or "")
     if traderRaw == "" then return nil end
@@ -316,7 +368,11 @@ function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStar
     local zone = string.upper(dirInfo.zone or (resolved and resolved.zone) or raw.zone or "TAMRIEL")
     local isOutlaw = (dirInfo.isOutlaw == true) or (raw.isOutlaw == true)
 
-    local gInfo = self:ResolveBidGuildInfo(raw.guildId or raw.guildKey or raw.guildName or raw.guild)
+    local rawGuildSpec = raw.guildId or raw.guildKey or raw.guildName or raw.guild
+    local gInfo = self:ResolveBidGuildInfo(rawGuildSpec, strictGuild)
+    if not gInfo then
+        return nil, "Unrecognized guild: " .. tostring(rawGuildSpec or "")
+    end
     local amount = self:ParseGoldAmount(raw.amount or raw.bidAmount or raw.bid) or 0
     if amount < 100 then return nil end
 
@@ -438,7 +494,7 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
     if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
 
     if not silent then
-        self.PrintChat(string.format("|cFFD700Fissal Bid Plan Loaded:|r %s — |c00FFCC%d bid stops|r ready! Open |cFF9900/fr bidplan|r or toggle Wayfinder -> Bid Trail.",
+        self.PrintChat(string.format("|cFFD700Fissal Bid Plan Loaded:|r %s - |c00FFCC%d bid stops|r ready! Open |cFF9900/fr bidplan|r or toggle Wayfinder -> Bid Trail.",
             bt.planLabel, #loaded))
     end
     return true, #loaded
@@ -453,17 +509,17 @@ function FR:AddBidPlanEntry(guildSpec, traderName, amountRaw, notes)
         return false, "Enter a valid bid amount (e.g. 250k, 1.25m, or 500000)."
     end
 
-    local norm = self:NormalizeBidPlanEntry({
+    local norm, normErr = self:NormalizeBidPlanEntry({
         guild = guildSpec,
         trader = traderName,
         amount = amount,
         notes = notes or "",
         priority = #bt.entries + 1,
         source = "manual",
-    }, #bt.entries + 1)
+    }, #bt.entries + 1, nil, nil, true)
 
     if not norm then
-        return false, "Could not resolve trader name or guild."
+        return false, normErr or "Could not resolve trader name or guild."
     end
 
     -- Replace existing entry for same guild+trader or append
@@ -583,16 +639,21 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
             if gPart and rest then
                 local tPart, aPart, nPart = rest:match("^([^=]+)=([^@]+)@?(.*)$")
                 if tPart and aPart then
-                    table.insert(lines, { guild = gPart, trader = tPart, amount = aPart, notes = nPart or "" })
+                    table.insert(lines, {
+                        guild = StripEsoMarkup(gPart),
+                        trader = StripEsoMarkup(tPart),
+                        amount = StripEsoMarkup(aPart),
+                        notes = StripEsoMarkup(nPart or ""),
+                    })
                 end
             end
         end
     else
         local function StripMdCell(rawCell)
-            local s = CleanStr(rawCell)
+            local s = CleanStr(StripEsoMarkup(rawCell))
             -- Strip outer Markdown bold/italic/code wrappers (e.g. **Post**, __1.25M__, `Atazha`)
             s = s:gsub("^%*%*(.-)%*%*$", "%1"):gsub("^__(.-)__$", "%1"):gsub("^`(.-)`$", "%1")
-            return CleanStr(s)
+            return (CleanStr(s))
         end
 
         local function SplitPipeCells(str)
@@ -622,7 +683,7 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
         end
 
         for line in string.gmatch(txt, "[^\n]+") do
-            local cleanLine = line:gsub("^%s+", ""):gsub("%s+$", "")
+            local cleanLine = StripEsoMarkup(line:gsub("^%s+", ""):gsub("%s+$", ""))
             local isItalicOrBullet = (cleanLine:sub(1, 1) == "*" and cleanLine:sub(1, 2) ~= "**")
             if cleanLine ~= "" and cleanLine:sub(1, 1) ~= "#" and cleanLine:sub(1, 2) ~= "--"
                 and cleanLine:sub(1, 3) ~= "```" and not isItalicOrBullet
@@ -697,15 +758,17 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
     for _, existing in ipairs(imported) do seen[existing.key] = true end
 
     local addedCount = 0
+    local badGuilds = {}
+    local badGuildSeen = {}
     for i, item in ipairs(lines) do
-        local norm = self:NormalizeBidPlanEntry({
+        local norm, normErr = self:NormalizeBidPlanEntry({
             guild = item.guild,
             trader = item.trader,
             amount = item.amount,
             notes = item.notes,
             priority = #imported + 1,
             source = "import",
-        }, #imported + 1)
+        }, #imported + 1, nil, nil, true)
         if norm then
             if seen[norm.key] then
                 for idx, ex in ipairs(imported) do
@@ -721,11 +784,24 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
                 table.insert(imported, norm)
             end
             addedCount = addedCount + 1
+        elseif normErr then
+            local gLabel = tostring(item.guild or "?")
+            if not badGuildSeen[gLabel] then
+                badGuildSeen[gLabel] = true
+                table.insert(badGuilds, gLabel)
+            end
         end
     end
 
     if addedCount == 0 then
+        if #badGuilds > 0 then
+            return false, "Unrecognized guild(s): " .. table.concat(badGuilds, ", ")
+        end
         return false, "Parsed lines had invalid trader names or gold amounts (< 100g)."
+    end
+
+    if #badGuilds > 0 then
+        self.PrintChat("|cFF5555Import Skipped Unrecognized Guild(s):|r " .. table.concat(badGuilds, ", "))
     end
 
     bt.entries = imported
@@ -945,7 +1021,7 @@ function FR:CollectBidTrailData()
         local isPlaced = (liveMatch ~= nil) or (localMark ~= nil) or manifestPlaced
         local placedSource = liveMatch and ("Live (" .. (liveMatch.bidder or "ESO") .. ")")
             or (manifestPlaced and ("Placed (" .. ((entry.placedBy ~= "" and entry.placedBy) or "Relay") .. ")")
-            or (localMark and (localMark.simulated and "Dry-Run ✓" or (localMark.manual and "Marked Done" or "Co-Pilot ✓")) or nil))
+            or (localMark and (localMark.simulated and "Dry-Run OK" or (localMark.manual and "Marked Done" or "Co-Pilot OK")) or nil))
 
         local hubSpec = {
             hubKey = entry.hubKey,
@@ -1267,7 +1343,7 @@ function FR:ScheduleBidAutoPortToNext(nextStop)
             self._bidAutoPortRemaining = nil
             EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
             if IsUnitInCombat and IsUnitInCombat("player") then
-                self.PrintChat("|cFFAA00Bid Navigator:|r In combat — auto-port paused. Click Port in Wayfinder HUD when clear.")
+                self.PrintChat("|cFFAA00Bid Navigator:|r In combat - auto-port paused. Click Port in Wayfinder HUD when clear.")
                 if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
                 return
             end
@@ -1389,7 +1465,7 @@ function FR:CreateBidCopilotBanner()
     closeBtn:SetFont("ZoFontGameBold")
     closeBtn:SetNormalFontColor(0.7, 0.7, 0.7, 1)
     closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-    closeBtn:SetText("×")
+    closeBtn:SetText("X")
     closeBtn:SetHandler("OnClicked", function()
         ban._activeStop = nil
         ban:SetHidden(true)
@@ -1463,7 +1539,7 @@ function FR:CompleteBidStopAndAdvance(stop, isSimulated)
         self:PlayFissalSound(SOUNDS and SOUNDS.LEVEL_UP)
     end
 
-    local tag = isSimulated and "|c00FFCC[DRY-RUN ✓]|r" or "|c59E08A[BID PLACED ✓]|r"
+    local tag = isSimulated and "|c00FFCC[DRY-RUN OK]|r" or "|c59E08A[BID PLACED OK]|r"
     self.PrintChat(string.format("%s |cFFFFFF%s|r -> |cFFD700%sg|r on |c00FFCC%s|r (%s)",
         tag, stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), stop.trader, stop.city))
 
@@ -1480,7 +1556,7 @@ function FR:CompleteBidStopAndAdvance(stop, isSimulated)
     -- Find next unplaced stop across the plan
     local nextStop = self:GetNextUnplacedBidStop(stop.key)
     if not nextStop then
-        self.PrintChat("|c59E08A★ ALL PLANNED BIDS COMPLETE!|r Every stop on your Bid Trail is checked off.")
+        self.PrintChat("|c59E08A* ALL PLANNED BIDS COMPLETE!|r Every stop on your Bid Trail is checked off.")
         if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
         return
     end
@@ -1505,9 +1581,17 @@ function FR:SubmitPlannedGuildKioskBid(stop)
         return false
     end
 
+    local nowTs = GetTimeStamp and GetTimeStamp() or 0
+    local stopFlipTs = NormalizeTimestampSec(stop.targetFlipTs)
+    if stopFlipTs > 0 and nowTs >= stopFlipTs then
+        self.PrintChat("|cFF5555Blocked Expired Bid Stop:|r This planned bid targeted a Tuesday flip that has already passed.")
+        self:HideBidCopilotBanner()
+        return false
+    end
+
     local settings = (self.savedVars and self.savedVars.settings) or {}
     if settings.bidTrailDryRun == true then
-        self.PrintChat("|c00FFCCDry-Run mode is ON — no live gold bid was submitted.|r")
+        self.PrintChat("|c00FFCCDry-Run mode is ON - no live gold bid was submitted.|r")
         return false
     end
 
@@ -1530,7 +1614,7 @@ function FR:SubmitPlannedGuildKioskBid(stop)
     end
     if activeBids >= maxBids and not existingBidIsOnThisKiosk then
         self:RecordLiveWeeklyBidsMade(stop.guildId, maxBids, true)
-        self.PrintChat(string.format("|cFF5555Guild Full (%d/%d):|r %s has already reached ESO's weekly bid cap — skipping %s!",
+        self.PrintChat(string.format("|cFF5555Guild Full (%d/%d):|r %s has already reached ESO's weekly bid cap - skipping %s!",
             activeBids, maxBids, stop.guildName, stop.trader))
         self:CollectBidTrailData()
         if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
@@ -1548,7 +1632,7 @@ function FR:SubmitPlannedGuildKioskBid(stop)
     end
 
     if not GuildKioskBid then
-        self.PrintChat("|cFFAA00GuildKioskBid API unavailable in this client context — please submit manually in ESO's bid dialog.|r")
+        self.PrintChat("|cFFAA00GuildKioskBid API unavailable in this client context - please submit manually in ESO's bid dialog.|r")
         return false
     end
 
@@ -1595,17 +1679,23 @@ function FR:TryPrefillNativeBidDialog(stop)
         end
 
         local targetNameLower = string.lower(CleanStr(stop.guildName or ""))
-        if combo and combo.GetItems and combo.SelectItem then
+        local hasComboItems = (combo and combo.GetItems and combo.SelectItem) ~= nil
+        local matchedInCombo = false
+        if hasComboItems then
             local items = combo:GetItems() or {}
             for _, item in ipairs(items) do
                 local itemGid = tonumber(item.guildId or item.id or (item.data and item.data.guildId)) or 0
                 local itemName = string.lower(CleanStr(item.name or ""))
                 if (itemGid > 0 and itemGid == stop.guildId)
-                    or (targetNameLower ~= "" and itemName == targetNameLower)
+                    or (itemGid == 0 and targetNameLower ~= "" and itemName == targetNameLower)
                 then
                     combo:SelectItem(item, false)
+                    matchedInCombo = true
                     break
                 end
+            end
+            if not matchedInCombo then
+                return
             end
         elseif win.SetGuildId then
             win:SetGuildId(stop.guildId)
@@ -1613,17 +1703,17 @@ function FR:TryPrefillNativeBidDialog(stop)
 
         -- Strict post-selection verification: NEVER prefill gold if ESO's dialog is pointing at a different guild!
         local activeGid = tonumber(win.guildId) or 0
-        if combo and combo.GetSelectedItemData then
-            local sel = combo:GetSelectedItemData()
-            if sel then
-                selectedGuildName = CleanStr(sel.name or "")
-                local selGid = tonumber(sel.guildId or sel.id or (sel.data and sel.data.guildId)) or 0
-                if selGid > 0 then activeGid = selGid end
-            end
+        local hasSelGetter = (combo and combo.GetSelectedItemData) ~= nil
+        local sel = hasSelGetter and combo:GetSelectedItemData() or nil
+        if sel then
+            selectedGuildName = CleanStr(sel.name or "")
+            local selGid = tonumber(sel.guildId or sel.id or (sel.data and sel.data.guildId)) or 0
+            if selGid > 0 then activeGid = selGid end
         end
 
         local nameMismatch = (selectedGuildName and selectedGuildName ~= "" and targetNameLower ~= "" and string.lower(selectedGuildName) ~= targetNameLower)
-        if not nameMismatch and (activeGid == stop.guildId
+        local selectionValid = (not hasSelGetter) or (sel ~= nil)
+        if selectionValid and not nameMismatch and (activeGid == stop.guildId
             or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower))
         then
             verified = true
@@ -1684,23 +1774,23 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
 
         if isDryRun then
             ban.bg:SetEdgeColor(0.0, 0.90, 0.95, 1.0)
-            ban.titleLbl:SetText(string.format("|c00FFCC✓ EXACT MATCH [DRY-RUN 0g]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned: |cFFD700%sg|r  •  Bank: %s",
+            ban.titleLbl:SetText(string.format("|c00FFCC[OK] EXACT MATCH [DRY-RUN 0g]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Bank: %s",
                 stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
             ban.subLbl:SetText("|c88CCDDPractice mode active (0g spent). Click Simulate Bid to test trail & auto-port!|r")
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
-            ban.actionBtn:SetText("Simulate Bid ✓")
+            ban.actionBtn:SetText("Simulate Bid OK")
         elseif isCappedNow then
             ban.bg:SetEdgeColor(1.0, 0.45, 0.15, 1.0)
-            ban.titleLbl:SetText(string.format("|cFF6633⚠ GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)", activeBids, maxBids, stop.trader, stop.city))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  All %d weekly bid slots are full!", stop.guildName, maxBids))
+            ban.titleLbl:SetText(string.format("|cFF6633[!] GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)", activeBids, maxBids, stop.trader, stop.city))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  |  All %d weekly bid slots are full!", stop.guildName, maxBids))
             ban.subLbl:SetText("|cFFAA66New bids blocked to protect against ESO 10-bid cap error (existing kiosk raises still allowed).|r")
             ban.actionBtn:SetHidden(true)
         elseif lowFunds or not stop.hasBidPerm then
             ban.bg:SetEdgeColor(1.0, 0.30, 0.25, 1.0)
-            ban.titleLbl:SetText(string.format("|cFF5555⚠ BID GUARD BLOCKED:|r |cFFFFFF%s|r (%s)", stop.trader, stop.city))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  •  Planned Bid: |cFFD700%sg|r  •  Bank: |cFF5555%s|r",
+            ban.titleLbl:SetText(string.format("|cFF5555[!] BID GUARD BLOCKED:|r |cFFFFFF%s|r (%s)", stop.trader, stop.city))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  |  Planned Bid: |cFFD700%sg|r  |  Bank: |cFF5555%s|r",
                 stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
             ban.subLbl:SetText(lowFunds and "|cFF7777Insufficient guild bank gold for planned bid!|r" or "|cFF7777Missing guild kiosk bid permission!|r")
             ban.actionBtn:SetHidden(true)
@@ -1715,30 +1805,30 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             if not nativeSynced then
                 local selNote = (selName and selName ~= "") and (" (" .. selName .. ")") or ""
                 ban.bg:SetEdgeColor(1.0, 0.35, 0.18, 1.0)
-                ban.titleLbl:SetText(string.format("|cFF6633⚠ NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r  •  Native UI%s NOT prefilled!",
+                ban.titleLbl:SetText(string.format("|cFF6633[!] NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r  |  Native UI%s NOT prefilled!",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), selNote))
-                ban.subLbl:SetText("|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) — do NOT press native Confirm!|r")
+                ban.subLbl:SetText("|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) - do NOT press native Confirm!|r")
             elseif hasExistingBid then
                 local existingLoc = (existingBidKioskName ~= "") and (" on " .. existingBidKioskName) or ""
                 ban.bg:SetEdgeColor(1.0, 0.72, 0.12, 1.0)
-                ban.titleLbl:SetText(string.format("|cFFBB22⚠ EXISTING BID (%sg):|r |cFFFFFF%s|r (%s)%s",
+                ban.titleLbl:SetText(string.format("|cFFBB22[!] EXISTING BID (%sg):|r |cFFFFFF%s|r (%s)%s",
                     ZO_LocalizeDecimalNumber(existingBidAmount), stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned: |cFFD700%sg|r  •  Existing: |cFFAA22%sg%s|r  •  Bank: %s",
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Existing: |cFFAA22%sg%s|r  |  Bank: %s",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
                 ban.subLbl:SetText("|cFFBB33Notice: Guild already has an existing bid! Click Fissal [Bid] button only to raise/overwrite.|r")
             else
                 ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
-                ban.titleLbl:SetText(string.format("|c59E08A✓ EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Bid: |cFFD700%sg|r  •  Bank: |c59E08A%s|r",
+                ban.titleLbl:SetText(string.format("|c59E08A[OK] EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Bid: |cFFD700%sg|r  |  Bank: |c59E08A%s|r",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-                ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  •  " .. stop.notes) or ""))
+                ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
             end
         else
             -- In NPC chatter before clicking "Bid on Trader"
             ban.bg:SetEdgeColor(0.95, 0.72, 0.16, 1.0)
-            ban.titleLbl:SetText(string.format("|c59E08A✓ MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  •  Planned Bid: |cFFD700%sg|r  •  Bank: %s",
+            ban.titleLbl:SetText(string.format("|c59E08A[OK] MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned Bid: |cFFD700%sg|r  |  Bank: %s",
                 stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
             ban.subLbl:SetText("|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
             ban.actionBtn:SetHidden(true)
@@ -1751,9 +1841,9 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         local cStop = cappedMatches[1]
         ban._activeStop = nil
         ban.bg:SetEdgeColor(1.0, 0.45, 0.15, 1.0)
-        ban.titleLbl:SetText(string.format("|cFF6633⚠ GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)",
+        ban.titleLbl:SetText(string.format("|cFF6633[!] GUILD FULL (%d/%d):|r |cFFFFFF%s|r (%s)",
             cStop.guildActiveBids or 10, cStop.guildMaxBids or 10, cStop.trader, cStop.city))
-        ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r already used all %d weekly bids — stop suppressed!",
+        ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r already used all %d weekly bids - stop suppressed!",
             cStop.guildName, cStop.guildMaxBids or 10))
         ban.subLbl:SetText("|cFFAA66Move to next non-capped guild stop via Wayfinder HUD.|r")
         ban.actionBtn:SetHidden(true)
@@ -1767,11 +1857,11 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban._activeStop = nil
             ban.bg:SetEdgeColor(1.0, 0.30, 0.22, 1.0)
             if not isBidWindowOpen then
-                ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r %s  •  Target: |cFFD700%s|r (%s, %s)",
+                ban.titleLbl:SetText(string.format("|cFF5555[!] WRONG TRADER:|r %s  |  Target: |cFFD700%s|r (%s, %s)",
                     canonNpc, nextStop.trader, nextStop.city, nextStop.guildShort))
                 SyncBidBannerSubLayout(ban, true)
             else
-                ban.titleLbl:SetText(string.format("|cFF5555⚠ WRONG TRADER:|r Talking to |cFFFFFF%s|r", canonNpc))
+                ban.titleLbl:SetText(string.format("|cFF5555[!] WRONG TRADER:|r Talking to |cFFFFFF%s|r", canonNpc))
                 ban.detailLbl:SetText(string.format("Planned target is |cFFD700%s|r (%s) for |c00FFCC%s|r (%sg)",
                     nextStop.trader, nextStop.city, nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
                 ban.subLbl:SetText("|cFF9988Co-Pilot is locked on non-matching kiosks to protect your guild bank.|r")
@@ -1816,7 +1906,7 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
         hud.coopLbl:SetText(string.format("|c59E08AAuto-Porting -> %s in %.1fs...|r  (click Cancel button below to stay)",
             self._bidAutoPortPending.city or "?", math.max(0, self._bidAutoPortRemaining or 0)))
     else
-        hud.coopLbl:SetText(string.format("|cE6C387Plan:|r %s  •  Order: %s",
+        hud.coopLbl:SetText(string.format("|cE6C387Plan:|r %s  |  Order: %s",
             TruncateStr((bt and bt.planLabel) or "Custom", 22), orderLabel))
     end
 
@@ -1844,7 +1934,7 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
             hud.routeLbl:SetText("Type |c00FFCC/fr bidplan|r to open the in-game Bid Planner.")
             hud.hintLbl:SetText("")
         else
-            hud.hubTitle:SetText("|c59E08A★ All Planned Bids Complete!|r")
+            hud.hubTitle:SetText("|c59E08A* All Planned Bids Complete!|r")
             hud.stallsLbl:SetText(string.format("All %d planned bids placed (%sg total).", stats.total, ZO_LocalizeDecimalNumber(stats.totalGold or 0)))
             hud.routeLbl:SetText("Open Planner to review ledger or edit next week's set.")
             hud.hintLbl:SetText("")
@@ -1863,7 +1953,7 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
     local outlawTag = stop.isOutlaw and " |cFF66CC[Outlaw]|r" or ""
     hud.hubTitle:SetText(string.format("|cFFD700#%d %s|r |c00FFCC[%s]|r%s",
         stop.routeRank or 1, stop.trader or "?", stop.guildShort or "Guild", outlawTag))
-    hud.stallsLbl:SetText(string.format("Bid: |cFFD700%sg|r  •  %s |cAAAAAA(%s)|r",
+    hud.stallsLbl:SetText(string.format("Bid: |cFFD700%sg|r  |  %s |cAAAAAA(%s)|r",
         ZO_LocalizeDecimalNumber(stop.amount or 0), stop.city or "?", stop.zoneDisplay or stop.zone or "?"))
 
     local tp = stop.teleport or {}
@@ -1876,7 +1966,7 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
     local canPort = (tp.kind ~= nil and tp.kind ~= "locked")
     hud.portBtn:SetEnabled(canPort)
     hud.portBtn:SetText(canPort and string.format("Port -> %s", TruncateStr(stop.city or "Stop", 13)) or "Port Locked")
-    hud.checkBtn:SetText(self._bidAutoPortPending and "Cancel Port" or (isDryRun and "Sim Bid ✓" or "Mark Placed"))
+    hud.checkBtn:SetText(self._bidAutoPortPending and "Cancel Port" or (isDryRun and "Sim Bid OK" or "Mark Placed"))
     hud.sweepBtn:SetText("Bid Planner")
 end
 
@@ -1912,7 +2002,7 @@ function FR:ShowBidPlanImportModal()
         closeBtn:SetFont("ZoFontGameBold")
         closeBtn:SetNormalFontColor(0.75, 0.75, 0.75, 1)
         closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-        closeBtn:SetText("×")
+        closeBtn:SetText("X")
         closeBtn:SetHandler("OnClicked", function() modal:SetHidden(true) end)
 
         local hint = wm:CreateControl("$(parent)_Hint", modal, CT_LABEL)
@@ -1934,7 +2024,7 @@ function FR:ShowBidPlanImportModal()
         eb:SetAnchor(BOTTOMRIGHT, editBg, BOTTOMRIGHT, -8, -6)
         eb:SetFont("ZoFontGameSmall")
         eb:SetMultiLine(true)
-        eb:SetMaxInputChars(12000)
+        eb:SetMaxInputChars(24000)
         eb:SetMouseEnabled(true)
         eb:SetHandler("OnEscape", function(ctrl)
             ctrl:LoseFocus()
@@ -2035,7 +2125,7 @@ local TEMPLATE_TOMBSTONE_DAYS = 90
 local TEMPLATE_ROWS_PER_PAGE = 9
 
 local function SanitizeTemplateName(rawName)
-    local s = CleanStr(tostring(rawName or "")):gsub("[{}\r\n|;]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    local s = CleanStr(StripEsoMarkup(tostring(rawName or ""))):gsub("[{}\r\n|;]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     if #s > 48 then s = s:sub(1, 48):gsub("%s+$", "") end
     return s
 end
@@ -2048,12 +2138,12 @@ function FR:SanitizeTemplateSlug(rawName)
 end
 
 local function EscapeMarkdownCell(val)
-    local s = CleanStr(tostring(val or "")):gsub("[\r\n]+", " "):gsub("|", "/")
+    local s = CleanStr(StripEsoMarkup(tostring(val or ""))):gsub("[\r\n]+", " "):gsub("|", "/")
     return s
 end
 
 local function SanitizeFbp1Notes(val)
-    local s = CleanStr(tostring(val or "")):gsub("[;|=@\r\n]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    local s = CleanStr(StripEsoMarkup(tostring(val or ""))):gsub("[:;|=@\r\n]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     if #s > 100 then s = s:sub(1, 100) end
     return s
 end
@@ -2256,6 +2346,11 @@ function FR:SaveCurrentBidPlanAsTemplate(rawName)
     end
 
     local now = GetTimeStamp and GetTimeStamp() or 0
+    local prevUpdatedAt = (tpls[slug] and NormalizeTimestampSec(tpls[slug].updatedAt)) or 0
+    local prevDeletedAt = (deletedMap and NormalizeTimestampSec(deletedMap[slug])) or 0
+    if prevUpdatedAt > 0 or prevDeletedAt > 0 then
+        now = math.max(now, prevUpdatedAt + 1, prevDeletedAt + 1)
+    end
     local who = (GetDisplayName and GetDisplayName()) or "Officer"
     tpls[slug] = {
         id = slug,
@@ -2836,7 +2931,7 @@ function FR:ShowBidTemplatesModal(initialMode)
         expEb:SetAnchor(BOTTOMRIGHT, expBg, BOTTOMRIGHT, -8, -6)
         expEb:SetFont("ZoFontGameSmall")
         expEb:SetMultiLine(true)
-        expEb:SetMaxInputChars(16000)
+        expEb:SetMaxInputChars(24000)
         expEb:SetMouseEnabled(true)
         expEb:SetHandler("OnTextChanged", function(ctrl)
             -- Guard against accidental backspace/typing while preserving SelectAll + Ctrl+C focus
@@ -2992,8 +3087,11 @@ function FR:RefreshBidTemplatesModal()
     modal._settingExportText = false
 
     local charLen = #exportTxt
+    local maxChars = (modal.exportEdit.GetMaxInputChars and modal.exportEdit:GetMaxInputChars()) or 24000
     if #srcEntries == 0 then
         modal.statusLbl:SetText("|c888888Add stops in the Bid Planner, then Save Template or copy Markdown here.|r")
+    elseif charLen > maxChars then
+        modal.statusLbl:SetText(string.format("|cFF5555[TRUNCATED - use FBP1 Code]|r |cAAAAAA(%d/%d chars; switch to FBP1 Code)|r", charLen, maxChars))
     elseif charLen <= 1950 then
         modal.statusLbl:SetText(string.format("|c59E08A[OK] %d chars|r |cAAAAAA(1 Discord msg) - Select All -> Ctrl+C to share with Fissal!|r", charLen))
     else
@@ -3106,7 +3204,7 @@ function FR:InitializeBidTrailEngine()
                 if isTooMany and targetStop and targetStop.guildId and targetStop.guildId > 0 then
                     local maxBids = self:GetMaxGuildKioskBids()
                     self:RecordLiveWeeklyBidsMade(targetStop.guildId, maxBids, true)
-                    self.PrintChat(string.format("|cFF6633Guild Kiosk Bid Blocked (%s):|r %s reached |cFFD700%d/%d weekly bids|r — suppressing remaining stops for this guild!",
+                    self.PrintChat(string.format("|cFF6633Guild Kiosk Bid Blocked (%s):|r %s reached |cFFD700%d/%d weekly bids|r - suppressing remaining stops for this guild!",
                         reasonText, targetStop.guildName or "Guild", maxBids, maxBids))
                     self:CollectBidTrailData()
                     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then

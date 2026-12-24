@@ -1740,7 +1740,8 @@ namespace RedfurSync
             try
             {
                 if (!File.Exists(filePath)) return false;
-                using FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.None);
+                // FileShare.Read fails only while a writer is active; concurrent readers (OneDrive, AV, indexer) do not count as locked.
+                using FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             }
             catch (FileNotFoundException) { return false; }
             catch (DirectoryNotFoundException) { return false; }

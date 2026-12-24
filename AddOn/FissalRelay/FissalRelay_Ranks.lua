@@ -51,8 +51,8 @@ local function CheckProtectedRankNote(note, protectDNR)
     -- Match ONLY when unless/except/to higher/only promote immediately follows DNR (whitespace/punct only),
     -- so multi-line notes like "DNR\nDon't kick unless 30d" or "DNR - paid higher raffle" stay Full Freeze.
     if protectDNR and (
-        string.find(plain, "%f[%a]dnr%f[%A][%s%p]*unless") ~= nil
-        or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*except") ~= nil
+        string.find(plain, "%f[%a]dnr%f[%A][%s%p]*unless%f[%A]") ~= nil
+        or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*except%f[%A]") ~= nil
         or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*to%s+higher") ~= nil
         or string.find(plain, "%f[%a]dnr%f[%A][%s%p]*only%s+promot") ~= nil
     ) then
@@ -169,9 +169,10 @@ local function StripDnrFromMemberNote(rawNote)
             prevStrippedBlankDnr = false
         else
             local s = origLine
-            -- 1. Strip conditional DNR phrases first (e.g. "DNR unless goes higher than Retailer")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][^;\n|]*[Uu][Nn][Ll][Ee][Ss][Ss][^;\n|]*", "")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][^;\n|]*[Hh][Ii][Gg][Hh][Ee][Rr][^;\n|]*", "")
+            -- 1. Strip conditional DNR phrases first (only when immediately adjacent to DNR)
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Uu][Nn][Ll][Ee][Ss][Ss]%f[%A][^;,\n|]*", "")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Tt][Oo]%s+[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A][^;,\n|]*", "")
+            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A][^;,\n|]*", "")
             -- 2. Strip bracketed/parenthesized DNR markers (e.g. "(DNR)", "[DNR 2025]")
             s = s:gsub("%(%s*[Dd][Nn][Rr][^)%a]*%)", "")
             s = s:gsub("%[%s*[Dd][Nn][Rr][^%]]*%]", "")
@@ -219,6 +220,11 @@ FR._TestDnrHelpers = {
     CheckProtectedRankNote = CheckProtectedRankNote,
     ClassifyDnrMigrationNote = ClassifyDnrMigrationNote,
     StripDnrFromMemberNote = StripDnrFromMemberNote,
+    DnrStripCases = {
+        { input = "DNR unless higher", expected = "" },
+        { input = "DNR, don't kick unless 30d inactive", expected = "don't kick unless 30d inactive" },
+        { input = "DNR - paid higher raffle", expected = "paid higher raffle" },
+    },
 }
 
 local function FormatWelcomeDurationShort(secs)
@@ -864,11 +870,11 @@ function FR:CycleUserAutoRankOverride(guildId, displayName)
 
     local gName = GetGuildName(guildId) or ("Guild " .. tostring(guildId))
     if nextMode == "ignore" then
-        self.PrintChat(string.format("🛡 |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
+        self.PrintChat(string.format("[S] |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
     elseif nextMode == "nodemote" then
-        self.PrintChat(string.format("🛡 |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
+        self.PrintChat(string.format("[S] |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
     else
-        self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
+        self.PrintChat(string.format("OK |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
     end
 
     local evalTarget = (self.selectedGuildIndex == 0) and 0 or guildId
@@ -963,7 +969,7 @@ function FR:MigrateDnrNotesToIgnoredUsers(guildId, opts)
         if not opts.silent then
             local gName = (GetGuildName and GetGuildName(guildId)) or ("Guild " .. tostring(guildId))
             local hint = (cleanableCount > 0) and string.format(" (%d note(s) have DNR tags ready to clean via [Clean DNR] or /ar cleandnr)", cleanableCount) or ""
-            self.PrintChat(string.format("🛡 |c00FFCC[Auto-Ranks]|r Auto-converted |cFFD700%d|r DNR/No-Demote note(s) in %s to synced Ignored Users%s.",
+            self.PrintChat(string.format("[S] |c00FFCC[Auto-Ranks]|r Auto-converted |cFFD700%d|r DNR/No-Demote note(s) in %s to synced Ignored Users%s.",
                 migratedCount, gName, hint))
         end
         if self.rankConfigDrawer and not self.rankConfigDrawer:IsHidden() then
@@ -1008,7 +1014,7 @@ function FR:StartCleanDnrNotesBatch(guildIds)
         if not canRead or not canEdit then
             permissionDenied = permissionDenied + 1
             local gName = (GetGuildName and GetGuildName(guildId)) or tostring(guildId)
-            self.PrintChat(string.format("|cFF5555[Security Guard]|r Missing Note Read/Edit permission in %s — skipping DNR note cleanup.", gName))
+            self.PrintChat(string.format("|cFF5555[Security Guard]|r Missing Note Read/Edit permission in %s - skipping DNR note cleanup.", gName))
         else
             -- Guarantee every DNR member is safely migrated into synced ignoredUsers BEFORE touching notes
             self:MigrateDnrNotesToIgnoredUsers(guildId, { forceRescan = true, silent = true })
@@ -1049,7 +1055,7 @@ function FR:StartCleanDnrNotesBatch(guildIds)
     local skipped = 0
     local timerName = "FissalRelay_CleanDnrNotesBatch"
 
-    self.PrintChat(string.format("🧹 |c00FFCC[Auto-Ranks]|r Stripping legacy DNR tags from |cFFD700%d|r guild note(s) (~1.5s pacing; all members stay protected in synced Ignored Users)...", total))
+    self.PrintChat(string.format("|c00FFCC[Auto-Ranks]|r Stripping legacy DNR tags from |cFFD700%d|r guild note(s) (~1.5s pacing; all members stay protected in synced Ignored Users)...", total))
 
     local function StepNext()
         if idx > total then
@@ -1058,7 +1064,7 @@ function FR:StartCleanDnrNotesBatch(guildIds)
             if edited > 0 and self.RequestPrioritySave then
                 self:RequestPrioritySave(true)
             end
-            self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r DNR note cleanup complete: cleaned |cFFD700%d|r note(s) (%d skipped). Ignored Users remain synced.", edited, skipped))
+            self.PrintChat(string.format("OK |c59E08A[Auto-Ranks]|r DNR note cleanup complete: cleaned |cFFD700%d|r note(s) (%d skipped). Ignored Users remain synced.", edited, skipped))
             if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
                 local evalTarget = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
                 self:EvaluateAutoRanks(evalTarget)
@@ -1281,31 +1287,31 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
         local isExempt = false
 
         if isSelf then
-            statusReason = "🛡 Self Protection"
+            statusReason = "[S] Self Protection"
             action = "KEEP"
             isExempt = true
         elseif isIgnoredRank then
-            statusReason = "⭐ Ignored / VIP Rank"
+            statusReason = "* Ignored / VIP Rank"
             action = "KEEP"
             isExempt = true
         elseif isOfficerRank and arSettings.officerImmunity then
-            statusReason = "🛡 Officer Immunity"
+            statusReason = "[S] Officer Immunity"
             action = "KEEP"
             isExempt = true
         elseif isAtOrAboveMyRank then
-            statusReason = "🛡 At/Above My Rank"
+            statusReason = "[S] At/Above My Rank"
             action = "KEEP"
             isExempt = true
         elseif userOverride == "ignore" then
-            statusReason = "🛡 Ignored User (Frozen)"
+            statusReason = "[S] Ignored User (Frozen)"
             action = "KEEP"
             isExempt = true
         elseif isNoteProtected and not noteAllowPromote then
-            statusReason = "🛡 " .. tostring(noteShieldReason)
+            statusReason = "[S] " .. tostring(noteShieldReason)
             action = "KEEP"
             isExempt = true
         elseif cannotReadNotesFreeze then
-            statusReason = "🛡 No Note-Read Perm (DNR Guard)"
+            statusReason = "[S] No Note-Read Perm (DNR Guard)"
             action = "KEEP"
             isExempt = true
         else
@@ -1373,7 +1379,7 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                     if guildWelcomeEarly and qualifiedIsSelling and rankIndex > qualifiedRankIdx then
                         action = "PROMOTE"
                         targetRankIndex = qualifiedRankIdx
-                        statusReason = "🌱 Early Graduate -> " .. qualifiedReason
+                        statusReason = "+ Early Graduate -> " .. qualifiedReason
                     else
                         local remStr = FormatWelcomeDurationShort(holdSecs - elapsed)
                         local qName = GetFinalGuildRankName(guildId, qualifiedRankIdx) or ("Rank " .. qualifiedRankIdx)
@@ -1381,22 +1387,22 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                         targetRankIndex = rankIndex
                         isExempt = true
                         statusReason = qualifiedIsSelling
-                            and string.format("🌱 Welcome Hold (%s left • Ready: %s)", remStr, qName)
-                            or string.format("🌱 Welcome Grace (%s left)", remStr)
+                            and string.format("+ Welcome Hold (%s left | Ready: %s)", remStr, qName)
+                            or string.format("+ Welcome Grace (%s left)", remStr)
                     end
                 else
                     if rankIndex > qualifiedRankIdx then
                         action = "PROMOTE"
                         targetRankIndex = qualifiedRankIdx
                         statusReason = qualifiedIsSelling
-                            and ("🌱 Welcome Done -> " .. qualifiedReason)
-                            or string.format("🌱 Welcome Expired -> %s", baseRankName)
+                            and ("+ Welcome Done -> " .. qualifiedReason)
+                            or string.format("+ Welcome Expired -> %s", baseRankName)
                     elseif rankIndex < qualifiedRankIdx then
                         action = "DEMOTE"
                         targetRankIndex = qualifiedRankIdx
                         statusReason = qualifiedIsSelling
-                            and ("🌱 Welcome Done -> " .. qualifiedReason)
-                            or string.format("🌱 Welcome Expired -> %s", baseRankName)
+                            and ("+ Welcome Done -> " .. qualifiedReason)
+                            or string.format("+ Welcome Expired -> %s", baseRankName)
                     else
                         action = "KEEP"
                         statusReason = "Welcome Maintained"
@@ -1421,10 +1427,10 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 if action == "DEMOTE" then
                     action = "KEEP"
                     targetRankIndex = rankIndex
-                    statusReason = "🛡 Probation Grace"
+                    statusReason = "[S] Probation Grace"
                     isExempt = true
                 elseif action == "KEEP" and (rankIndex == numRanks or rankIndex == baseRankIndex) then
-                    statusReason = "🛡 Probation Grace"
+                    statusReason = "[S] Probation Grace"
                     isExempt = true
                 end
             end
@@ -1434,10 +1440,10 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 if action == "DEMOTE" then
                     action = "KEEP"
                     targetRankIndex = rankIndex
-                    statusReason = "🛡 No-Demote User"
+                    statusReason = "[S] No-Demote User"
                     isExempt = true
                 elseif action == "KEEP" then
-                    statusReason = "🛡 No-Demote User"
+                    statusReason = "[S] No-Demote User"
                     isExempt = true
                 elseif action == "PROMOTE" then
                     statusReason = statusReason .. " [No-Demote]"
@@ -1446,10 +1452,10 @@ function FR:EvaluateSingleGuildAutoRanks(guildId)
                 if action == "DEMOTE" then
                     action = "KEEP"
                     targetRankIndex = rankIndex
-                    statusReason = "🛡 " .. tostring(noteShieldReason)
+                    statusReason = "[S] " .. tostring(noteShieldReason)
                     isExempt = true
                 elseif action == "KEEP" then
-                    statusReason = "🛡 " .. tostring(noteShieldReason)
+                    statusReason = "[S] " .. tostring(noteShieldReason)
                     isExempt = true
                 elseif action == "PROMOTE" then
                     statusReason = statusReason .. " [No-Demote]"
@@ -1594,7 +1600,7 @@ function FR:PromptAndStartAutoRankBatch(guildId)
         self:RefreshAutoRanksGrid(false)
     end
 
-    local guildLabel = isAllRedfur and "★ All Redfur Guilds (Post • Dealers • Caravan)" or (GetGuildName(resolvedGuildId) or "Guild")
+    local guildLabel = isAllRedfur and "* All Redfur Guilds (Post | Dealers | Caravan)" or (GetGuildName(resolvedGuildId) or "Guild")
     local sourceList = self.autoRankFilteredResults or self.autoRankResults or {}
 
     local pCount, dCount = 0, 0
@@ -1625,7 +1631,7 @@ function FR:PromptAndStartAutoRankBatch(guildId)
             end
         end
         if #parts > 0 then
-            breakdownLine = string.format("|cE6C387Fleet Breakdown:|r |c00FFCC%s|r\n", table.concat(parts, "  •  "))
+            breakdownLine = string.format("|cE6C387Fleet Breakdown:|r |c00FFCC%s|r\n", table.concat(parts, "  |  "))
         end
     end
 
@@ -1637,7 +1643,7 @@ function FR:PromptAndStartAutoRankBatch(guildId)
             body = string.format(
                 "|cE6C387Target:|r |cFFFFFF%s|r\n" ..
                 "%s" ..
-                "|cE6C387Selected Changes:|r |c59E08A%d Promote(s)|r  •  |cFF6666%d Demote(s)|r  (|c00FFCC%d total|r)\n" ..
+                "|cE6C387Selected Changes:|r |c59E08A%d Promote(s)|r  |  |cFF6666%d Demote(s)|r  (|c00FFCC%d total|r)\n" ..
                 "|cE6C387Server Pacing:|r Polite |cFFD7001.85s|r per rank step + |cFFD7004.2s|r breather every 8 steps (~%ds)\n\n" ..
                 "|cAAAAAAAll rank packets are ACK-gated, live-revalidated, and rate-guarded.|r",
                 guildLabel, breakdownLine, pCount, dCount, total, estSec
@@ -1733,7 +1739,7 @@ function FR:StartAutoRankBatch(guildId)
     if self.autoRanksApplyBtn then self.autoRanksApplyBtn:SetHidden(true) end
     if self.autoRanksAbortBtn then self.autoRanksAbortBtn:SetHidden(false) end
 
-    self.PrintChat(string.format("⚡ |c00FFCC[Fissal Ranks]|r Starting polite paced batch for %s (%d changes @ 1.85s spacing)...", batchLabel, #tasks))
+    self.PrintChat(string.format("! |c00FFCC[Fissal Ranks]|r Starting polite paced batch for %s (%d changes @ 1.85s spacing)...", batchLabel, #tasks))
 
     local taskIdx = 1
     local myAccount = string.lower(string.gsub(GetDisplayName() or "", "^@", ""))
@@ -1831,7 +1837,7 @@ function FR:StartAutoRankBatch(guildId)
 
         if taskIdx > #FR.autoRankTasks then
             FR:CleanupAutoRankBatch()
-            FR.PrintChat(string.format("✓ |c59E08A[Fissal Ranks]|r Batch Complete (%s): %d Succeeded, %d Timed Out, %d Skipped",
+            FR.PrintChat(string.format("OK |c59E08A[Fissal Ranks]|r Batch Complete (%s): %d Succeeded, %d Timed Out, %d Skipped",
                 batchLabel, FR.autoRankSucceeded or 0, FR.autoRankTimedOut or 0, FR.autoRankSkipped or 0))
             if FR.PlayFissalSound then
                 FR:PlayFissalSound(SOUNDS and (SOUNDS.LEVEL_UP or SOUNDS.GUILD_ROSTER_ADDED))
@@ -2016,7 +2022,7 @@ function FR:BuildAutoRanksUI(parent)
     title:SetMaxLineCount(1)
     title:SetFont("ZoFontGameBold")
     title:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
-    title:SetText("|cFF9900AUTO-RANK LEADERBOARD|r • |c00FFCCDues & Performance|r")
+    title:SetText("|cFF9900AUTO-RANK LEADERBOARD|r | |c00FFCCDues & Performance|r")
     self.autoRanksTitleLbl = title
 
     local statSummaryLbl = wm:CreateControl("$(parent)_Stats", card, CT_LABEL)
@@ -2168,7 +2174,7 @@ function FR:BuildAutoRanksUI(parent)
     welcomeBtn:SetAnchor(TOPRIGHT, controlRow, TOPRIGHT, -220, 2)
     welcomeBtn:SetDimensions(134, 24)
     welcomeBtn:SetFont("ZoFontGameBold")
-    welcomeBtn:SetText("✉ Auto-Welcome")
+    welcomeBtn:SetText("Auto-Welcome")
     self:StyleTactileButton(welcomeBtn, {
         normalBg = { 0.08, 0.08, 0.12, 0.85 },
         hoverBg = { 0.12, 0.18, 0.22, 0.95 },
@@ -2188,7 +2194,7 @@ function FR:BuildAutoRanksUI(parent)
     configBtn:SetAnchor(TOPRIGHT, controlRow, TOPRIGHT, -360, 2)
     configBtn:SetDimensions(98, 24)
     configBtn:SetFont("ZoFontGameBold")
-    configBtn:SetText("⚙ Rank Dues")
+    configBtn:SetText("Rank Dues")
     self:StyleTactileButton(configBtn, {
         normalBg = { 0.06, 0.12, 0.18, 0.90 },
         hoverBg = { 0.10, 0.20, 0.28, 0.98 },
@@ -2241,6 +2247,7 @@ function FR:BuildAutoRanksUI(parent)
         l:SetFont("ZoFontGameBold")
         l:SetColor(0.80, 0.78, 0.70, 1)
         l:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+        l:SetMaxLineCount(1)
         l:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         l:SetText(text)
         return l
@@ -2274,6 +2281,7 @@ function FR:BuildAutoRanksUI(parent)
             memberLbl:SetDimensions(175, 20)
             memberLbl:SetFont("ZoFontGameSmall")
             memberLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            memberLbl:SetMaxLineCount(1)
             memberLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.member = memberLbl
 
@@ -2282,6 +2290,7 @@ function FR:BuildAutoRanksUI(parent)
             curRankLbl:SetDimensions(120, 20)
             curRankLbl:SetFont("ZoFontGameSmall")
             curRankLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            curRankLbl:SetMaxLineCount(1)
             curRankLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.curRank = curRankLbl
 
@@ -2290,6 +2299,7 @@ function FR:BuildAutoRanksUI(parent)
             tgtRankLbl:SetDimensions(128, 20)
             tgtRankLbl:SetFont("ZoFontGameSmall")
             tgtRankLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            tgtRankLbl:SetMaxLineCount(1)
             tgtRankLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.tgtRank = tgtRankLbl
 
@@ -2298,6 +2308,7 @@ function FR:BuildAutoRanksUI(parent)
             actLbl:SetDimensions(94, 20)
             actLbl:SetFont("ZoFontGameSmall")
             actLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            actLbl:SetMaxLineCount(1)
             actLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.action = actLbl
 
@@ -2306,6 +2317,7 @@ function FR:BuildAutoRanksUI(parent)
             salesLbl:SetDimensions(94, 20)
             salesLbl:SetFont("ZoFontGameSmall")
             salesLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            salesLbl:SetMaxLineCount(1)
             salesLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.sales = salesLbl
 
@@ -2314,6 +2326,7 @@ function FR:BuildAutoRanksUI(parent)
             depLbl:SetDimensions(90, 20)
             depLbl:SetFont("ZoFontGameSmall")
             depLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            depLbl:SetMaxLineCount(1)
             depLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.dep = depLbl
 
@@ -2337,22 +2350,22 @@ function FR:BuildAutoRanksUI(parent)
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|c00FFCC%s|r", m.displayName), "ZoFontGameBold")
                     if m.guildName then
-                        InformationTooltip:AddLine(string.format("• Guild: |cFFD700%s|r", m.guildName), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Guild: |cFFD700%s|r", m.guildName), "ZoFontGameSmall")
                     end
-                    InformationTooltip:AddLine(string.format("• Current Rank: |cFFFFFF%s|r (#%d)", m.currentRankName, m.currentRankIndex), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Target Rank: |c59E08A%s|r (#%d)", m.targetRankName, m.targetRankIndex), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Action: |c%s%s|r",
+                    InformationTooltip:AddLine(string.format("- Current Rank: |cFFFFFF%s|r (#%d)", m.currentRankName, m.currentRankIndex), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Target Rank: |c59E08A%s|r (#%d)", m.targetRankName, m.targetRankIndex), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Action: |c%s%s|r",
                         m.action == "PROMOTE" and "59E08A" or (m.action == "DEMOTE" and "FF6666" or "888888"), m.action), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Sales: |cFFD700%s gold|r (%d sales in lookback)", ZO_LocalizeDecimalNumber(m.salesGold), m.salesCount), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Bank Dues / Deposits: |c59E08A%s gold|r", ZO_LocalizeDecimalNumber(m.donations)), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Assessment: |cE6C387%s|r", m.status or "--"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Sales: |cFFD700%s gold|r (%d sales in lookback)", ZO_LocalizeDecimalNumber(m.salesGold), m.salesCount), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Bank Dues / Deposits: |c59E08A%s gold|r", ZO_LocalizeDecimalNumber(m.donations)), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Assessment: |cE6C387%s|r", m.status or "--"), "ZoFontGameSmall")
                     if m.userOverride == "ignore" then
-                        InformationTooltip:AddLine("• User Override: |cFFCC00Ignored (Full Freeze)|r", "ZoFontGameSmall")
+                        InformationTooltip:AddLine("- User Override: |cFFCC00Ignored (Full Freeze)|r", "ZoFontGameSmall")
                     elseif m.userOverride == "nodemote" then
-                        InformationTooltip:AddLine("• User Override: |cFFD700No-Demote (Promote OK)|r", "ZoFontGameSmall")
+                        InformationTooltip:AddLine("- User Override: |cFFD700No-Demote (Promote OK)|r", "ZoFontGameSmall")
                     end
                     if m.note and m.note ~= "" then
-                        InformationTooltip:AddLine(string.format("• Guild Note: |c888888%s|r", m.note), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Guild Note: |c888888%s|r", m.note), "ZoFontGameSmall")
                     end
                     InformationTooltip:AddLine("|c888888Right-Click row to cycle: Normal -> Ignore (Freeze) -> No-Demote|r", "ZoFontGameSmall")
                 end
@@ -2408,7 +2421,7 @@ function FR:BuildAutoRanksUI(parent)
     footerStatLbl:SetMaxLineCount(1)
     footerStatLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     footerStatLbl:SetFont("ZoFontGameSmall")
-    footerStatLbl:SetText("Auto-Ranks: Ready  •  Mouse-wheel or drag brass scrollbar")
+    footerStatLbl:SetText("Auto-Ranks: Ready  |  Mouse-wheel or drag brass scrollbar")
     self.autoRanksFooterLbl = footerStatLbl
 
     -- 7. Rank Dues Configuration Drawer Modal
@@ -2652,6 +2665,7 @@ function FR:BuildRankConfigDrawer(parent)
         wSummaryLbl:SetAnchor(RIGHT, rCtrl, RIGHT, -8, 0)
         wSummaryLbl:SetHeight(22)
         wSummaryLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+        wSummaryLbl:SetMaxLineCount(1)
         wSummaryLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         wSummaryLbl:SetFont("ZoFontGameSmall")
         wSummaryLbl:SetColor(0.55, 0.92, 0.72, 1)
@@ -2918,6 +2932,7 @@ function FR:BuildRankConfigDrawer(parent)
     ignoredUsersLbl:SetAnchor(RIGHT, cleanDnrBtn, LEFT, -8, 0)
     ignoredUsersLbl:SetHeight(26)
     ignoredUsersLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+    ignoredUsersLbl:SetMaxLineCount(1)
     ignoredUsersLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ignoredUsersLbl:SetFont("ZoFontGameSmall")
     ignoredUsersLbl:SetColor(0.85, 0.80, 0.55, 1)
@@ -3038,11 +3053,11 @@ function FR:RefreshRankConfigDrawer()
         self.rankDrawerTitleLbl:SetText(string.format("|cFF9900PER-GUILD RANK DUES:|r |c00FFCC%s|r", gName))
     end
     if self.rankDrawerSubLbl then
-        local syncInfo = "|c59E08A⚡ Staff Relay Sync Active|r"
+        local syncInfo = "|c59E08A! Staff Relay Sync Active|r"
         if (tonumber(gConfig.updatedAt) or 0) > 0 and gConfig.updatedBy and gConfig.updatedBy ~= "" then
-            syncInfo = string.format("|c59E08A⚡ Synced by %s|r", tostring(gConfig.updatedBy))
+            syncInfo = string.format("|c59E08A! Synced by %s|r", tostring(gConfig.updatedBy))
         end
-        self.rankDrawerSubLbl:SetText(string.format("|cFFD700Applies ONLY to %s|r (Lookback Window is Global)  •  %s", gName, syncInfo))
+        self.rankDrawerSubLbl:SetText(string.format("|cFFD700Applies ONLY to %s|r (Lookback Window is Global)  |  %s", gName, syncInfo))
     end
     if self.rankDrawerProbationBtn then
         self.rankDrawerProbationBtn:SetText(string.format("Probation: %dd", tonumber(gConfig.probationDays) or 7))
@@ -3061,7 +3076,7 @@ function FR:RefreshRankConfigDrawer()
     end
     if self.rankDrawerCleanDnrBtn then
         local dnrCount = (numRanks > 0 and self.CountCleanableDnrNotes) and self:CountCleanableDnrNotes(gId) or 0
-        self.rankDrawerCleanDnrBtn:SetText(dnrCount > 0 and string.format("Clean DNR (%d)", dnrCount) or "DNR Clean ✓")
+        self.rankDrawerCleanDnrBtn:SetText(dnrCount > 0 and string.format("Clean DNR (%d)", dnrCount) or "DNR Clean OK")
         if self.UpdateTactileTheme then
             if dnrCount > 0 then
                 self:UpdateTactileTheme(self.rankDrawerCleanDnrBtn, {
@@ -3125,7 +3140,7 @@ function FR:RefreshRankConfigDrawer()
             end
 
             if isOfficer then
-                rCtrl.ignoreBtn:SetText("|c59E08A🛡 Officer|r")
+                rCtrl.ignoreBtn:SetText("|c59E08A[S] Officer|r")
                 rCtrl.ignoreBtn:SetEnabled(false)
                 self:UpdateTactileTheme(rCtrl.ignoreBtn, {
                     normalBg = { 0.04, 0.14, 0.08, 0.85 },
@@ -3144,9 +3159,9 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.dEditBg:SetHidden(true)
                 rCtrl.dIncBtn:SetHidden(true)
                 rCtrl.modeBtn:SetHidden(true)
-                rCtrl.offLbl:SetText("|c59E08A🛡 Officer Immunity|r")
+                rCtrl.offLbl:SetText("|c59E08A[S] Officer Immunity|r")
             elseif isIgnored then
-                rCtrl.ignoreBtn:SetText("|cFFD700⭐ Ignored|r")
+                rCtrl.ignoreBtn:SetText("|cFFD700* Ignored|r")
                 rCtrl.ignoreBtn:SetEnabled(true)
                 self:UpdateTactileTheme(rCtrl.ignoreBtn, {
                     normalBg = { 0.20, 0.16, 0.04, 0.95 },
@@ -3166,7 +3181,7 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.dEditBg:SetHidden(true)
                 rCtrl.dIncBtn:SetHidden(true)
                 rCtrl.modeBtn:SetHidden(true)
-                rCtrl.offLbl:SetText("|cFFD700⭐ VIP / Protected Rank|r")
+                rCtrl.offLbl:SetText("|cFFD700* VIP / Protected Rank|r")
 
                 rCtrl.ignoreBtn:SetHandler("OnClicked", function()
                     for k = 1, numRanks do
@@ -3179,7 +3194,7 @@ function FR:RefreshRankConfigDrawer()
                     self:RefreshRankConfigDrawer()
                 end)
             elseif isWelcome then
-                rCtrl.ignoreBtn:SetText("|c59E08A🌱 Welcome|r")
+                rCtrl.ignoreBtn:SetText("|c59E08A+ Welcome|r")
                 rCtrl.ignoreBtn:SetEnabled(true)
                 self:UpdateTactileTheme(rCtrl.ignoreBtn, {
                     normalBg = { 0.05, 0.18, 0.11, 0.95 },
@@ -3520,9 +3535,9 @@ function FR:RefreshAutoRanksGrid(keepScrollPos)
 
     if self.autoRanksTitleLbl then
         if self.selectedGuildIndex == 0 then
-            self.autoRanksTitleLbl:SetText("|cFF9900AUTO-RANKS:|r |cFFD700★ ALL REDFUR GUILDS (1-CLICK AFK)|r")
+            self.autoRanksTitleLbl:SetText("|cFF9900AUTO-RANKS:|r |cFFD700* ALL REDFUR GUILDS (1-CLICK AFK)|r")
         else
-            self.autoRanksTitleLbl:SetText("|cFF9900AUTO-RANKS & DUES ENGINE|r  |c888888•|r  |c00FFCCRoster Evaluation & Promotion Queue|r")
+            self.autoRanksTitleLbl:SetText("|cFF9900AUTO-RANKS & DUES ENGINE|r  |  |c00FFCCRoster Evaluation & Promotion Queue|r")
         end
     end
 
@@ -3549,9 +3564,9 @@ function FR:RefreshAutoRanksGrid(keepScrollPos)
         end
         if self.autoRanksConfigBtn then
             if self.selectedGuildIndex == 0 then
-                self.autoRanksConfigBtn:SetText("⚙ Per-Guild Dues")
+                self.autoRanksConfigBtn:SetText("Per-Guild Dues")
             else
-                self.autoRanksConfigBtn:SetText("⚙ Rank Dues")
+                self.autoRanksConfigBtn:SetText("Rank Dues")
             end
         end
         if self.autoRanksApplyBtn then
@@ -3652,7 +3667,7 @@ function FR:RenderAutoRanksRows(keepScrollPos)
 
     if self.autoRanksFooterLbl then
         local dnrOn = (self.savedVars and self.savedVars.autoRanks and self.savedVars.autoRanks.protectDNR ~= false)
-        local dnrBadge = dnrOn and "|c59E08A🛡 DNR: ON|r" or "|cFF5555🛡 DNR: OFF|r"
+        local dnrBadge = dnrOn and "|c59E08A[S] DNR: ON|r" or "|cFF5555[S] DNR: OFF|r"
         if self.selectedGuildIndex == 0 and self.GetRedfurGuilds then
             local parts = {}
             for _, g in ipairs(self:GetRedfurGuilds() or {}) do
@@ -3667,7 +3682,7 @@ function FR:RenderAutoRanksRows(keepScrollPos)
                 table.insert(parts, string.format("|c%s%s|r %s/Cap%d", g.badgeColor or "FFD700", g.shortTag or "G", ruleTxt, tonumber(cfg and cfg.demoteCap) or 1))
             end
             self.autoRanksFooterLbl:SetText(string.format("%s  |  Global: %dd  |  %s",
-                table.concat(parts, " • "), self.autoRankLookbackDays or 10, dnrBadge))
+                table.concat(parts, " | "), self.autoRankLookbackDays or 10, dnrBadge))
         else
             local curGId = self:ResolveGuildId(self.selectedGuildIndex or 1)
             local cfg = curGId and curGId > 0 and self:GetGuildRankConfig(curGId) or nil
@@ -3676,12 +3691,12 @@ function FR:RenderAutoRanksRows(keepScrollPos)
             if cfg and cfg.ranks then
                 for _, rc in pairs(cfg.ranks) do
                     if rc and rc.isWelcome then
-                        wInfo = string.format(" • Welcome: %s", FormatWelcomeHoldSetting(cfg))
+                        wInfo = string.format(" | Welcome: %s", FormatWelcomeHoldSetting(cfg))
                         break
                     end
                 end
             end
-            self.autoRanksFooterLbl:SetText(string.format("%s (%d shown%s)  •  %s  •  Right-click row: Ignore/No-Demote",
+            self.autoRanksFooterLbl:SetText(string.format("%s (%d shown%s)  |  %s  |  Right-click row: Ignore/No-Demote",
                 gName, total, wInfo, dnrBadge))
         end
     end
@@ -3783,11 +3798,11 @@ function FR:HandleAutoRanksSlash(argStr)
             self:SetUserAutoRankOverride(gId, norm, mode)
             local gName = GetGuildName(gId) or ("Guild " .. tostring(gId))
             if mode == "ignore" then
-                self.PrintChat(string.format("🛡 |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
+                self.PrintChat(string.format("[S] |cFFCC00[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFCC00Ignored (Full Freeze)|r in %s.", norm, gName))
             elseif mode == "nodemote" then
-                self.PrintChat(string.format("🛡 |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
+                self.PrintChat(string.format("[S] |cFFD700[Auto-Ranks]|r |cFFFFFF%s|r set to |cFFD700No-Demote (Promote OK)|r in %s.", norm, gName))
             else
-                self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
+                self.PrintChat(string.format("OK |c59E08A[Auto-Ranks]|r |cFFFFFF%s|r removed from Auto-Rank ignore list in %s.", norm, gName))
             end
         end
         if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
@@ -3809,7 +3824,7 @@ function FR:HandleAutoRanksSlash(argStr)
             totalCleanable = totalCleanable + (c or 0)
         end
         if totalMigrated == 0 then
-            self.PrintChat(string.format("✓ |c59E08A[Auto-Ranks]|r All DNR/No-Demote notes are already synced in Ignored Users (%d note(s) still carry legacy DNR text; run |cFFD700/ar cleandnr|r to strip).", totalCleanable))
+            self.PrintChat(string.format("OK |c59E08A[Auto-Ranks]|r All DNR/No-Demote notes are already synced in Ignored Users (%d note(s) still carry legacy DNR text; run |cFFD700/ar cleandnr|r to strip).", totalCleanable))
         end
         if self.consoleWindow and not self.consoleWindow:IsHidden() and self.activeConsoleTab == 6 then
             local evalTarget = (self.selectedGuildIndex == 0) and 0 or self:ResolveGuildId(self.selectedGuildIndex or 1)
@@ -3833,7 +3848,7 @@ function FR:HandleAutoRanksSlash(argStr)
                 end
                 table.sort(entries)
             end
-            self.PrintChat(string.format("• |c00FFCC%s|r (Probation: %dd, Demote Cap: %d): %s",
+            self.PrintChat(string.format("- |c00FFCC%s|r (Probation: %dd, Demote Cap: %d): %s",
                 gName, tonumber(cfg and cfg.probationDays) or 7, tonumber(cfg and cfg.demoteCap) or 1,
                 (#entries > 0) and table.concat(entries, ", ") or "|c888888None|r"))
             countPrinted = countPrinted + 1
@@ -3912,7 +3927,7 @@ function FR:UpdateAutoWelcomeButtonBadge()
     end
 
     if count > 0 then
-        self.autoRanksWelcomeBtn:SetText(string.format(gIdx == 0 and "✉ Welcome All (%d)" or "✉ Welcome (%d)", count))
+        self.autoRanksWelcomeBtn:SetText(string.format(gIdx == 0 and "Welcome All (%d)" or "Welcome (%d)", count))
         self:UpdateTactileTheme(self.autoRanksWelcomeBtn, {
             normalBg = { 0.16, 0.10, 0.04, 0.90 },
             hoverBg = { 0.24, 0.15, 0.06, 0.98 },
@@ -3921,7 +3936,7 @@ function FR:UpdateAutoWelcomeButtonBadge()
             normalTextColor = { 1, 0.85, 0.20, 1 },
         })
     else
-        self.autoRanksWelcomeBtn:SetText("✉ Auto-Welcome")
+        self.autoRanksWelcomeBtn:SetText("Auto-Welcome")
         self:UpdateTactileTheme(self.autoRanksWelcomeBtn, {
             normalBg = { 0.08, 0.08, 0.12, 0.85 },
             hoverBg = { 0.12, 0.18, 0.22, 0.95 },
@@ -4034,7 +4049,7 @@ function FR:BuildAutoWelcomeDrawer(parent)
     local titleLbl = wm:CreateControl("$(parent)_Title", drawer, CT_LABEL)
     titleLbl:SetAnchor(TOPLEFT, drawer, TOPLEFT, 16, 12)
     titleLbl:SetFont("ZoFontGameBold")
-    titleLbl:SetText("|cFF9900AUTO-WELCOME RECRUIT ENGINE|r • |c00FFCCOnboarding & Letter Studio|r")
+    titleLbl:SetText("|cFF9900AUTO-WELCOME RECRUIT ENGINE|r | |c00FFCCOnboarding & Letter Studio|r")
 
     local subLbl = wm:CreateControl("$(parent)_Subtitle", drawer, CT_LABEL)
     subLbl:SetAnchor(TOPLEFT, titleLbl, BOTTOMLEFT, 0, 4)
@@ -4124,6 +4139,7 @@ function FR:BuildAutoWelcomeDrawer(parent)
         nameLbl:SetAnchor(LEFT, r, LEFT, 8, 0)
         nameLbl:SetDimensions(220, 20)
         nameLbl:SetFont("ZoFontGameMedium")
+        nameLbl:SetMaxLineCount(1)
         nameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         nameLbl:SetText("@Recruit")
         r.nameLbl = nameLbl
@@ -4596,7 +4612,7 @@ function FR:RefreshAutoWelcomeDrawer()
 
     if self.autoWelcomePendingHdr then
         if self.selectedGuildIndex == 0 then
-            self.autoWelcomePendingHdr:SetText(string.format("★ All Redfur Pending (|c00FFCC%d|r)", #recList))
+            self.autoWelcomePendingHdr:SetText(string.format("* All Redfur Pending (|c00FFCC%d|r)", #recList))
         else
             self.autoWelcomePendingHdr:SetText(string.format("Pending Recruits (|c00FFCC%d|r)", #recList))
         end
@@ -4753,7 +4769,7 @@ function FR:EnsureWelcomeDispatchBar()
     lbl:SetMaxLineCount(1)
     lbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     lbl:SetFont("ZoFontGameBold")
-    lbl:SetText("|c00FFCC✉ Auto-Welcome:|r Dispatching...")
+    lbl:SetText("|c00FFCCAuto-Welcome:|r Dispatching...")
     bar.lbl = lbl
 
     self.welcomeDispatchBar = bar
@@ -4874,7 +4890,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
     local dBar = self:EnsureWelcomeDispatchBar()
     if dBar then
         if dBar.lbl then
-            dBar.lbl:SetText(string.format("|c00FFCC✉ Auto-Welcome:|r Opening mail (%d queued)...", #queue))
+            dBar.lbl:SetText(string.format("|c00FFCCAuto-Welcome:|r Opening mail (%d queued)...", #queue))
         end
         dBar:SetHidden(false)
     end
@@ -4896,7 +4912,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
     local evWaitOpen = "FissalRelay_AutoWelcome_WaitOpen"
     local evMailboxOpen = "FissalRelay_AutoWelcome_MailboxOpen"
 
-    self.PrintChat(string.format("✉ |c00FFCCAutoWelcome:|r Dispatching welcome letters to %d recruit(s) across %s (%.1fs pacing)...", total, scopeLabel, mailDelay / 1000))
+    self.PrintChat(string.format("|c00FFCCAutoWelcome:|r Dispatching welcome letters to %d recruit(s) across %s (%.1fs pacing)...", total, scopeLabel, mailDelay / 1000))
 
     local SendNext
 
@@ -4984,7 +5000,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
             local bText = string.format("Breather pause (%d/%d sent)...", sentCount, total)
             if self.autoWelcomeStatusLbl then self.autoWelcomeStatusLbl:SetText(bText) end
             if self.welcomeDispatchBar and self.welcomeDispatchBar.lbl then
-                self.welcomeDispatchBar.lbl:SetText("|cFFD700✉ Auto-Welcome:|r " .. bText)
+                self.welcomeDispatchBar.lbl:SetText("|cFFD700Auto-Welcome:|r " .. bText)
             end
         end
         ScheduleNextStep(currentIdx + 1, needsBreather)
@@ -5030,7 +5046,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
             if idx > total then
                 CleanupDispatch(
                     string.format("Dispatched %d / %d", sentCount, total),
-                    string.format("✓ |c59E08AAutoWelcome Complete:|r Dispatched %d welcome letter(s)%s.",
+                    string.format("OK |c59E08AAutoWelcome Complete:|r Dispatched %d welcome letter(s)%s.",
                         sentCount, dismissedCount > 0 and string.format(" (%d unmailable dismissed)", dismissedCount) or "")
                 )
                 return
@@ -5070,7 +5086,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
                 self.autoWelcomeStatusLbl:SetText(sendText)
             end
             if self.welcomeDispatchBar and self.welcomeDispatchBar.lbl then
-                self.welcomeDispatchBar.lbl:SetText("|c00FFCC✉ Auto-Welcome:|r " .. sendText)
+                self.welcomeDispatchBar.lbl:SetText("|c00FFCCAuto-Welcome:|r " .. sendText)
             end
 
             -- CRITICAL GOLD/ITEM/COD SAFETY: Reset full mail compose form before calling SendMail!
@@ -5100,7 +5116,7 @@ function FR:DispatchWelcomeMails(guildId, confirmed)
 
         if not okStep then
             CleanupDispatch(
-                string.format("Error — Aborted (%d / %d sent)", sentCount, total),
+                string.format("Error - Aborted (%d / %d sent)", sentCount, total),
                 string.format("|cFF5555AutoWelcome Error:|r %s", tostring(stepErr))
             )
         end
@@ -5317,7 +5333,7 @@ function FR:OnGuildMemberAdded(guildId, displayName)
 
     if not aw.welcomed[guildId][lower] and not self:IsOfficialWelcomed(guildId, lower) then
         aw.pending[guildId][lower] = displayName
-        self.PrintChat(string.format("✉ |c00FFCCAutoWelcome:|r New recruit queued for %s: %s", GetGuildName(guildId) or "Guild", displayName))
+        self.PrintChat(string.format("|c00FFCCAutoWelcome:|r New recruit queued for %s: %s", GetGuildName(guildId) or "Guild", displayName))
         self:UpdateAutoWelcomeButtonBadge()
         if self.autoWelcomeDrawer and not self.autoWelcomeDrawer:IsHidden() then
             self:RefreshAutoWelcomeDrawer()
@@ -5343,7 +5359,7 @@ EVENT_MANAGER:RegisterForEvent("FissalRelay_AutoWelcome_PlayerActivated", EVENT_
     zo_callLater(function()
         local recruits = FR:ScanRosterForNewRecruits()
         if recruits and #recruits > 0 then
-            FR.PrintChat(string.format("✉ |c00FFCCAutoWelcome:|r Detected %d new recruit(s) joined while offline.", #recruits))
+            FR.PrintChat(string.format("|c00FFCCAutoWelcome:|r Detected %d new recruit(s) joined while offline.", #recruits))
         end
     end, 4000)
 end)

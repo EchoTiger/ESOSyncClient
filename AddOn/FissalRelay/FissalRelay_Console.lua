@@ -60,10 +60,11 @@ function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
     -- Keep popups strictly on DL_CONTROLS / DL_BACKGROUND with bounded draw levels so
     -- InformationTooltip (DT_HIGH / DL_OVERLAY) always renders cleanly above every popup/drawer.
     local MAX_SAFE_BASE = 180
+    local MAX_ROTATING_BASE = 120
     local MIN_SAFE_BASE = 20
     if not baseLevel then
         local nextLvl = (self._nextPopupDrawLevel or MIN_SAFE_BASE) + 16
-        if nextLvl > MAX_SAFE_BASE then
+        if nextLvl > MAX_ROTATING_BASE then
             nextLvl = MIN_SAFE_BASE
         end
         self._nextPopupDrawLevel = nextLvl
@@ -102,7 +103,7 @@ function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
     end
 
     ApplyRecursive(rootCtrl, 0, 0)
-    if rootCtrl.BringWindowToTop then
+    if rootCtrl.GetType and rootCtrl:GetType() == CT_TOPLEVELCONTROL and rootCtrl.BringWindowToTop then
         rootCtrl:BringWindowToTop()
     end
 end
@@ -143,8 +144,8 @@ local function EnsureEscCloseHook()
                 end
                 FR._bumperManualPreview = false
                 FR._bumperDismissedThisVisit = true
-                if FR.isBumping and FR.CancelBump then
-                    FR:CancelBump()
+                if (FR.isBumping or FR.isWaitingForLibHistoireReload) and FR.CancelBump then
+                    FR:CancelBump("closed by ESC")
                 end
                 if FR.bumperFragment and FR.bumperFragment.Refresh then
                     FR.bumperFragment:Refresh()
@@ -153,6 +154,18 @@ local function EnsureEscCloseHook()
                 return true
             end
             if FR.consoleWindow and not FR.consoleWindow:IsHidden() then
+                if FR.rankConfigDrawer and not FR.rankConfigDrawer:IsHidden() then
+                    if FR.CloseRankConfigDrawer then FR:CloseRankConfigDrawer() end
+                    return true
+                end
+                if FR.autoWelcomeDrawer and not FR.autoWelcomeDrawer:IsHidden() then
+                    if FR.CloseAutoWelcomeDrawer then FR:CloseAutoWelcomeDrawer() end
+                    return true
+                end
+                if FR.auditExclusionsDrawer and not FR.auditExclusionsDrawer:IsHidden() then
+                    if FR.CloseAuditExclusionsDrawer then FR:CloseAuditExclusionsDrawer() end
+                    return true
+                end
                 FR:ToggleConsole(false)
                 return true
             end
@@ -208,6 +221,7 @@ function FR:ShowConfirmModal(opts)
         titleLbl:SetAnchor(LEFT, icon, RIGHT, 8, 0)
         titleLbl:SetAnchor(RIGHT, hdrBar, RIGHT, -36, 0)
         titleLbl:SetFont("ZoFontGameBold")
+        titleLbl:SetMaxLineCount(1)
         titleLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         titleLbl:SetText(ColorText("CONFIRM OPERATION", "FFCC00"))
         modal.titleLbl = titleLbl
@@ -330,9 +344,9 @@ function FR:ShowConfirmModal(opts)
     end
 
     modal:SetHidden(false)
-    -- Always stack confirm modal above secondary drawers (bidTemplatesModal=96, bidImportModal=95),
+    -- Always stack confirm modal above secondary drawers (rotating <=120, bidTemplatesModal=96, bidImportModal=95),
     -- while remaining on DL_CONTROLS strictly beneath InformationTooltip (DL_OVERLAY).
-    self:ApplyPopupDrawOrder(modal, DT_HIGH, 140)
+    self:ApplyPopupDrawOrder(modal, DT_HIGH, 160)
 end
 
 --[[ =========================================================================
@@ -663,7 +677,7 @@ function FR:CreateConsoleUI()
     allBtn:SetAnchor(TOPLEFT, console, TOPLEFT, 12, 48)
     allBtn:SetDimensions(allBtnWidth, 24)
     allBtn:SetFont("ZoFontGameBold")
-    allBtn:SetText("★ All Redfur")
+    allBtn:SetText("* All Redfur")
     self:StyleTactileButton(allBtn, {
         normalBg = { 0.10, 0.05, 0.05, 0.90 },
         hoverBg = { 0.22, 0.10, 0.06, 0.98 },
@@ -671,7 +685,7 @@ function FR:CreateConsoleUI()
         hoverEdge = { 1.00, 0.75, 0.20, 1.0 },
         normalTextColor = { 0.95, 0.78, 0.35, 1 },
         hoverTextColor = { 1, 0.95, 0.55, 1 },
-        tooltipTitle = "★ All Redfur Guilds (Fleet Mode)",
+        tooltipTitle = "* All Redfur Guilds (Fleet Mode)",
         tooltipText = "Fleet Mode for Overview & Auto-Ranks: evaluates each Redfur guild (Post, Dealers, Caravan) using its OWN saved per-guild Rank Dues & Welcome settings.\nSingle-guild tabs (MotD Studio, Auditor) always edit one guild at a time.",
     })
     allBtn:SetHandler("OnClicked", function()
@@ -950,7 +964,7 @@ function FR:BuildOverviewTab(parent)
                 else agoStr = string.format("%dd ago", math.floor(ago / 86400))
                 end
             end
-            return string.format("Capture an instantaneous record of all member handles, ranks, and notes across all your guilds for auditing.\n\n|c00FFCC✦ Last Snapshot Taken:|r %s", agoStr)
+            return string.format("Capture an instantaneous record of all member handles, ranks, and notes across all your guilds for auditing.\n\n|c00FFCC* Last Snapshot Taken:|r %s", agoStr)
         end,
     })
     snapBtn:SetHandler("OnClicked", function()
@@ -983,7 +997,7 @@ function FR:BuildOverviewTab(parent)
                 else agoStr = string.format("%dd ago", math.floor(ago / 86400))
                 end
             end
-            return string.format("Query Tamriel's trading kiosk registry to identify current trader locations and hired merchants.\n\n|c00FFCC✦ Last Registry Scan:|r %s", agoStr)
+            return string.format("Query Tamriel's trading kiosk registry to identify current trader locations and hired merchants.\n\n|c00FFCC* Last Registry Scan:|r %s", agoStr)
         end,
     })
     scanKioskBtn:SetHandler("OnClicked", function()
@@ -1173,7 +1187,7 @@ function FR:BuildOverviewTab(parent)
     myTicketsLbl:SetMaxLineCount(1)
     myTicketsLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     myTicketsLbl:SetFont("ZoFontGameBold")
-    myTicketsLbl:SetText("• Your Entry: |c888888Checking personal ticket ledger...|r")
+    myTicketsLbl:SetText("- Your Entry: |c888888Checking personal ticket ledger...|r")
     self.overviewMyTicketsLbl = myTicketsLbl
 
     local prizesLbl = wm:CreateControl("$(parent)_Prizes", card3, CT_LABEL)
@@ -1463,7 +1477,7 @@ function FR:SelectConsoleGuild(guildIndex, skipTabRefresh)
         allBtn:SetAnchor(TOPLEFT, self.consoleWindow, TOPLEFT, 12, 48)
         allBtn:SetDimensions(allBtnWidth, 24)
         allBtn:SetHidden(false)
-        allBtn:SetText("★ All Redfur")
+        allBtn:SetText("* All Redfur")
         if allBtn.bg then
             if guildIndex == 0 then
                 allBtn.isCustomActive = true
@@ -1626,7 +1640,7 @@ local function UpdateOverviewHistoireCard(self, targetGuildIds)
     local depositCount = self:GetCount("deposits")
     local rosterEventsCount = self.GetRosterEventsCount and self:GetRosterEventsCount() or 0
     if self.overviewRecordsLbl then
-        self.overviewRecordsLbl:SetText(string.format("• Staged Cache: |c00FFCC%s|r |c888888sales|r • |cFFAA00%s|r |c888888deps|r • |c59E08A%s|r |c888888roster|r",
+        self.overviewRecordsLbl:SetText(string.format("- Staged Cache: |c00FFCC%s|r |c888888sales|r | |cFFAA00%s|r |c888888deps|r | |c59E08A%s|r |c888888roster|r",
             ZO_LocalizeDecimalNumber(saleCount), ZO_LocalizeDecimalNumber(depositCount), ZO_LocalizeDecimalNumber(rosterEventsCount)))
     end
 
@@ -1655,18 +1669,18 @@ local function UpdateOverviewHistoireCard(self, targetGuildIds)
     if self.overviewSyncStateLbl then
         local isLinked = linkedCategories >= totalCategories and totalCategories > 0
         local autoEta = (not isLinked) and self.GetNextAutoRequestEtaSeconds and self:GetNextAutoRequestEtaSeconds() or nil
-        local etaSuffix = (autoEta and autoEta > 2) and string.format(" • Next ~%dm %ds", math.floor(autoEta / 60), autoEta % 60) or ""
-        self.overviewSyncStateLbl:SetText(string.format("• Sync Stream: %s |c888888(%d/%d%s)|r",
-            isLinked and "|c59E08A● Synchronized|r" or "|cFFCC00▲ Catching Up|r",
+        local etaSuffix = (autoEta and autoEta > 2) and string.format(" | Next ~%dm %ds", math.floor(autoEta / 60), autoEta % 60) or ""
+        self.overviewSyncStateLbl:SetText(string.format("- Sync Stream: %s |c888888(%d/%d%s)|r",
+            isLinked and "|c59E08A* Synchronized|r" or "|cFFCC00^ Catching Up|r",
             linkedCategories, totalCategories, etaSuffix))
     end
     if self.overviewPendingLbl then
-        self.overviewPendingLbl:SetText(string.format("• Ingest Queue: %s",
-            totalPendingEvents > 0 and string.format("|cFFCC00▲ %s events pending|r", ZO_LocalizeDecimalNumber(totalPendingEvents))
-            or "|c59E08A● Caught Up (0 pending)|r"))
+        self.overviewPendingLbl:SetText(string.format("- Ingest Queue: %s",
+            totalPendingEvents > 0 and string.format("|cFFCC00^ %s events pending|r", ZO_LocalizeDecimalNumber(totalPendingEvents))
+            or "|c59E08A* Caught Up (0 pending)|r"))
     end
     if self.overviewSpeedLbl then
-        self.overviewSpeedLbl:SetText(string.format("• Throughput: |c00FFCC%s events/sec|r",
+        self.overviewSpeedLbl:SetText(string.format("- Throughput: |c00FFCC%s events/sec|r",
             ZO_LocalizeDecimalNumber(totalSpeed)))
     end
 end
@@ -1715,7 +1729,7 @@ function FR:UpdateOverviewTab()
                     math.floor(splits.first * 100 + 0.5),
                     math.floor(splits.second * 100 + 0.5),
                     math.floor(splits.third * 100 + 0.5)) or ""
-                table.insert(potBreakdowns, string.format("   • |c%s%s:|r |cFFD700%sg|r (%s tix)%s",
+                table.insert(potBreakdowns, string.format("   - |c%s%s:|r |cFFD700%sg|r (%s tix)%s",
                     g.badgeColor or "00FFCC", g.guildName, ZO_LocalizeDecimalNumber(gPot), ZO_LocalizeDecimalNumber(gTix), splitTag))
 
                 local myEntry = self.GetMyRaffleTickets and self:GetMyRaffleTickets(g.guildId)
@@ -1724,50 +1738,50 @@ function FR:UpdateOverviewTab()
                     myTotalGold = myTotalGold + (myEntry.gold or 0)
                 end
             else
-                table.insert(potBreakdowns, string.format("   • |c%s%s:|r |c888888No raffle configured|r",
+                table.insert(potBreakdowns, string.format("   - |c%s%s:|r |c888888No raffle configured|r",
                     g.badgeColor or "888888", g.guildName))
             end
         end
 
         if self.overviewGuildNameLbl then
-            self.overviewGuildNameLbl:SetText("• Fleet: |cFFD700★ All Redfur Guilds|r |c888888(Post • Dealers • Caravan)|r")
+            self.overviewGuildNameLbl:SetText("- Fleet: |cFFD700* All Redfur Guilds|r |c888888(Post | Dealers | Caravan)|r")
         end
         if self.overviewMembersLbl then
-            self.overviewMembersLbl:SetText(string.format("• Combined Roster: |cFFFFFF%s|r |c888888members|r • |c59E08A● %s online|r",
+            self.overviewMembersLbl:SetText(string.format("- Combined Roster: |cFFFFFF%s|r |c888888members|r | |c59E08A* %s online|r",
                 ZO_LocalizeDecimalNumber(totalMembers), ZO_LocalizeDecimalNumber(totalOnline)))
         end
         if self.overviewKioskLbl then
-            self.overviewKioskLbl:SetText("• Stalls: " .. (#stallBadges > 0 and table.concat(stallBadges, "  •  ") or "|c888888None|r"))
+            self.overviewKioskLbl:SetText("- Stalls: " .. (#stallBadges > 0 and table.concat(stallBadges, "  |  ") or "|c888888None|r"))
         end
         if self.overviewPermsLbl then
-            self.overviewPermsLbl:SetText("• Mode: |c59E08A✦ 1-Click AFK Multi-Guild Automation Active|r")
+            self.overviewPermsLbl:SetText("- Mode: |c59E08A* 1-Click AFK Multi-Guild Automation Active|r")
         end
 
         -- Update Card 2 across the entire Redfur fleet
         UpdateOverviewHistoireCard(self, rfGuildIds)
 
         if self.overviewPotLbl then
-            self.overviewPotLbl:SetText(string.format("• Fleet Pot: |cFFD700%sg|r |c59E08A(Post & Dealers)|r", ZO_LocalizeDecimalNumber(totalPot)))
+            self.overviewPotLbl:SetText(string.format("- Fleet Pot: |cFFD700%sg|r |c59E08A(Post & Dealers)|r", ZO_LocalizeDecimalNumber(totalPot)))
         end
         if self.overviewTixLbl then
-            self.overviewTixLbl:SetText(string.format("• Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(totalTickets)))
+            self.overviewTixLbl:SetText(string.format("- Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(totalTickets)))
         end
         if self.overviewEntLbl then
-            self.overviewEntLbl:SetText(string.format("• Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", totalEntrants, totalDeps))
+            self.overviewEntLbl:SetText(string.format("- Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", totalEntrants, totalDeps))
         end
         if self.overviewMyTicketsLbl then
             if myTotalTickets > 0 then
-                self.overviewMyTicketsLbl:SetText(string.format("• Your Fleet Entry: |c00FFCC%s tickets|r (|cFFD700%sg deposited|r across Post & Dealers)",
+                self.overviewMyTicketsLbl:SetText(string.format("- Your Fleet Entry: |c00FFCC%s tickets|r (|cFFD700%sg deposited|r across Post & Dealers)",
                     ZO_LocalizeDecimalNumber(myTotalTickets), ZO_LocalizeDecimalNumber(myTotalGold)))
             else
-                self.overviewMyTicketsLbl:SetText("• Your Fleet Entry: |c8888880 tickets|r • |cFFD700Deposit gold in Post or Dealers Bank (1k = 1 tix) to enter!|r")
+                self.overviewMyTicketsLbl:SetText("- Your Fleet Entry: |c8888880 tickets|r | |cFFD700Deposit gold in Post or Dealers Bank (1k = 1 tix) to enter!|r")
             end
         end
         if self.overviewPrizesLbl then
-            self.overviewPrizesLbl:SetText("• Splits: |cFFD700Post|r 30/20/10/40 • |c00FFCCDealers|r 25/15/10/50 • |c888888Caravan: No Raffle|r")
+            self.overviewPrizesLbl:SetText("- Splits: |cFFD700Post|r 30/20/10/40 | |c00FFCCDealers|r 25/15/10/50 | |c888888Caravan: No Raffle|r")
         end
         if self.overviewWinnersLbl then
-            self.overviewWinnersLbl:SetText("• |cE6C387Live Fleet Raffle Breakdown:|r\n" .. table.concat(potBreakdowns, "\n"))
+            self.overviewWinnersLbl:SetText("- |cE6C387Live Fleet Raffle Breakdown:|r\n" .. table.concat(potBreakdowns, "\n"))
         end
         return
     end
@@ -1775,9 +1789,9 @@ function FR:UpdateOverviewTab()
     local guildId = (numGuilds > 0 and gIdx >= 1 and gIdx <= numGuilds) and GetGuildId(gIdx) or 0
     if not guildId or guildId == 0 then
         if self.overviewGuildNameLbl then self.overviewGuildNameLbl:SetText("Guild: No Active Guilds") end
-        if self.overviewMembersLbl then self.overviewMembersLbl:SetText("• Roster: |c8888880 members|r") end
-        if self.overviewKioskLbl then self.overviewKioskLbl:SetText("• Trader Stall: |c888888○ None|r") end
-        if self.overviewPermsLbl then self.overviewPermsLbl:SetText("• Access Tier: None") end
+        if self.overviewMembersLbl then self.overviewMembersLbl:SetText("- Roster: |c8888880 members|r") end
+        if self.overviewKioskLbl then self.overviewKioskLbl:SetText("- Trader Stall: |c888888o None|r") end
+        if self.overviewPermsLbl then self.overviewPermsLbl:SetText("- Access Tier: None") end
         return
     end
 
@@ -1793,21 +1807,21 @@ function FR:UpdateOverviewTab()
 
     -- Guild Card
     if self.overviewGuildNameLbl then
-        self.overviewGuildNameLbl:SetText(string.format("• Guild: |c00FFCC%s|r |c888888(#%d)|r", guildName, guildId))
+        self.overviewGuildNameLbl:SetText(string.format("- Guild: |c00FFCC%s|r |c888888(#%d)|r", guildName, guildId))
     end
     if self.overviewMembersLbl then
-        self.overviewMembersLbl:SetText(string.format("• Roster: |cFFFFFF%s|r |c888888members|r • |c59E08A● %s online|r",
+        self.overviewMembersLbl:SetText(string.format("- Roster: |cFFFFFF%s|r |c888888members|r | |c59E08A* %s online|r",
             ZO_LocalizeDecimalNumber(memberCount), ZO_LocalizeDecimalNumber(onlineCount)))
     end
 
     -- Kiosk detection: query live GetGuildOwnedKioskInfo first, fallback to current-week savedVars.kiosks
-    local kioskInfo = "|c888888○ None (No Trader Hired)|r"
+    local kioskInfo = "|c888888o None (No Trader Hired)|r"
     local traderName, traderLoc = ResolveOverviewGuildKiosk(self, guildId, guildName, curWeekStart)
     if traderName then
         kioskInfo = string.format("|c59E08A%s|r |c888888in|r |cE6C387%s|r", traderName, traderLoc or "Tamriel")
     end
     if self.overviewKioskLbl then
-        self.overviewKioskLbl:SetText("• Trader Stall: " .. kioskInfo)
+        self.overviewKioskLbl:SetText("- Trader Stall: " .. kioskInfo)
     end
 
     -- Staff Permissions (valid ESO constants + Guild Master authority)
@@ -1816,10 +1830,10 @@ function FR:UpdateOverviewTab()
     local hasBank = self:CanTrackGuildBank(guildId)
     local hasClaim = isGM or (DoesPlayerHaveGuildPermission and GUILD_PERMISSION_GUILD_KIOSK_BID and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_GUILD_KIOSK_BID))
     if self.overviewPermsLbl then
-        self.overviewPermsLbl:SetText(string.format("• Authority: %s  %s  %s",
-            hasMotD and "|c59E08A✦ MotD|r" or "|c666666✧ MotD|r",
-            hasBank and "|c59E08A✦ Bank|r" or "|c666666✧ Bank|r",
-            hasClaim and "|c59E08A✦ Kiosk|r" or "|c666666✧ Kiosk|r"))
+        self.overviewPermsLbl:SetText(string.format("- Authority: %s  %s  %s",
+            hasMotD and "|c59E08A* MotD|r" or "|c666666* MotD|r",
+            hasBank and "|c59E08A* Bank|r" or "|c666666* Bank|r",
+            hasClaim and "|c59E08A* Kiosk|r" or "|c666666* Kiosk|r"))
     end
 
     -- Card 2: LibHistoire Status
@@ -1827,17 +1841,17 @@ function FR:UpdateOverviewTab()
 
     -- Card 3: Raffle Metrics Card (Only Redfur Trading Post & Redfur Dealers have raffles)
     if not (self.IsRaffleGuild and self:IsRaffleGuild(guildId)) then
-        if self.overviewPotLbl then self.overviewPotLbl:SetText("• Pot: |c888888N/A|r") end
-        if self.overviewTixLbl then self.overviewTixLbl:SetText("• Tickets: |c888888--|r") end
-        if self.overviewEntLbl then self.overviewEntLbl:SetText("• Entrants: |c888888--|r") end
+        if self.overviewPotLbl then self.overviewPotLbl:SetText("- Pot: |c888888N/A|r") end
+        if self.overviewTixLbl then self.overviewTixLbl:SetText("- Tickets: |c888888--|r") end
+        if self.overviewEntLbl then self.overviewEntLbl:SetText("- Entrants: |c888888--|r") end
         if self.overviewMyTicketsLbl then
-            self.overviewMyTicketsLbl:SetText(string.format("• Your Entry: |c888888No raffle configured for %s.|r", guildName or "this guild"))
+            self.overviewMyTicketsLbl:SetText(string.format("- Your Entry: |c888888No raffle configured for %s.|r", guildName or "this guild"))
         end
         if self.overviewPrizesLbl then
-            self.overviewPrizesLbl:SetText("• Payouts: |c888888No raffle configured (Post & Dealers only).|r")
+            self.overviewPrizesLbl:SetText("- Payouts: |c888888No raffle configured (Post & Dealers only).|r")
         end
         if self.overviewWinnersLbl then
-            self.overviewWinnersLbl:SetText("|c888888• Weekly raffles run in Redfur Trading Post (30/20/10/40) and Redfur Dealers (25/15/10/50).|r")
+            self.overviewWinnersLbl:SetText("|c888888- Weekly raffles run in Redfur Trading Post (30/20/10/40) and Redfur Dealers (25/15/10/50).|r")
         end
         return
     end
@@ -1855,48 +1869,48 @@ function FR:UpdateOverviewTab()
 
     if liveMetrics and liveMetrics.totalGold > 0 then
         if self.overviewPotLbl then
-            self.overviewPotLbl:SetText(string.format("• Pot: |cFFD700%sg|r |c59E08A(Live Bank)|r", ZO_LocalizeDecimalNumber(liveMetrics.totalGold)))
+            self.overviewPotLbl:SetText(string.format("- Pot: |cFFD700%sg|r |c59E08A(Live Bank)|r", ZO_LocalizeDecimalNumber(liveMetrics.totalGold)))
         end
         if self.overviewTixLbl then
-            self.overviewTixLbl:SetText(string.format("• Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(liveMetrics.totalTickets)))
+            self.overviewTixLbl:SetText(string.format("- Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(liveMetrics.totalTickets)))
         end
         if self.overviewEntLbl then
-            self.overviewEntLbl:SetText(string.format("• Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", liveMetrics.entrants, liveMetrics.entries))
+            self.overviewEntLbl:SetText(string.format("- Entrants: |cFFFFFF%d|r |c888888(%d deps)|r", liveMetrics.entrants, liveMetrics.entries))
         end
         if self.overviewPrizesLbl then
             local pFirst = math.floor(liveMetrics.totalGold * splits.first)
             local pSecond = math.floor(liveMetrics.totalGold * splits.second)
             local pThird = math.floor(liveMetrics.totalGold * splits.third)
             local pGuild = math.floor(liveMetrics.totalGold * splits.guild)
-            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) • |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) • |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) • Guild: |c00FFCC%sg|r (%d%%)",
+            self.overviewPrizesLbl:SetText(string.format("- Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) | |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) | |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) | Guild: |c00FFCC%sg|r (%d%%)",
                 ZO_LocalizeDecimalNumber(pFirst), p1Pct, ZO_LocalizeDecimalNumber(pSecond), p2Pct,
                 ZO_LocalizeDecimalNumber(pThird), p3Pct, ZO_LocalizeDecimalNumber(pGuild), pGPct))
         end
         if self.overviewWinnersLbl then
             if raffleData and raffleData.winners and #raffleData.winners > 0 then
-                local winLines = { string.format("• |cE6C387Prior Week Winners (%s):|r", raffleData.weekLabel or "Sealed") }
+                local winLines = { string.format("- |cE6C387Prior Week Winners (%s):|r", raffleData.weekLabel or "Sealed") }
                 local medalIcons = { "|cFFD700[1st]|r", "|cE6E6FA[2nd]|r", "|cCD853F[3rd]|r" }
                 for idx, w in ipairs(raffleData.winners) do
-                    local icon = medalIcons[idx] or "✦"
-                    table.insert(winLines, string.format("   %s %s: |c00FFCC%s|r — |cFFD700%s gold|r |c888888(Ticket #%d)|r",
+                    local icon = medalIcons[idx] or "*"
+                    table.insert(winLines, string.format("   %s %s: |c00FFCC%s|r - |cFFD700%s gold|r |c888888(Ticket #%d)|r",
                         icon, (idx == 1 and "1st" or (idx == 2 and "2nd" or (idx == 3 and "3rd" or "#" .. idx))),
                         w.name, ZO_LocalizeDecimalNumber(w.prize), w.ticket))
                 end
                 self.overviewWinnersLbl:SetText(table.concat(winLines, "\n"))
             else
-                self.overviewWinnersLbl:SetText("• |c59E08A● Drawing Sunday!|r Live entries actively accumulating from guild bank.")
+                self.overviewWinnersLbl:SetText("- |c59E08A* Drawing Sunday!|r Live entries actively accumulating from guild bank.")
             end
         end
     elseif raffleData then
         if self.overviewPotLbl then
-            self.overviewPotLbl:SetText(string.format("• Pot: |cFFD700%sg|r |c888888(Sealed)|r", ZO_LocalizeDecimalNumber(raffleData.pot or 0)))
+            self.overviewPotLbl:SetText(string.format("- Pot: |cFFD700%sg|r |c888888(Sealed)|r", ZO_LocalizeDecimalNumber(raffleData.pot or 0)))
         end
         if self.overviewTixLbl then
-            self.overviewTixLbl:SetText(string.format("• Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(raffleData.tickets or 0)))
+            self.overviewTixLbl:SetText(string.format("- Tickets: |c00FFCC%s|r", ZO_LocalizeDecimalNumber(raffleData.tickets or 0)))
         end
         if self.overviewEntLbl then
             local entCount = type(raffleData.entrants) == "number" and raffleData.entrants or NonContiguousCount(raffleData.entrants or {})
-            self.overviewEntLbl:SetText(string.format("• Entrants: |cFFFFFF%d members|r", entCount))
+            self.overviewEntLbl:SetText(string.format("- Entrants: |cFFFFFF%d members|r", entCount))
         end
         if self.overviewPrizesLbl and raffleData.prizes then
             local p = raffleData.prizes
@@ -1905,27 +1919,27 @@ function FR:UpdateOverviewTab()
             local pSecond = p.second or math.floor(potVal * splits.second)
             local pThird = p.third or math.floor(potVal * splits.third)
             local pGuild = p.guild or math.floor(potVal * splits.guild)
-            self.overviewPrizesLbl:SetText(string.format("• Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) • |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) • |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) • Guild: |c00FFCC%sg|r (%d%%)",
+            self.overviewPrizesLbl:SetText(string.format("- Payouts: |cFFD700[1st]|r |cFFD700%sg|r (%d%%) | |cE6E6FA[2nd]|r |cFFAA00%sg|r (%d%%) | |cCD853F[3rd]|r |cFF8800%sg|r (%d%%) | Guild: |c00FFCC%sg|r (%d%%)",
                 ZO_LocalizeDecimalNumber(pFirst), p1Pct, ZO_LocalizeDecimalNumber(pSecond), p2Pct,
                 ZO_LocalizeDecimalNumber(pThird), p3Pct, ZO_LocalizeDecimalNumber(pGuild), pGPct))
         end
         if self.overviewWinnersLbl and raffleData.winners then
-            local winLines = { string.format("• |cE6C387Prior Week Winners (%s):|r", raffleData.weekLabel or "Sealed") }
+            local winLines = { string.format("- |cE6C387Prior Week Winners (%s):|r", raffleData.weekLabel or "Sealed") }
             local medalIcons = { "|cFFD700[1st]|r", "|cE6E6FA[2nd]|r", "|cCD853F[3rd]|r" }
             for idx, w in ipairs(raffleData.winners) do
-                local icon = medalIcons[idx] or "✦"
-                table.insert(winLines, string.format("   %s %s: |c00FFCC%s|r — |cFFD700%s gold|r |c888888(Ticket #%d)|r",
+                local icon = medalIcons[idx] or "*"
+                table.insert(winLines, string.format("   %s %s: |c00FFCC%s|r - |cFFD700%s gold|r |c888888(Ticket #%d)|r",
                     icon, (idx == 1 and "1st" or (idx == 2 and "2nd" or (idx == 3 and "3rd" or "#" .. idx))),
                     w.name, ZO_LocalizeDecimalNumber(w.prize), w.ticket))
             end
             self.overviewWinnersLbl:SetText(table.concat(winLines, "\n"))
         end
     else
-        if self.overviewPotLbl then self.overviewPotLbl:SetText("• Pot: |c888888--|r") end
-        if self.overviewTixLbl then self.overviewTixLbl:SetText("• Tickets: |c888888--|r") end
-        if self.overviewEntLbl then self.overviewEntLbl:SetText("• Entrants: |c888888--|r") end
-        if self.overviewPrizesLbl then self.overviewPrizesLbl:SetText("• Payouts: |c888888No sealed ledger for this guild.|r") end
-        if self.overviewWinnersLbl then self.overviewWinnersLbl:SetText("|c888888• Winners: No sealed raffle ledger for this guild yet|r") end
+        if self.overviewPotLbl then self.overviewPotLbl:SetText("- Pot: |c888888--|r") end
+        if self.overviewTixLbl then self.overviewTixLbl:SetText("- Tickets: |c888888--|r") end
+        if self.overviewEntLbl then self.overviewEntLbl:SetText("- Entrants: |c888888--|r") end
+        if self.overviewPrizesLbl then self.overviewPrizesLbl:SetText("- Payouts: |c888888No sealed ledger for this guild.|r") end
+        if self.overviewWinnersLbl then self.overviewWinnersLbl:SetText("|c888888- Winners: No sealed raffle ledger for this guild yet|r") end
     end
 
     -- Update Personal Tickets Label
@@ -1933,10 +1947,10 @@ function FR:UpdateOverviewTab()
         local myEntry = self.GetMyRaffleTickets and self:GetMyRaffleTickets(guildId)
         if myEntry and myEntry.hasEntered then
             local srcBadge = myEntry.isLive and "|c59E08A[Live Bank]|r" or "|c00FFCC[Sealed Ledger]|r"
-            self.overviewMyTicketsLbl:SetText(string.format("• Your Entry %s: |c00FFCC%s tickets|r (|cFFD700%sg deposited|r) • Win Probability: |c59E08A%.1f%%|r",
+            self.overviewMyTicketsLbl:SetText(string.format("- Your Entry %s: |c00FFCC%s tickets|r (|cFFD700%sg deposited|r) | Win Probability: |c59E08A%.1f%%|r",
                 srcBadge, ZO_LocalizeDecimalNumber(myEntry.tickets), ZO_LocalizeDecimalNumber(myEntry.gold), myEntry.odds))
         else
-            self.overviewMyTicketsLbl:SetText("• Your Entry: |c8888880 tickets (0.0% odds)|r • |cFFD700Deposit gold in Guild Bank (1k = 1 tix) to enter!|r")
+            self.overviewMyTicketsLbl:SetText("- Your Entry: |c8888880 tickets (0.0% odds)|r | |cFFD700Deposit gold in Guild Bank (1k = 1 tix) to enter!|r")
         end
     end
 end
@@ -1945,7 +1959,7 @@ function FR:UpdateConsoleStatus()
     if not self.consoleStatusLbl then return end
     local saleCount = self:GetCount("sales")
     local depositCount = self:GetCount("deposits")
-    local gBadge = (self.selectedGuildIndex == 0) and ColorText("★ All Redfur", "FFD700") or tostring(self.selectedGuildIndex or 1)
+    local gBadge = (self.selectedGuildIndex == 0) and ColorText("* All Redfur", "FFD700") or tostring(self.selectedGuildIndex or 1)
     self.consoleStatusLbl:SetText(string.format("%s | Sales: %s | Bank: %s | Guild: %s",
         ColorText("[ON] Connected", "59E08A"),
         ColorText(FormatGold(saleCount), "00FFCC"),

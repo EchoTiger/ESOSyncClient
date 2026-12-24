@@ -133,7 +133,7 @@ local function ApplyAuditActionStyle(btn, actionName)
     if not btn then return end
     local theme = AUDIT_ACTION_THEMES[actionName] or AUDIT_ACTION_THEMES["Warn Mail"]
     FR:UpdateTactileTheme(btn, theme)
-    btn:SetText(actionName .. " ▾")
+    btn:SetText(actionName .. " v")
 end
 
 --[[ =========================================================================
@@ -762,6 +762,7 @@ function FR:BuildAuditorUI(parent)
             nameLbl:SetAnchor(LEFT, row, LEFT, 10, 0)
             nameLbl:SetDimensions(182, 22)
             nameLbl:SetFont("ZoFontGameMedium")
+            nameLbl:SetMaxLineCount(1)
             nameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             nameLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
             row.nameLbl = nameLbl
@@ -770,6 +771,7 @@ function FR:BuildAuditorUI(parent)
             rankLbl:SetAnchor(LEFT, row, LEFT, 198, 0)
             rankLbl:SetDimensions(112, 22)
             rankLbl:SetFont("ZoFontGameSmall")
+            rankLbl:SetMaxLineCount(1)
             rankLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             rankLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
             row.rankLbl = rankLbl
@@ -779,6 +781,7 @@ function FR:BuildAuditorUI(parent)
             daysLbl:SetDimensions(68, 22)
             daysLbl:SetFont("ZoFontGameBold")
             daysLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            daysLbl:SetMaxLineCount(1)
             daysLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.daysLbl = daysLbl
 
@@ -787,6 +790,7 @@ function FR:BuildAuditorUI(parent)
             salesLbl:SetDimensions(84, 22)
             salesLbl:SetFont("ZoFontGameSmall")
             salesLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            salesLbl:SetMaxLineCount(1)
             salesLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.salesLbl = salesLbl
 
@@ -795,6 +799,7 @@ function FR:BuildAuditorUI(parent)
             duesLbl:SetDimensions(80, 22)
             duesLbl:SetFont("ZoFontGameSmall")
             duesLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            duesLbl:SetMaxLineCount(1)
             duesLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.duesLbl = duesLbl
 
@@ -803,6 +808,7 @@ function FR:BuildAuditorUI(parent)
             noteLbl:SetDimensions(116, 22)
             noteLbl:SetFont("ZoFontGameSmall")
             noteLbl:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            noteLbl:SetMaxLineCount(1)
             noteLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.noteLbl = noteLbl
 
@@ -1134,7 +1140,7 @@ local function RegisterAuditorCustomDialogs()
     if ESO_Dialogs and not ESO_Dialogs["FISSAL_CONFIRM_KICK_AND_MAIL"] then
         ESO_Dialogs["FISSAL_CONFIRM_KICK_AND_MAIL"] = {
             title = { text = "Confirm Kick & Courtesy Mail" },
-            mainText = { text = "Remove |c00FFCC<<1>>|r from |c00FFCC<<2>>|r and send courtesy re-invite mail?\n\n|cCCCCCCMail Message:|r\n|cFFFFFFThank you for being part of <<2>>! As our trading roster is currently full, we had to open up your space to keep trades flowing while you take a break. You are always warmly welcome back whenever you return to Tamriel—simply message an officer or re-apply!\n\nWarm regards,\n<<2>> Staff|r" },
+            mainText = { text = "Remove |c00FFCC<<1>>|r from |c00FFCC<<2>>|r and send courtesy re-invite mail?\n\n|cCCCCCCMail Message:|r\n|cFFFFFFThank you for being part of <<2>>! As our trading roster is currently full, we had to open up your space to keep trades flowing while you take a break. You are always warmly welcome back whenever you return to Tamriel - simply message an officer or re-apply!\n\nWarm regards,\n<<2>> Staff|r" },
             buttons = {
                 {
                     text = SI_DIALOG_CONFIRM,
@@ -1311,7 +1317,7 @@ function FR:ApplyAuditAction(m, action, isBatch, targetGuildId)
                     if MAIL_SEND and MAIL_SEND.ClearFields then pcall(function() MAIL_SEND:ClearFields() end) end
                 end
                 local subj = string.format("[%s] Roster Space Update", guildName)
-                local body = string.format("Greetings %s,\n\nThank you for being part of %s! As our trading roster is currently full, we had to open up your space to keep trades flowing while you take a break. You are always warmly welcome back whenever you return to Tamriel—simply message any officer or re-apply!\n\nWarm regards,\n%s Staff",
+                local body = string.format("Greetings %s,\n\nThank you for being part of %s! As our trading roster is currently full, we had to open up your space to keep trades flowing while you take a break. You are always warmly welcome back whenever you return to Tamriel - simply message any officer or re-apply!\n\nWarm regards,\n%s Staff",
                     m.name, guildName, guildName)
                 if FR.TruncateUtf8 then
                     subj = FR:TruncateUtf8(subj, 50)
@@ -1567,6 +1573,7 @@ function FR:BuildAuditExclusionsDrawer(card)
         nameLbl:SetAnchor(LEFT, row, LEFT, 12, 0)
         nameLbl:SetDimensions(240, 22)
         nameLbl:SetFont("ZoFontGameMedium")
+        nameLbl:SetMaxLineCount(1)
         nameLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
         nameLbl:SetText("@Member")
         row.nameLbl = nameLbl
@@ -1906,7 +1913,7 @@ function FR:StartAuditBatch()
 
     if #queue == 0 then
         if firstMailItem then
-            self.PrintChat(string.format("|cFFCC00[Mail Safety]|r ESO requires manual confirmation per outgoing letter. Staging first %s for %s — use each row's Apply button to send letters one at a time.",
+            self.PrintChat(string.format("|cFFCC00[Mail Safety]|r ESO requires manual confirmation per outgoing letter. Staging first %s for %s - use each row's Apply button to send letters one at a time.",
                 ColorText(firstMailItem.action, "FFD700"),
                 ColorText(firstMailItem.member.name, "00FFCC")))
             self:ApplyAuditAction(firstMailItem.member, firstMailItem.action, false, guildId)
@@ -1923,8 +1930,8 @@ function FR:StartAuditBatch()
         mailNotice = string.format("\n|cFFCC00Note: %d mail action(s) require manual ESO mail sending (first mail will stage upon completion).|r", skippedMailCount)
     end
     local summaryStr = string.format(
-        "|cE6C387Guild:|r |cFFFFFF%s|r  •  |cE6C387Queued Actions:|r |c00FFCC%d|r\n" ..
-        "• Kick Only: |cFF4444%d|r   • Exempt [LOA]: |c59E08A%d|r   • Void / Hide: |cAA66FF%d|r%s\n\n" ..
+        "|cE6C387Guild:|r |cFFFFFF%s|r  |  |cE6C387Queued Actions:|r |c00FFCC%d|r\n" ..
+        "- Kick Only: |cFF4444%d|r   | Exempt [LOA]: |c59E08A%d|r   | Void / Hide: |cAA66FF%d|r%s\n\n" ..
         "|cAAAAAAPolite 1.85s ACK-gated server pacing + breather every 5 kicks to prevent ESO rate-limiting.|r",
         guildName, total, kickCount, loaCount, voidCount, mailNotice
     )
@@ -2122,7 +2129,7 @@ function FR:BindAuditorRow(row, m)
         if sDetails == false then sDetails = nil end
         local statusTag = m.isOnline and "Online" or string.format("%d days offline", m.days or 0)
         local lines = {
-            string.format("|c00FFCC%s|r  |c888888(Rank: %s • %s)|r", m.name, m.rank, statusTag),
+            string.format("|c00FFCC%s|r  |c888888(Rank: %s | %s)|r", m.name, m.rank, statusTag),
         }
         if m.note and m.note ~= "" then
             local cleanNote = self:SanitizeNote(m.note)
@@ -2163,28 +2170,28 @@ function FR:BindAuditorRow(row, m)
         table.insert(lines, "")
         table.insert(lines, "|cE6C387Trade Velocity Breakdown:|r")
         if sDetails then
-            table.insert(lines, string.format("• Current Trade Week: |c59E08A%d sales|r (|cFFD700%sg|r)",
+            table.insert(lines, string.format("- Current Trade Week: |c59E08A%d sales|r (|cFFD700%sg|r)",
                 sDetails.thisWeekCount, ZO_LocalizeDecimalNumber(sDetails.thisWeekGold)))
-            table.insert(lines, string.format("• Prior Trade Week:   |c59E08A%d sales|r (|cFFD700%sg|r)",
+            table.insert(lines, string.format("- Prior Trade Week:   |c59E08A%d sales|r (|cFFD700%sg|r)",
                 sDetails.priorWeekCount, ZO_LocalizeDecimalNumber(sDetails.priorWeekGold)))
-            table.insert(lines, string.format("• Total Recorded:     |c00FFCC%d sales|r (|cFFD700%sg|r)",
+            table.insert(lines, string.format("- Total Recorded:     |c00FFCC%d sales|r (|cFFD700%sg|r)",
                 sDetails.totalCount, ZO_LocalizeDecimalNumber(sDetails.totalGold)))
             if sDetails.lastSaleTs > 0 then
                 local ago = math.max(0, GetTimeStamp() - sDetails.lastSaleTs)
                 local agoStr = (ago < 86400) and string.format("%dh ago", math.floor(ago / 3600)) or string.format("%dd ago", math.floor(ago / 86400))
-                table.insert(lines, string.format("• Last Recorded Sale: |c00FFCC%s|r", agoStr))
+                table.insert(lines, string.format("- Last Recorded Sale: |c00FFCC%s|r", agoStr))
             else
-                table.insert(lines, "• Last Recorded Sale: |c888888None recorded|r")
+                table.insert(lines, "- Last Recorded Sale: |c888888None recorded|r")
             end
         else
-            table.insert(lines, string.format("• Recorded Sales: |c59E08A%d|r (|cFFD700%sg|r)", m.salesCount or 0, ZO_LocalizeDecimalNumber(m.salesGold or 0)))
+            table.insert(lines, string.format("- Recorded Sales: |c59E08A%d|r (|cFFD700%sg|r)", m.salesCount or 0, ZO_LocalizeDecimalNumber(m.salesGold or 0)))
         end
 
         table.insert(lines, "")
         table.insert(lines, "|cE6C387Treasury & Dues Status:|r")
-        table.insert(lines, string.format("• Bank Deposits: |cFFAA00%sg|r", ZO_LocalizeDecimalNumber(m.deposits or 0)))
+        table.insert(lines, string.format("- Bank Deposits: |cFFAA00%sg|r", ZO_LocalizeDecimalNumber(m.deposits or 0)))
         local duesColor = m.duesMet and "59E08A" or "FF5555"
-        table.insert(lines, string.format("• Dues Status: |c%s%s (%s)|r", duesColor, m.duesMet and "DUES MET" or "MISSING DUES", m.duesReason or "Unmet"))
+        table.insert(lines, string.format("- Dues Status: |c%s%s (%s)|r", duesColor, m.duesMet and "DUES MET" or "MISSING DUES", m.duesReason or "Unmet"))
 
         if isPerm then
             table.insert(lines, "")
@@ -2296,10 +2303,10 @@ function FR:RenderAuditorRows(keepScrollPos)
         if self.selectedGuildIndex == 0 then
             local aGId = self:ResolveGuildId(0)
             local aGName = (aGId and GetGuildName and GetGuildName(aGId)) or "Guild"
-            scopePrefix = string.format("|cFFAA00[Single-Guild: %s]|r  •  ", aGName)
+            scopePrefix = string.format("|cFFAA00[Single-Guild: %s]|r  |  ", aGName)
         end
         if not self.auditShieldActiveSellers and (self.auditStatusFilter or "all") ~= "met" then
-            self.auditStatLbl:SetText(string.format("%s|cFF5555⚠ Seller Shield OFF (Appear-Offline sellers listed)!|r Shown: |cFF5555%d|r | Excused: %d",
+            self.auditStatLbl:SetText(string.format("%s|cFF5555[!] Seller Shield OFF (Appear-Offline sellers listed)!|r Shown: |cFF5555%d|r | Excused: %d",
                 scopePrefix, total, self.auditExcusedCount or 0))
         else
             self.auditStatLbl:SetText(string.format("%sRoster: %d | Flagged: |cFF5555%d|r | Shielded Active: |c59E08A%d|r | Excused: %d",

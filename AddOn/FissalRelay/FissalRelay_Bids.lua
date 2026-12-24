@@ -56,7 +56,7 @@ local function PreserveOutlawNotes(existing, newNotes)
     if existing and existing.notes and string.find(string.lower(existing.notes), "outlaw", 1, true)
         and not string.find(string.lower(merged), "outlaw", 1, true)
     then
-        merged = (merged ~= "") and (existing.notes .. " • " .. merged) or existing.notes
+        merged = (merged ~= "") and (existing.notes .. " | " .. merged) or existing.notes
     end
     return merged
 end
@@ -769,8 +769,8 @@ function FR:BuildBidsReconUI(parent)
         { id = "ALL", label = string.format("All (%d)", dirTotal), width = 74, tip = string.format("Show all %d canonical Tamriel guild traders.", dirTotal) },
         { id = "VERIFIED", label = "Verified", width = 68, tip = "Show only kiosks verified for the current Tuesday trade week." },
         { id = "UNVERIFIED", label = "Unverified", width = 78, tip = "Show only kiosks not yet verified this trade week (ideal for targeted scouting!)." },
-        { id = "VACANT", label = "Vacant ⭐", width = 74, tip = "Show only verified Vacant / Open Spot kiosks currently unclaimed." },
-        { id = "POSTFLIP", label = "Flip Empty", width = 80, tip = "Show ALL stalls confirmed empty after this week's trader flip — both still open right now AND those later claimed by guilds (proving those guilds lost their Tuesday auction bids)." },
+        { id = "VACANT", label = "Vacant *", width = 74, tip = "Show only verified Vacant / Open Spot kiosks currently unclaimed." },
+        { id = "POSTFLIP", label = "Flip Empty", width = 80, tip = "Show ALL stalls confirmed empty after this week's trader flip - both still open right now AND those later claimed by guilds (proving those guilds lost their Tuesday auction bids)." },
         { id = "OUTLAW", label = "Refuges", width = 64, tip = "Show only Outlaws Refuge traders across Tamriel." },
     }
     local prevReconBtn = nil
@@ -806,7 +806,7 @@ function FR:BuildBidsReconUI(parent)
     clearSearchBtn:SetAnchor(RIGHT, reconFilterBar, RIGHT, 0, 0)
     clearSearchBtn:SetDimensions(24, 22)
     clearSearchBtn:SetFont("ZoFontGameBold")
-    clearSearchBtn:SetText("×")
+    clearSearchBtn:SetText("X")
     self:StyleTactileButton(clearSearchBtn, {
         normalBg = { 0.12, 0.06, 0.06, 0.85 },
         hoverBg = { 0.24, 0.08, 0.08, 0.95 },
@@ -850,7 +850,7 @@ function FR:BuildBidsReconUI(parent)
                     local unverifiedCnt = self.reconUnverifiedCount or 0
                     local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
                     self.bidsRibbonLbl:SetText(string.format(
-                        "• |c00FFCCGround Recon:|r Verified This Week: |c59E08A%d / %d|r  |  Vacant: |cFFD700%d|r  |  Unverified: |c888888%d|r  |  Showing: |cFFFFFF%d|r",
+                        "|c00FFCCGround Recon:|r Verified This Week: |c59E08A%d / %d|r  |  Vacant: |cFFD700%d|r  |  Unverified: |c888888%d|r  |  Showing: |cFFFFFF%d|r",
                         verifiedWk, totalDir, vacantCnt, unverifiedCnt, #(self.reconList or {})
                     ))
                 end
@@ -980,11 +980,11 @@ function FR:BuildBidsReconUI(parent)
                 and (self.wayfinderMode ~= nil and self.wayfinderMode ~= "status")
             local consoleOpen = (self.consoleWindow and not self.consoleWindow:IsHidden()) == true
             if isOn and consoleOpen then
-                return "|c59E08AStatus: ENABLED|r (temporarily hidden while Command Console is open).\n• Left-click: Turn OFF.\n• Close Console to view immediately, or |c00FFCCRight-click|r to close Console & reveal HUD now."
+                return "|c59E08AStatus: ENABLED|r (temporarily hidden while Command Console is open).\n- Left-click: Turn OFF.\n- Close Console to view immediately, or |c00FFCCRight-click|r to close Console & reveal HUD now."
             elseif isOn then
-                return "|c59E08AStatus: ON|r — Visible outside Console.\n• Left-click: Hide Mini HUD."
+                return "|c59E08AStatus: ON|r - Visible outside Console.\n- Left-click: Hide Mini HUD."
             end
-            return "|c888888Status: OFF|r\n• Left-click: Enable Mini HUD (appears as soon as Console closes).\n• |c00FFCCRight-click|r: Close Console & open Mini HUD immediately."
+            return "|c888888Status: OFF|r\n- Left-click: Enable Mini HUD (appears as soon as Console closes).\n- |c00FFCCRight-click|r: Close Console & open Mini HUD immediately."
         end,
     })
     srHudBtn:SetHandler("OnClicked", function()
@@ -1029,7 +1029,7 @@ function FR:BuildBidsReconUI(parent)
     srClearBtn:SetAnchor(RIGHT, srResetBtn, LEFT, -6, 0)
     srClearBtn:SetDimensions(22, 22)
     srClearBtn:SetFont("ZoFontGameBold")
-    srClearBtn:SetText("×")
+    srClearBtn:SetText("X")
     self:StyleTactileButton(srClearBtn, {
         normalBg = { 0.12, 0.06, 0.06, 0.85 },
         hoverBg = { 0.24, 0.08, 0.08, 0.95 },
@@ -1405,7 +1405,7 @@ function FR:BuildBidsReconUI(parent)
         normalEdge = { 0.0, 0.85, 0.90, 0.88 },
         hoverEdge = { 0.30, 1.0, 1.0, 1.0 },
         tooltipTitle = "Bid Execution Mode",
-        tooltipText = "Toggle between Dry-Run (0g Practice — simulates stops without spending gold) and 1-Click Co-Pilot (Armed — verifies native guild selection & pre-fills gold for your 1-click submit).",
+        tooltipText = "Toggle between Dry-Run (0g Practice - simulates stops without spending gold) and 1-Click Co-Pilot (Armed - verifies native guild selection & pre-fills gold for your 1-click submit).",
     })
     bpModeBtn:SetHandler("OnClicked", function()
         if not self.savedVars or not self.savedVars.settings then return end
@@ -1492,7 +1492,7 @@ function FR:BuildBidsReconUI(parent)
     ribLbl:SetMaxLineCount(1)
     ribLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     ribLbl:SetFont("ZoFontGameSmall")
-    ribLbl:SetText("• Bids: --  |  Committed: --  |  Won: --  |  Refunded: --")
+    ribLbl:SetText("Bids: --  |  Committed: --  |  Won: --  |  Refunded: --")
     self.bidsRibbonLbl = ribLbl
 
     local reconProgTrack = wm:CreateControl("$(parent)_ReconProgTrack", ribbon, CT_BACKDROP)
@@ -1564,7 +1564,7 @@ function FR:BuildBidsReconUI(parent)
         return btn
     end
 
-    self.bidsH1 = MakeSortHeader("H1", colHeader, LEFT, LEFT, 8, 140, "GUILD ▲", "guild")
+    self.bidsH1 = MakeSortHeader("H1", colHeader, LEFT, LEFT, 8, 140, "GUILD ^", "guild")
     self.bidsH2 = MakeSortHeader("H2", self.bidsH1, LEFT, RIGHT, 8, 236, "KIOSK TRADER & LOCATION", "kiosk")
     self.bidsH3 = MakeSortHeader("H3", self.bidsH2, LEFT, RIGHT, 8, 120, "BIDDER", "bidder")
     self.bidsH4 = MakeSortHeader("H4", self.bidsH3, LEFT, RIGHT, 8, 150, "AMOUNT", "amount")
@@ -1595,6 +1595,7 @@ function FR:BuildBidsReconUI(parent)
             col1:SetDimensions(140, 20)
             col1:SetFont("ZoFontGameMedium")
             col1:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col1:SetMaxLineCount(1)
             col1:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col1 = col1
 
@@ -1603,6 +1604,7 @@ function FR:BuildBidsReconUI(parent)
             col2:SetDimensions(236, 20)
             col2:SetFont("ZoFontGameSmall")
             col2:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col2:SetMaxLineCount(1)
             col2:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col2 = col2
 
@@ -1611,6 +1613,7 @@ function FR:BuildBidsReconUI(parent)
             col3:SetDimensions(120, 20)
             col3:SetFont("ZoFontGameSmall")
             col3:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col3:SetMaxLineCount(1)
             col3:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col3 = col3
 
@@ -1619,6 +1622,7 @@ function FR:BuildBidsReconUI(parent)
             col4:SetDimensions(150, 20)
             col4:SetFont("ZoFontGameBold")
             col4:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col4:SetMaxLineCount(1)
             col4:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col4 = col4
 
@@ -1627,14 +1631,17 @@ function FR:BuildBidsReconUI(parent)
             col5:SetDimensions(120, 20)
             col5:SetFont("ZoFontGameSmall")
             col5:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col5:SetMaxLineCount(1)
             col5:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col5 = col5
 
             local col6 = wm:CreateControl("$(parent)_Col6", row, CT_LABEL)
             col6:SetAnchor(LEFT, col5, RIGHT, 8, 0)
             col6:SetAnchor(RIGHT, row, RIGHT, -8, 0)
+            col6:SetHeight(20)
             col6:SetFont("ZoFontGameSmall")
             col6:SetVerticalAlignment(TEXT_ALIGN_CENTER)
+            col6:SetMaxLineCount(1)
             col6:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
             row.col6 = col6
 
@@ -1717,7 +1724,7 @@ function FR:BuildBidsReconUI(parent)
             bpDelBtn:SetAnchor(RIGHT, row, RIGHT, -4, 0)
             bpDelBtn:SetDimensions(22, 22)
             bpDelBtn:SetFont("ZoFontGameBold")
-            bpDelBtn:SetText("×")
+            bpDelBtn:SetText("X")
             self:StyleTactileButton(bpDelBtn, {
                 normalBg = { 0.14, 0.05, 0.05, 0.90 },
                 hoverBg = { 0.28, 0.08, 0.08, 0.98 },
@@ -1745,13 +1752,13 @@ function FR:BuildBidsReconUI(parent)
                     if m and (m.kind == "house_out" or m.kind == "wayshrine") and pinnedAdded < 4 then
                         pinnedAdded = pinnedAdded + 1
                         local routeName = m.shortLabel or m.name or m.displayName or "Route"
-                        AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. cityDisp .. ":|r " .. routeName, function()
+                        AddMenuItem("|cFFD700* Pin as Preferred Port for " .. cityDisp .. ":|r " .. routeName, function()
                             self:PinPreferredHubPort(hubKey, m, cityDisp)
                         end)
                     end
                 end
                 if self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hubKey] and self.ClearPreferredHubPort then
-                    AddMenuItem("|cCCCCCC× Clear Pinned Port for " .. cityDisp .. "|r", function()
+                    AddMenuItem("|cCCCCCCx Clear Pinned Port for " .. cityDisp .. "|r", function()
                         self:ClearPreferredHubPort(hubKey, cityDisp)
                     end)
                 end
@@ -1771,7 +1778,7 @@ function FR:BuildBidsReconUI(parent)
                         end)
                     end
                     AddPinPortMenuItems(bp.hubKey, bp.city, methods)
-                    AddMenuItem(bp.isPlaced and "Uncheck Placed Status" or "Mark Bid Stop Placed ✓", function()
+                    AddMenuItem(bp.isPlaced and "Uncheck Placed Status" or "Mark Bid Stop Placed OK", function()
                         if self.ToggleBidStopPlaced then self:ToggleBidStopPlaced(bp.key) end
                     end)
                     AddMenuItem("|cFF5555Remove from Bid Plan|r", function()
@@ -1849,80 +1856,80 @@ function FR:BuildBidsReconUI(parent)
                     local b = control.bidData
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|c00FFCC%s|r", b.kioskName), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("• Guild: |cFFFFFF%s|r", b.guildName), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Bid Amount: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(b.amount)), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Guild: |cFFFFFF%s|r", b.guildName), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Bid Amount: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(b.amount)), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
                     if b.refundTime and b.refundTime > 0 then
                         local refAgo = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - b.refundTime))
-                        InformationTooltip:AddLine(string.format("• Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
                     end
-                    InformationTooltip:AddLine(string.format("• Timestamp: |c888888%s|r", FormatTimestampESO(b.timestamp)), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Timestamp: |c888888%s|r", FormatTimestampESO(b.timestamp)), "ZoFontGameSmall")
                 elseif control.reconData then
                     local rData = control.reconData
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|c00FFCC%s|r", rData.trader or "Trader"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("• Location: |cFFFFFF%s, %s|r", rData.city or "?", rData.zone or "?"), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Controlling Guild: |cFFD700%s|r", rData.guildName or "Unverified"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r", rData.city or "?", rData.zone or "?"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Controlling Guild: |cFFD700%s|r", rData.guildName or "Unverified"), "ZoFontGameSmall")
                     if rData.priorGuildName and rData.priorGuildName ~= "" then
-                        InformationTooltip:AddLine(string.format("• Prior-Week Holder: |cCCCCCC%s|r", rData.priorGuildName), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Prior-Week Holder: |cCCCCCC%s|r", rData.priorGuildName), "ZoFontGameSmall")
                     end
                     if rData.postFlipRec then
                         local pf = rData.postFlipRec
                         if pf.firstVacantAt and pf.firstVacantAt > 0 then
-                            InformationTooltip:AddLine(string.format("• Post-Flip Confirmed Empty: |c59E08A%s|r (%s)",
+                            InformationTooltip:AddLine(string.format("- Post-Flip Confirmed Empty: |c59E08A%s|r (%s)",
                                 FormatTimestampESO(pf.firstVacantAt), pf.vacantSource or "Recon"), "ZoFontGameSmall")
                         end
                         if pf.status == "claimed" then
                             local durStr = (self.FormatVacancyDurationShort and self.FormatVacancyDurationShort(pf.vacancyDurationSec)) or "later"
-                            InformationTooltip:AddLine(string.format("• Claimed Post-Flip By: |cFF9900%s|r (after %s open)",
+                            InformationTooltip:AddLine(string.format("- Claimed Post-Flip By: |cFF9900%s|r (after %s open)",
                                 pf.claimedByGuildName or rData.guildName or "Guild", durStr), "ZoFontGameSmall")
                             local dispNote = (pf.displacedFromTrader and pf.displacedFromTrader ~= "")
-                                and string.format(" — displaced from %s (%s)", pf.displacedFromTrader, pf.displacedFromCity or "?")
+                                and string.format(" - displaced from %s (%s)", pf.displacedFromTrader, pf.displacedFromCity or "?")
                                 or ""
-                            InformationTooltip:AddLine("|cFFAA33• Intel: Confirms claiming guild LOST their Tuesday auction bids" .. dispNote .. "!|r", "ZoFontGameSmall")
+                            InformationTooltip:AddLine("|cFFAA33- Intel: Confirms claiming guild LOST their Tuesday auction bids" .. dispNote .. "!|r", "ZoFontGameSmall")
                         end
                     end
-                    InformationTooltip:AddLine(string.format("• Source: |c59E08A%s|r", rData.source or "Directory"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Source: |c59E08A%s|r", rData.source or "Directory"), "ZoFontGameSmall")
                     if rData.notes and rData.notes ~= "" then
-                        InformationTooltip:AddLine(string.format("• Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
                     end
                     if rData.timestamp and rData.timestamp > 0 then
-                        InformationTooltip:AddLine(string.format("• Scouted: |c888888%s|r", FormatTimestampESO(rData.timestamp)), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Scouted: |c888888%s|r", FormatTimestampESO(rData.timestamp)), "ZoFontGameSmall")
                     else
-                        InformationTooltip:AddLine("• Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
+                        InformationTooltip:AddLine("- Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
                     end
-                    InformationTooltip:AddLine("• Right-click row to teleport to this hub", "ZoFontGameSmall")
+                    InformationTooltip:AddLine("- Right-click row to teleport to this hub", "ZoFontGameSmall")
                 elseif control.bidPlanData then
                     local bp = control.bidPlanData
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|cFFD700#%d %s|r |c00FFCC[%s]|r", bp.routeRank or 1, bp.trader or "?", bp.guildName or "Guild"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("• Location: |cFFFFFF%s, %s|r%s", bp.city or "?", bp.zoneDisplay or bp.zone or "?", bp.isOutlaw and " |cFF66CC(Outlaw)|r" or ""), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("• Planned Bid: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(bp.amount or 0)), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r%s", bp.city or "?", bp.zoneDisplay or bp.zone or "?", bp.isOutlaw and " |cFF66CC(Outlaw)|r" or ""), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Planned Bid: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(bp.amount or 0)), "ZoFontGameSmall")
                     if bp.bankGold then
                         local bColor = (bp.bankGold >= bp.amount) and "59E08A" or "FF5555"
-                        InformationTooltip:AddLine(string.format("• Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
                     end
-                    InformationTooltip:AddLine(string.format("• Status: %s", bp.isPlaced and ("|c59E08A✓ " .. (bp.placedSource or "Placed") .. "|r") or "|cFFD700○ Pending|r"), "ZoFontGameSmall")
+                    InformationTooltip:AddLine(string.format("- Status: %s", bp.isPlaced and ("|c59E08AOK " .. (bp.placedSource or "Placed") .. "|r") or "|cFFD700o Pending|r"), "ZoFontGameSmall")
                     if bp.notes and bp.notes ~= "" then
-                        InformationTooltip:AddLine(string.format("• Notes: |cCCCCCC%s|r", bp.notes), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", bp.notes), "ZoFontGameSmall")
                     end
                     if bp.teleport then
                         local costStr = (bp.teleport.cost and bp.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(bp.teleport.cost) .. "g") or "Free (0g)"
-                        InformationTooltip:AddLine(string.format("• Best Port: %s |cAAAAAA[%s]|r", bp.teleport.label or "None", costStr), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", bp.teleport.label or "None", costStr), "ZoFontGameSmall")
                     end
                     if bp.hubKey and self.GetHubPathingStatus then
                         local ps = self:GetHubPathingStatus(bp.hubKey)
                         if ps then
-                            InformationTooltip:AddLine(string.format("• 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
+                            InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
                         end
                     end
-                    InformationTooltip:AddLine("• Right-click row for alternate ports or removal", "ZoFontGameSmall")
+                    InformationTooltip:AddLine("- Right-click row for alternate ports or removal", "ZoFontGameSmall")
                 elseif control.speedrunData then
                     local h = control.speedrunData
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|c00FFCC#%d %s|r |cAAAAAA(%s)|r", h.rank or 1, h.city or "?", h.zone or "?"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("• Candidate Stalls: |cFFFFFF%d / %d|r  (Vacant: |c59E08A%d|r, Vacated: |cFF9900%d|r, Owned: |c888888%d|r)",
+                    InformationTooltip:AddLine(string.format("- Candidate Stalls: |cFFFFFF%d / %d|r  (Vacant: |c59E08A%d|r, Vacated: |cFF9900%d|r, Owned: |c888888%d|r)",
                         #(h.candidates or {}), h.totalStalls or 0, h.vacantStalls or 0, h.vacatedStalls or 0, h.ownedStalls or 0), "ZoFontGameSmall")
                     for cIdx = 1, math.min(6, #(h.candidates or {})) do
                         local c = h.candidates[cIdx]
@@ -1931,7 +1938,7 @@ function FR:BuildBidsReconUI(parent)
                     end
                     if h.teleport then
                         local costStr = (h.teleport.cost and h.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(h.teleport.cost) .. "g") or "Free (0g)"
-                        InformationTooltip:AddLine(string.format("• Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
                         if h.teleport.hint and h.teleport.hint ~= "" then
                             InformationTooltip:AddLine(string.format("  |c59E08A%s|r", h.teleport.hint), "ZoFontGameSmall")
                         end
@@ -1939,16 +1946,16 @@ function FR:BuildBidsReconUI(parent)
                     if h.hubKey and self.GetHubPathingStatus then
                         local ps = self:GetHubPathingStatus(h.hubKey)
                         if ps then
-                            InformationTooltip:AddLine(string.format("• 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
+                            InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
                         end
                     end
                     if h.altMethods and #h.altMethods > 1 then
-                        InformationTooltip:AddLine(string.format("• %d Teleport Options (Right-click row to choose)", #h.altMethods), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- %d Teleport Options (Right-click row to choose)", #h.altMethods), "ZoFontGameSmall")
                     else
-                        InformationTooltip:AddLine("• Right-click row for travel & check options", "ZoFontGameSmall")
+                        InformationTooltip:AddLine("- Right-click row for travel & check options", "ZoFontGameSmall")
                     end
                     if h.tipNote and h.tipNote ~= "" then
-                        InformationTooltip:AddLine(string.format("• |cE6C387%s|r", h.tipNote), "ZoFontGameSmall")
+                        InformationTooltip:AddLine(string.format("- |cE6C387%s|r", h.tipNote), "ZoFontGameSmall")
                     end
                 end
             end)
@@ -2179,7 +2186,7 @@ function FR:UpdateHeaderArrows()
     end
 
     if self.bidsSubView == "recon" then
-        local arrow = self.reconSortAsc and " ▲" or " ▼"
+        local arrow = self.reconSortAsc and " ^" or " v"
         local col = self.reconSortCol
         if self.bidsH1 then self.bidsH1:SetText("TRADER NPC" .. (col == "guild" and arrow or "")) end
         if self.bidsH2 then self.bidsH2:SetText("CITY / ZONE" .. (col == "kiosk" and arrow or "")) end
@@ -2202,7 +2209,7 @@ function FR:UpdateHeaderArrows()
         if self.bidsH5 then self.bidsH5:SetText("TELEPORT") end
         if self.bidsH6 then self.bidsH6:SetText("CHECK") end
     else
-        local arrow = self.bidsSortAsc and " ▲" or " ▼"
+        local arrow = self.bidsSortAsc and " ^" or " v"
         local col = self.bidsSortCol
         if self.bidsH1 then self.bidsH1:SetText("GUILD" .. (col == "guild" and arrow or "")) end
         if self.bidsH2 then self.bidsH2:SetText("KIOSK TRADER & LOCATION" .. (col == "kiosk" and arrow or "")) end
@@ -2416,10 +2423,10 @@ function FR:UpdateBidsUI()
                 table.insert(gParts, string.format("%s: %d (%s)%s%s", gs.guildShort or "?", gs.count, self.FormatBidGoldShort and self.FormatBidGoldShort(gs.gold) or tostring(gs.gold), capBadge, warn))
             end
             table.sort(gParts)
-            local guildBreak = (#gParts > 0) and ("  |  " .. table.concat(gParts, " • ")) or ""
+            local guildBreak = (#gParts > 0) and ("  |  " .. table.concat(gParts, " | ")) or ""
             local capSummary = ((stats.capped or 0) > 0) and string.format(", |cFF6633%d full|r", stats.capped) or ""
             self.bidsRibbonLbl:SetText(string.format(
-                "• |cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r%s)  |  Total: |cFFD700%sg|r%s",
+                "|cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r%s)  |  Total: |cFFD700%sg|r%s",
                 bt.planLabel or "Bid Plan", stats.total or 0, stats.placed or 0, stats.remaining or 0, capSummary,
                 ZO_LocalizeDecimalNumber(stats.totalGold or 0), guildBreak
             ))
@@ -2458,7 +2465,7 @@ function FR:UpdateBidsUI()
                 or "All History"
 
             self.bidsRibbonLbl:SetText(string.format(
-                "• |cE6C387%s:|r |cFFFFFF%d|r bids  |  Committed: |cFFD700%sg|r  |  Won: |c59E08A%s|r  |  Refunded: |c888888%sg|r",
+                "|cE6C387%s:|r |cFFFFFF%d|r bids  |  Committed: |cFFD700%sg|r  |  Won: |c59E08A%s|r  |  Refunded: |c888888%sg|r",
                 roundLabel, totalBids, ZO_LocalizeDecimalNumber(totalCommitted), wonSummary, ZO_LocalizeDecimalNumber(totalRefunded)
             ))
         elseif isSpeedrun then
@@ -2473,7 +2480,7 @@ function FR:UpdateBidsUI()
 
             if isRecon then
                 self.bidsRibbonLbl:SetText(string.format(
-                    "• |c00FFCCData Recon:|r Verified: |c59E08A%d/%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFFD700%d open|r, |cFF9900%d claimed|r)  |  Vacated: |cFFD700%d|r  |  Unscouted Stops: |cFFFFFF%d|r",
+                    "|c00FFCCData Recon:|r Verified: |c59E08A%d/%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFFD700%d open|r, |cFF9900%d claimed|r)  |  Vacated: |cFFD700%d|r  |  Unscouted Stops: |cFFFFFF%d|r",
                     verifiedWk, totalDir, totalEmpty, vacantCnt, claimedCnt, vacatedCnt, stats.hubCount or 0
                 ))
             else
@@ -2490,7 +2497,7 @@ function FR:UpdateBidsUI()
                     missStr = string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, table.concat(names, ", "))
                 end
                 self.bidsRibbonLbl:SetText(string.format(
-                    "• |cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
+                    "|cFF9900Flip Speedrun:|r %s  |  Scan: |c00FFCC%d/%d|r  |  Vacant: |c59E08A%d|r  |  Vacated: |cFFD700%d|r  |  Stops: |cFFFFFF%d|r",
                     missStr, verifiedWk, totalDir, vacantCnt, vacatedCnt, stats.hubCount or 0
                 ))
             end
@@ -2504,7 +2511,7 @@ function FR:UpdateBidsUI()
             local unverifiedCnt = self.reconUnverifiedCount or 0
             local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
             self.bidsRibbonLbl:SetText(string.format(
-                "• |c00FFCCGround Recon:|r Verified: |c59E08A%d / %d|r  |  Open Now: |cFFD700%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFF9900%d Claimed|r)  |  Unverified: |c888888%d|r",
+                "|c00FFCCGround Recon:|r Verified: |c59E08A%d / %d|r  |  Open Now: |cFFD700%d|r  |  Post-Flip Empty: |c59E08A%d|r (|cFF9900%d Claimed|r)  |  Unverified: |c888888%d|r",
                 verifiedWk, totalDir, vacantCnt, pfTotal, pfClaimed, unverifiedCnt
             ))
 
@@ -2564,7 +2571,7 @@ function FR:BindBidsReconRow(row, item, idx)
         end
 
         if isPlaced then
-            row.col1:SetText(string.format("|c59E08A✓ #%d %s|r", item.routeRank or idx, item.guildShort or "Guild"))
+            row.col1:SetText(string.format("|c59E08AOK #%d %s|r", item.routeRank or idx, item.guildShort or "Guild"))
         elseif isCapped then
             row.col1:SetText(string.format("|cFF6633[%d/%d] #%d %s|r", item.guildActiveBids or 10, item.guildMaxBids or 10, item.routeRank or idx, item.guildShort or "Guild"))
         else
@@ -2573,18 +2580,18 @@ function FR:BindBidsReconRow(row, item, idx)
 
         local outlawTag = item.isOutlaw and " |cFF66CC(Outlaw)|r" or ""
         if isPlaced then
-            row.col2:SetText(string.format("|c778877%s — %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
+            row.col2:SetText(string.format("|c778877%s - %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|c779977%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
-            row.col4:SetText(string.format("|c59E08A● %s|r", item.placedSource or "Placed"))
+            row.col4:SetText(string.format("|c59E08A* %s|r", item.placedSource or "Placed"))
         elseif isCapped then
-            row.col2:SetText(string.format("|c887777%s — %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
+            row.col2:SetText(string.format("|c887777%s - %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|c887777%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
-            row.col4:SetText(string.format("|cFF6633⚠ Guild Full (%d/%d)|r", item.guildActiveBids or 10, item.guildMaxBids or 10))
+            row.col4:SetText(string.format("|cFF6633[!] Guild Full (%d/%d)|r", item.guildActiveBids or 10, item.guildMaxBids or 10))
         else
-            row.col2:SetText(string.format("|cFFFFFF%s|r |cAAAAAA— %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
+            row.col2:SetText(string.format("|cFFFFFF%s|r |cAAAAAA- %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
             local tp = item.teleport or {}
-            local statusStr = lowFunds and "|cFF5555! Low Bank|r" or (tp.label or "|cFFD700○ Pending|r")
+            local statusStr = lowFunds and "|cFF5555! Low Bank|r" or (tp.label or "|cFFD700o Pending|r")
             row.col4:SetText(statusStr)
         end
 
@@ -2633,7 +2640,7 @@ function FR:BindBidsReconRow(row, item, idx)
         row.col2:SetText(item.kioskName or "Unknown Kiosk")
         row.col3:SetText(string.format("|cCCCCCC%s|r", item.bidder or "Staff"))
         row.col4:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
-        row.col5:SetText(string.format("|c%s● %s|r", item.statusColor or "FFFFFF", item.statusText or "Pending"))
+        row.col5:SetText(string.format("|c%s* %s|r", item.statusColor or "FFFFFF", item.statusText or "Pending"))
 
         local timeAgo = (item.timestamp and item.timestamp > 0) and ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - item.timestamp)) or "--"
         row.col6:SetText(timeAgo)
@@ -2656,7 +2663,7 @@ function FR:BindBidsReconRow(row, item, idx)
         end
 
         if isChecked then
-            row.col1:SetText(string.format("|c666666✓ #%d %s|r", item.rank or idx, item.city or "?"))
+            row.col1:SetText(string.format("|c666666OK #%d %s|r", item.rank or idx, item.city or "?"))
         elseif isVacant then
             row.col1:SetText(string.format("|c59E08A* #%d %s|r", item.rank or idx, item.city or "?"))
         else
@@ -2761,11 +2768,11 @@ function FR:BindBidsReconRow(row, item, idx)
             if row.rowBg then
                 row.rowBg:SetCenterColor(0.06, 0.16, 0.08, 0.78)
             end
-            row.col1:SetText(string.format("|cFFD700⭐ %s|r", item.trader or "Trader"))
+            row.col1:SetText(string.format("|cFFD700* %s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
-            row.col3:SetText("|c59E08A⭐ VACANT / OPEN|r")
+            row.col3:SetText("|c59E08A* VACANT / OPEN|r")
             local openDetail = (item.priorGuildName and item.priorGuildName ~= "")
-                and string.format("|c00FFCC(Open • Prior: %s)|r", item.priorGuildName)
+                and string.format("|c00FFCC(Open | Prior: %s)|r", item.priorGuildName)
                 or "|c00FFCC(No Guild Claimed)|r"
             row.col4:SetText(openDetail)
             row.col5:SetText(string.format("|c00FFCC%s|r", item.source or "Recon"))
@@ -2777,32 +2784,32 @@ function FR:BindBidsReconRow(row, item, idx)
             end
             local pf = item.postFlipRec
             local durTxt = (pf and pf.vacancyDurationSec and self.FormatVacancyDurationShort)
-                and (" • " .. self.FormatVacancyDurationShort(pf.vacancyDurationSec) .. " open")
+                and (" | " .. self.FormatVacancyDurationShort(pf.vacancyDurationSec) .. " open")
                 or ""
-            row.col1:SetText(string.format("|cFF9900⚑ %s|r", item.trader or "Trader"))
+            row.col1:SetText(string.format("|cFF9900[F] %s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
-            row.col3:SetText("|cFF9900⚑ CLAIMED EMPTY|r")
+            row.col3:SetText("|cFF9900[F] CLAIMED EMPTY|r")
             row.col4:SetText(string.format("|c00FFCC%s|r |cFFAA33(Lost Bids%s)|r", item.guildName or "Guild", durTxt))
             row.col5:SetText(string.format("|cFFBB44%s|r", item.source or "Scouted"))
             row.col6:SetText(timeAgo)
         elseif item.isCurrentWeek then
             row.col1:SetText(string.format("|cFFFFFF%s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
-            row.col3:SetText("|c59E08A● Verified (Week)|r")
+            row.col3:SetText("|c59E08A* Verified (Week)|r")
             row.col4:SetText(string.format("|c00FFCC%s|r", item.guildName or "None"))
             row.col5:SetText(string.format("|c59E08A%s|r", item.source or "Scouted"))
             row.col6:SetText(timeAgo)
         elseif item.isPriorWeek then
             row.col1:SetText(string.format("|cCCCCCC%s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
-            row.col3:SetText("|cE6C387○ Prior Week|r")
+            row.col3:SetText("|cE6C387o Prior Week|r")
             row.col4:SetText(string.format("|c888888%s|r", item.guildName or "None"))
             row.col5:SetText(string.format("|c888888%s|r", item.source or "Prior"))
             row.col6:SetText(timeAgo)
         else
             row.col1:SetText(string.format("|c777777%s|r", item.trader or "Trader"))
             row.col2:SetText(string.format("|c777777%s, %s|r", item.city or "?", item.zone or "?"))
-            row.col3:SetText("|c666666○ Unscavenged|r")
+            row.col3:SetText("|c666666o Unscavenged|r")
             row.col4:SetText("|c555555Unverified|r")
             row.col5:SetText("|c555555Directory|r")
             row.col6:SetText("--")
@@ -2831,19 +2838,19 @@ function FR:RenderBidsRows(keepScrollPos)
         if isBidPlan then
             local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, capped = 0 }
             local capNote = ((stats.capped or 0) > 0) and string.format(", %d guild-full", stats.capped) or ""
-            self.bidsStatLbl:SetText(string.format("Bid Planner: %d planned (%d placed, %d remaining%s)  •  Right-click row to pin preferred port",
+            self.bidsStatLbl:SetText(string.format("Bid Planner: %d planned (%d placed, %d remaining%s)  |  Right-click row to pin preferred port",
                 stats.total or 0, stats.placed or 0, stats.remaining or 0, capNote))
         elseif isBids then
-            self.bidsStatLbl:SetText(string.format("Bids Ledger: %d records  •  Mouse-wheel or drag brass scrollbar", total))
+            self.bidsStatLbl:SetText(string.format("Bids Ledger: %d records  |  Mouse-wheel or drag brass scrollbar", total))
         elseif isSpeedrun then
             local stats = self.speedrunStats or {}
-            self.bidsStatLbl:SetText(string.format("Flip Speedrun: %d hubs (%d candidate stalls, %d confirmed open)  •  Right-click row for alternate ports",
+            self.bidsStatLbl:SetText(string.format("Flip Speedrun: %d hubs (%d candidate stalls, %d confirmed open)  |  Right-click row for alternate ports",
                 total, stats.candidateTotal or 0, stats.vacantTotal or 0))
         else
             local verifiedWk = self.reconVerifiedThisWeekCount or 0
             local totalDir = self.reconTotalDirectoryCount or self.KIOSK_DIRECTORY_COUNT or 288
             local knownGuilds = self.reconKnownGuildsCount or 0
-            self.bidsStatLbl:SetText(string.format("Ground Recon: %d/%d Tamriel kiosks verified this week  •  %d trading guilds indexed", verifiedWk, totalDir, knownGuilds))
+            self.bidsStatLbl:SetText(string.format("Ground Recon: %d/%d Tamriel kiosks verified this week  |  %d trading guilds indexed", verifiedWk, totalDir, knownGuilds))
         end
     end
 end

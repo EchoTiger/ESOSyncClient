@@ -1206,7 +1206,7 @@ function FR:PinPreferredHubPort(hubKey, method, cityName)
         playerType = method.playerType,
     }
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("preferred_port") end
-    self.PrintChat(string.format("|cFFD700★ Pinned Preferred Port|r for |c00FFCC%s|r -> |cFFFFFF%s|r",
+    self.PrintChat(string.format("|cFFD700* Pinned Preferred Port|r for |c00FFCC%s|r -> |cFFFFFF%s|r",
         cityName or hubKey, method.shortLabel or method.name or method.displayName or "Port"))
     if self.CollectSpeedrunData then self:CollectSpeedrunData() end
     if self.CollectBidTrailData then self:CollectBidTrailData() end
@@ -1350,7 +1350,7 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
         if pinnedIdx then
             local chosen = table.remove(methods, pinnedIdx)
             chosen.isPinned = true
-            chosen.label = "|cFFD700★|r " .. (chosen.label or chosen.shortLabel or "Pinned")
+            chosen.label = "|cFFD700*|r " .. (chosen.label or chosen.shortLabel or "Pinned")
             table.insert(methods, 1, chosen)
         end
     end
@@ -1767,7 +1767,7 @@ function FR:CollectSpeedrunData()
             if wasClaimedPostFlip then
                 hub.claimedVacancyStalls = hub.claimedVacancyStalls + 1
                 traderEntry.score = 800
-                traderEntry.reasonTag = "|cFF9900⚑ Claimed Empty|r"
+                traderEntry.reasonTag = "|cFF9900[F] Claimed Empty|r"
                 traderEntry.reasonDetail = string.format("Was empty -> claimed by %s (lost bids!)", k.guildName or "Guild")
                 table.insert(hub.claimedCandidates, traderEntry)
             else
@@ -1838,9 +1838,9 @@ function FR:CollectSpeedrunData()
                     traderEntry.reasonTag = string.format("|cAAAAAA%d%% Churn|r", math.floor(churn * 100))
                 end
                 if priorGuild ~= "" then
-                    traderEntry.reasonDetail = string.format("Prior: %s (%dwk) • %d%% churn", priorGuild, math.max(1, priorTenure), math.floor(churn * 100))
+                    traderEntry.reasonDetail = string.format("Prior: %s (%dwk) | %d%% churn", priorGuild, math.max(1, priorTenure), math.floor(churn * 100))
                 else
-                    traderEntry.reasonDetail = string.format("Historical %d%% churn • %dx past open", math.floor(churn * 100), vacHist)
+                    traderEntry.reasonDetail = string.format("Historical %d%% churn | %dx past open", math.floor(churn * 100), vacHist)
                 end
             end
 
@@ -1901,12 +1901,12 @@ function FR:CollectSpeedrunData()
         elseif hub.vacantStalls > 0 then
             hub.bestScore = -500
             hub.hubScore = -500
-            hub.topReasonTag = "|c59E08A✓ Empty Logged|r"
+            hub.topReasonTag = "|c59E08A[OK] Empty Logged|r"
             hub.topReasonDetail = string.format("All stalls scouted (%d confirmed empty logged).", hub.vacantStalls)
         elseif hub.claimedVacancyStalls > 0 then
             hub.bestScore = -600
             hub.hubScore = -600
-            hub.topReasonTag = "|cFF9900⚑ Claimed Empty|r"
+            hub.topReasonTag = "|cFF9900[F] Claimed Empty|r"
             hub.topReasonDetail = string.format("%d post-flip empty stall(s) claimed by guilds.", hub.claimedVacancyStalls)
         else
             hub.bestScore = -1000
@@ -2336,14 +2336,14 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
             local priorName = self.LookupPriorWeekHolderForTrader and self:LookupPriorWeekHolderForTrader(resolved.trader) or ""
             local priorNote = (priorName and priorName ~= "") and string.format(" (Prior: %s)", priorName) or ""
             self.PrintChat(string.format(
-                "|c59E08A★ EMPTY KIOSK LOGGED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r%s — confirmed post-flip vacancy saved! (Sweeps will track who claims it)",
+                "|c59E08A* EMPTY KIOSK LOGGED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r%s - confirmed post-flip vacancy saved! (Sweeps will track who claims it)",
                 resolved.trader or "?", resolved.city or "?", resolved.zone or "?", priorNote
             ))
             if self.PlayFissalSound then
                 self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
             end
         else
-            self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r — HIRE NOW!",
+            self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r - HIRE NOW!",
                 resolved.trader or "?", resolved.city or "?", resolved.zone or "?"))
             if self.PlayFissalSound then
                 self:PlayFissalSound(SOUNDS and SOUNDS.LEVEL_UP)
@@ -2566,7 +2566,7 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
 
         if isTarget and self._speedrunArrivedHubKey == dispHub.hubKey then
             if (not self:IsSpeedrunReconMode()) and (dispHub.vacantStalls or 0) > 0 then
-                self.PrintChat(string.format("|c59E08AAuto-Port paused [Hire Mode]:|r Vacant stall flagged in |cFFD700%s|r — hire, switch to Recon mode, or click Mark Done!", dispHub.city or "?"))
+                self.PrintChat(string.format("|c59E08AAuto-Port paused [Hire Mode]:|r Vacant stall flagged in |cFFD700%s|r - hire, switch to Recon mode, or click Mark Done!", dispHub.city or "?"))
                 return
             end
             local nowSec = GetTimeStamp and GetTimeStamp() or 0
@@ -2715,17 +2715,17 @@ function FR:UpdateSpeedrunHudSweepButton()
         if not isCoopOn then
             hud.coopLbl:SetText("|c777777Co-op Recon: OFF (click Co-op toggle below to resume background probing)|r")
         elseif st and st.active and st.pausedForZoning then
-            hud.coopLbl:SetText(string.format("|cFFAA00Co-op #6+:|r Paused for loading screen • Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
+            hud.coopLbl:SetText(string.format("|cFFAA00Co-op #6+:|r Paused for loading screen | Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
         elseif st and st.active and st.phase == "guild_probe" then
-            hud.coopLbl:SetText(string.format("|c00FFCCCo-op #6+:|r Probing %d/%d (%s) • Cleared: |c59E08A%d|r",
+            hud.coopLbl:SetText(string.format("|c00FFCCCo-op #6+:|r Probing %d/%d (%s) | Cleared: |c59E08A%d|r",
                 st.probeIndex or 0, st.totalProbes or 0, TruncateGpsLabel(st.currentGuildName or "...", 18), self._coopStopsCleared or 0))
         elseif st and st.active and st.phase == "guild_finder" then
-            hud.coopLbl:SetText(string.format("|c00FFCCSweep 1/2:|r %s (%d mapped) • Co-op queued next",
+            hud.coopLbl:SetText(string.format("|c00FFCCSweep 1/2:|r %s (%d mapped) | Co-op queued next",
                 st.currentPassLabel or "Guild Finder", st.kiosksHarvested or 0))
         elseif self._trickleProbePending then
-            hud.coopLbl:SetText(string.format("|c59E08ACo-op #6+:|r Next look-ahead batch in 12s • Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
+            hud.coopLbl:SetText(string.format("|c59E08ACo-op #6+:|r Next look-ahead batch in 12s | Cleared: |c59E08A%d|r stops", self._coopStopsCleared or 0))
         else
-            hud.coopLbl:SetText(string.format("|c88AACC%s:|r Ready • Cleared: |c59E08A%d|r stops", "Co-op #6+", self._coopStopsCleared or 0))
+            hud.coopLbl:SetText(string.format("|c88AACC%s:|r Ready | Cleared: |c59E08A%d|r stops", "Co-op #6+", self._coopStopsCleared or 0))
         end
     end
 end
@@ -2784,10 +2784,10 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
         local hiddenHubs = tonumber(stats.entrenchedHiddenHubs) or 0
         if self.speedrunFilter == "LIKELY" and hiddenEntrenched > 0 then
             hud.stopBox:SetEdgeColor(0.25, 0.95, 0.55, 0.95)
-            hud.hubTitle:SetText("|c59E08A★ High-Yield Recon Complete!|r")
+            hud.hubTitle:SetText("|c59E08A* High-Yield Recon Complete!|r")
             hud.stallsLbl:SetText(string.format("Remaining %d stall(s) in %d hub(s) are entrenched multi-week holders.", hiddenEntrenched, hiddenHubs))
             hud.routeLbl:SetText("Click |cFFD700[Full Sweep]|r below to include low-churn entrenched stalls.")
-            hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed) • /fr vacant for report",
+            hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed) | /fr vacant for report",
                 stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
             hud.portBtn:SetText("Full Sweep (All)")
             hud.portBtn:SetEnabled(true)
@@ -2818,7 +2818,7 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
     if showHireAlert then
         hud.stopBox:SetEdgeColor(0.25, 0.95, 0.45, 1.0)
         if isReconMode then
-            hud.hubTitle:SetText(string.format("|c59E08A★ LOGGED EMPTY #%d: %s|r |cAAAAAA(%s)|r",
+            hud.hubTitle:SetText(string.format("|c59E08A* LOGGED EMPTY #%d: %s|r |cAAAAAA(%s)|r",
                 hub.rank or 1, hub.city or "?", hub.zone or "?"))
         elseif hasArrived then
             hud.hubTitle:SetText(string.format("|c59E08A* VACANT FOUND: %s|r |cAAAAAA(%s)|r",
@@ -2937,9 +2937,9 @@ function FR:ToggleSpeedrunHUD(forceState)
         end
         self:ShowSpeedrunHUD()
         if consoleOpen then
-            self.PrintChat("Unified Wayfinder HUD |c59E08Aenabled|r (hidden while Command Console is open — close Console to view, or Right-Click [Mini HUD] to switch now).")
+            self.PrintChat("Unified Wayfinder HUD |c59E08Aenabled|r (hidden while Command Console is open - close Console to view, or Right-Click [Mini HUD] to switch now).")
             if self.bidsStatLbl then
-                self.bidsStatLbl:SetText("|c59E08A✓ Mini HUD ON|r — closes Command Console to view (Right-Click [Mini HUD] to switch immediately)")
+                self.bidsStatLbl:SetText("|c59E08A[OK] Mini HUD ON|r - closes Command Console to view (Right-Click [Mini HUD] to switch immediately)")
             end
         end
     else

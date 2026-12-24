@@ -500,6 +500,40 @@ public sealed class AddonInstallerServiceTests
     }
 
     [Fact]
+    public void CopyExeAtomically_ReplacesTargetAndLeavesNoNewFile()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var src = tempDir.WriteFile("src/RedfurSync.exe", "NEW-BYTES-1234");
+        var dst = tempDir.WriteFile("Programs/FissalRelay/RedfurSync.exe", "OLD");
+        // A stale .new from an interrupted earlier attempt must be overwritten, not trusted.
+        File.WriteAllText(dst + ".new", "STALE");
+
+        AddonInstallerService.CopyExeAtomically(src, dst);
+
+        Assert.Equal("NEW-BYTES-1234", File.ReadAllText(dst));
+        Assert.False(File.Exists(dst + ".new"));
+    }
+
+    [Fact]
+    public void CopyExeAtomically_WhenCopyFails_LeavesExistingTargetBytesUntouched()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var dst = tempDir.WriteFile("Programs/FissalRelay/RedfurSync.exe", "INSTALLED-GOOD-BYTES");
+        var missingSrc = Path.Combine(tempDir.Path, "src", "RedfurSync.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(missingSrc)!);
+
+        Assert.ThrowsAny<IOException>(() => AddonInstallerService.CopyExeAtomically(missingSrc, dst));
+        Assert.Equal("INSTALLED-GOOD-BYTES", File.ReadAllText(dst));
+        Assert.False(File.Exists(dst + ".new"));
+
+        // Destination staging path blocked by a directory: the copy throws, the installed exe is still intact.
+        var src = tempDir.WriteFile("src2/RedfurSync.exe", "NEW");
+        Directory.CreateDirectory(dst + ".new");
+        Assert.ThrowsAny<Exception>(() => AddonInstallerService.CopyExeAtomically(src, dst));
+        Assert.Equal("INSTALLED-GOOD-BYTES", File.ReadAllText(dst));
+    }
+
+    [Fact]
     public void VersionComparisons_NormalizeThreePartAndFourPartVersionsEqually()
     {
         Assert.False(RelayVersion.IsServerNewer("2.4.1.0", "2.4.1"));

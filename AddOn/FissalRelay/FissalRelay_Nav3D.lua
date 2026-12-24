@@ -315,7 +315,7 @@ function FR:GetTraderIndicatorTags(traderEntry, hub)
         local closest = hub and self:ComputeClosestToWayshrineForHub(hub) or nil
         if closest and closest == traderEntry.trader then
             isCloseToShrine = true
-            return "Town • Closest to Wayshrine", true
+            return "Town | Closest to Wayshrine", true
         end
         return "Town", false
     else
@@ -326,7 +326,7 @@ function FR:GetTraderIndicatorTags(traderEntry, hub)
             or string.find(hintLower, "outside", 1, true)
         then
             isCloseToShrine = true
-            return "Overland • Near Wayshrine", true
+            return "Overland | Near Wayshrine", true
         end
         return "Overland", false
     end
@@ -358,15 +358,15 @@ function FR:GetZoneTradersForDropdown(zoneUpper)
                 local tag, isClosest = self:GetTraderIndicatorTags(t, hub)
                 local label
                 if t.isOutlaw then
-                    label = string.format("%s — %s (Outlaw)", t.trader, hub.city)
+                    label = string.format("%s - %s (Outlaw)", t.trader, hub.city)
                 elseif t.category == "town" then
                     if isClosest then
-                        label = string.format("%s — %s (Closest to Wayshrine)", t.trader, hub.city)
+                        label = string.format("%s - %s (Closest to Wayshrine)", t.trader, hub.city)
                     else
-                        label = string.format("%s — %s (Town)", t.trader, hub.city)
+                        label = string.format("%s - %s (Town)", t.trader, hub.city)
                     end
                 else
-                    label = string.format("%s — %s (%s)", t.trader, hub.city, tag)
+                    label = string.format("%s - %s (%s)", t.trader, hub.city, tag)
                 end
                 table.insert(items, {
                     trader = t.trader,
@@ -636,7 +636,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
 
     if not zEntry then
         local curZoneName = GetUnitZone and CleanEsoStr(GetUnitZone("player") or "Current Zone") or "Current Zone"
-        AddMenuItem(string.format("|cFF9900%s|r — No Guild Traders in this Zone", curZoneName), function() end)
+        AddMenuItem(string.format("|cFF9900%s|r - No Guild Traders in this Zone", curZoneName), function() end)
         AddMenuItem("|c00FFCCOpen Fissal Bid Planner / All Tamriel Zones...|r", function()
             if self.ToggleConsole and self.SelectConsoleTab then
                 self.bidsSubView = "bidplan"
@@ -664,7 +664,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
             table.insert(sParts, string.format("%d Need Path", zSummary.needsPathHubs))
         end
         if #sParts > 0 then
-            hdrExtra = " • " .. table.concat(sParts, ", ")
+            hdrExtra = " | " .. table.concat(sParts, ", ")
         end
     end
     AddMenuItem(string.format("|cFF9900=== %s TRADERS%s ===|r", string.upper(zEntry.zoneDisplay), hdrExtra), function() end)
@@ -678,7 +678,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
             if #hub.traders == 1 then
                 local t = hub.traders[1]
                 local owner = self:LookupTraderCurrentOwner(t.trader)
-                AddMenuItem(string.format("|c00FFCC[Town]|r %s — %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
+                AddMenuItem(string.format("|c00FFCC[Town]|r %s - %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
                     self:SetZoneNavTarget({
                         hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                         trader = t.trader, isOutlaw = false, category = "town", indicator = "Town",
@@ -688,7 +688,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
                 -- Submenu if AddCustomSubMenuItem exists (LibCustomMenu) OR flat clickable cluster + closest stall
                 local subEntries = {}
                 table.insert(subEntries, {
-                    label = string.format("|c59E08A★ Guide to %s Stalls (Nearest of %d)|r%s", hub.city, #hub.traders, pTag),
+                    label = string.format("|c59E08A* Guide to %s Stalls (Nearest of %d)|r%s", hub.city, #hub.traders, pTag),
                     callback = function()
                         self:SetZoneNavTarget({
                             hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
@@ -709,12 +709,12 @@ function FR:ShowZoneTradersMenu(anchorControl)
                     local badge = isClosest and " |c59E08A(Closest to Wayshrine)|r" or ""
                     local owner = self:LookupTraderCurrentOwner(t.trader)
                     table.insert(subEntries, {
-                        label = string.format("%s%s |c888888• %s|r", t.trader, badge, owner),
+                        label = string.format("%s%s |c888888| %s|r", t.trader, badge, owner),
                         callback = function()
                             self:SetZoneNavTarget({
                                 hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                                 trader = t.trader, isOutlaw = false, category = "town",
-                                indicator = isClosest and "Town • Closest to Wayshrine" or "Town",
+                                indicator = isClosest and "Town | Closest to Wayshrine" or "Town",
                             })
                         end,
                     })
@@ -726,17 +726,17 @@ function FR:ShowZoneTradersMenu(anchorControl)
                         subEntries
                     )
                 else
-                    AddMenuItem(string.format("|c00FFCC[Town]|r %s (%d Stalls — Nearest)%s", hub.city, #hub.traders, pTag), function()
+                    AddMenuItem(string.format("|c00FFCC[Town]|r %s (%d Stalls - Nearest)%s", hub.city, #hub.traders, pTag), function()
                         self:SetZoneNavTarget({
                             hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                             trader = nil, isOutlaw = false, category = "town", indicator = "Town Cluster",
                         })
                     end)
                     if closest then
-                        AddMenuItem(string.format("   ↳ %s |c59E08A(Closest to Wayshrine)|r", closest), function()
+                        AddMenuItem(string.format("   -> %s |c59E08A(Closest to Wayshrine)|r", closest), function()
                             self:SetZoneNavTarget({
                                 hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
-                                trader = closest, isOutlaw = false, category = "town", indicator = "Town • Closest to Wayshrine",
+                                trader = closest, isOutlaw = false, category = "town", indicator = "Town | Closest to Wayshrine",
                             })
                         end)
                     end
@@ -754,7 +754,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
                 local owner = self:LookupTraderCurrentOwner(t.trader)
                 local pSt = self.GetHubPathingStatus and self:GetHubPathingStatus(hub.hubKey) or nil
                 local pTag = (pSt and pSt.menuBadge) and (" " .. pSt.menuBadge) or ""
-                AddMenuItem(string.format("|cFFD700[Overland]|r %s — %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
+                AddMenuItem(string.format("|cFFD700[Overland]|r %s - %s |c888888(%s)|r%s", hub.city, t.trader, owner, pTag), function()
                     self:SetZoneNavTarget({
                         hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                         trader = t.trader, isOutlaw = false, category = "overland", indicator = tag,
@@ -770,7 +770,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
             local t = hub.traders[1]
             if t then
                 local owner = self:LookupTraderCurrentOwner(t.trader)
-                AddMenuItem(string.format("|cFF66CC[Outlaw]|r %s — %s |c888888(%s)|r", hub.city, t.trader, owner), function()
+                AddMenuItem(string.format("|cFF66CC[Outlaw]|r %s - %s |c888888(%s)|r", hub.city, t.trader, owner), function()
                     self:SetZoneNavTarget({
                         hubKey = hub.hubKey, zone = zEntry.zone, city = hub.city,
                         trader = t.trader, isOutlaw = true, category = "outlaw", indicator = "Outlaw",
@@ -781,7 +781,7 @@ function FR:ShowZoneTradersMenu(anchorControl)
     end
 
     if self.zoneNavTarget then
-        AddMenuItem("|cFF5555× Clear Active Zone Trail|r", function()
+        AddMenuItem("|cFF5555x Clear Active Zone Trail|r", function()
             self:SetZoneNavTarget(nil)
         end)
     end
@@ -1471,7 +1471,7 @@ function FR:UpdateWayfinderGPS()
                 local arrivedLabel = self.zoneNavTarget.trader or self.zoneNavTarget.city or "Trader"
                 self._zoneNavArrivedSinceMs = nil
                 self:SetZoneNavTarget(nil)
-                self.PrintChat(string.format("✓ |c59E08AArrived at %s|r — Waypoint auto-cleared.", arrivedLabel))
+                self.PrintChat(string.format("OK |c59E08AArrived at %s|r - Waypoint auto-cleared.", arrivedLabel))
                 return
             end
         else
@@ -1889,7 +1889,7 @@ function FR:BuildUnifiedWayfinderPane(hud)
                     self:ExecuteHubTeleport(hub, m)
                 end)
                 if hub.hubKey and m.kind ~= "locked" and not m.isPinned and self.PinPreferredHubPort then
-                    AddMenuItem("|cFFD700★ Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
+                    AddMenuItem("|cFFD700* Pin as Preferred Port for " .. (hub.city or "City") .. ":|r " .. (m.shortLabel or m.name or m.displayName or "Route"), function()
                         self:PinPreferredHubPort(hub.hubKey, m, hub.city)
                     end)
                 end
@@ -1898,7 +1898,7 @@ function FR:BuildUnifiedWayfinderPane(hud)
                 AddMenuItem("|c888888No unlocked teleport available|r", function() end)
             end
             if hub.hubKey and self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hub.hubKey] and self.ClearPreferredHubPort then
-                AddMenuItem("|cAAAAAA× Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
+                AddMenuItem("|cAAAAAAx Clear Pinned Port for " .. (hub.city or "City") .. "|r", function()
                     self:ClearPreferredHubPort(hub.hubKey, hub.city)
                 end)
             end
@@ -2056,7 +2056,7 @@ function FR:BuildUnifiedWayfinderPane(hud)
             self.savedVars.settings.bidTrailAutoBid = false
             if curDry then
                 self.savedVars.settings.bidTrailDryRun = false
-                self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF — verifies guild & arms 1-click [Bid] button on exact target kiosk).")
+                self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF - verifies guild & arms 1-click [Bid] button on exact target kiosk).")
             else
                 self.savedVars.settings.bidTrailDryRun = true
                 self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
@@ -2208,13 +2208,13 @@ function FR:UpdateWayfinderHUD(skipCollect)
         local townCnt = #zEntry.townHubs
         local overCnt = #zEntry.overlandHubs
         local outCnt  = #zEntry.outlawHubs
-        hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d • Over: %d • Outlaw: %d",
+        hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  Town: %d | Over: %d | Outlaw: %d",
             zName, townCnt, overCnt, outCnt))
     else
         hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  |c888888No Guild Traders|r", zName))
     end
     if self._navRecorder and self._navRecorder.active then
-        hud.coopLbl:SetText("|c00FFCC● Recording 3D path...|r  •  Sprint cleanly to trader")
+        hud.coopLbl:SetText("|c00FFCC* Recording 3D path...|r  |  Sprint cleanly to trader")
     elseif zSummary then
         hud.coopLbl:SetText(zSummary.summaryText)
     else

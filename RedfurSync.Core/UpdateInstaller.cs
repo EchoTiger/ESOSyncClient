@@ -124,6 +124,10 @@ namespace RedfurSync
             if (string.IsNullOrWhiteSpace(stagedPath))
                 throw new ArgumentException("The staged update path must not be empty.", nameof(stagedPath));
 
+            // Never touch the live exe when there is no payload to replace it with.
+            if (!_fileSystem.FileExists(stagedPath))
+                return UpdateApplyResult.Failure("The staged update file is missing.");
+
             var oldPath = exePath + ".old";
             var originalMoved = false;
 
@@ -174,6 +178,10 @@ namespace RedfurSync
                 throw new ArgumentException("The executable path must not be empty.", nameof(exePath));
             if (string.IsNullOrWhiteSpace(stagedPath))
                 throw new ArgumentException("The staged update path must not be empty.", nameof(stagedPath));
+
+            // Fail before any write or move (pending.json, HEALTHY, .prev) when the staged payload is gone.
+            if (!_fileSystem.FileExists(stagedPath))
+                return UpdateApplyResult.Failure("The staged update file is missing.");
 
             string? dir = Path.GetDirectoryName(exePath);
             string installDir = !string.IsNullOrEmpty(dir) ? dir : (Path.GetDirectoryName(Path.GetFullPath(exePath)) ?? string.Empty);

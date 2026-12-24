@@ -221,6 +221,20 @@ public sealed class FileWatcherServiceTests
     }
 
     [Fact]
+    public void IsFileLocked_ReturnsFalse_WhenOnlyAnotherReaderHoldsFile()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var filePath = temporaryDirectory.WriteFile("SavedVariables/FissalRelay.lua", "-- initial");
+
+        if (OperatingSystem.IsWindows())
+        {
+            // OneDrive / Defender / the indexer hold read-only handles; that must not look like an ESO save in progress.
+            using var reader = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Assert.False(FileWatcherService.IsFileLocked(filePath));
+        }
+    }
+
+    [Fact]
     public async Task StartAsync_CreatesSavedVariablesOnFreshEsoInstall_AndDoesNotSilentlyEnrollAnon()
     {
         using var temporaryDirectory = new TemporaryDirectory();

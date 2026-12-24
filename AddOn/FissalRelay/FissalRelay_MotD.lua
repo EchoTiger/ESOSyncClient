@@ -187,15 +187,15 @@ end
 local DEFAULT_PRESETS = {
     raffle_push = {
         name = "Weekly Raffle Push",
-        text = "|cFFD700★ {guild_name} WEEKLY RAFFLE ({raffle_dates}) ★|r\nPot: currently at |cFFD700{raffle_pot}|r |t16:16:EsoUI/Art/currency/currency_gold.dds|t\nPool: |c00FFCCtickets in pool|r |c00FFCC{raffle_tickets}|r |t16:16:EsoUI/Art/icons/quest_ticket.dds|t\nParticipants: |cFFFFFFentrants|r |cFFFFFF{raffle_entrants}|r |t16:16:EsoUI/Art/compass/compass_groupLeader.dds|t\n1st: |cFFD700{raffle_first}|r | 2nd: |cFFAA00{raffle_second}|r | 3rd: |cFF8800{raffle_third}|r\nDeposit 1,000g in guild bank for 1 ticket! Drawing {drawing_date}.\nKiosk: |c59E08A{kiosk_location}|r",
+        text = "|cFFD700* {guild_name} WEEKLY RAFFLE ({raffle_dates}) *|r\nPot: currently at |cFFD700{raffle_pot}|r |t16:16:EsoUI/Art/currency/currency_gold.dds|t\nPool: |c00FFCCtickets in pool|r |c00FFCC{raffle_tickets}|r |t16:16:EsoUI/Art/icons/quest_ticket.dds|t\nParticipants: |cFFFFFFentrants|r |cFFFFFF{raffle_entrants}|r |t16:16:EsoUI/Art/compass/compass_groupLeader.dds|t\n1st: |cFFD700{raffle_first}|r | 2nd: |cFFAA00{raffle_second}|r | 3rd: |cFF8800{raffle_third}|r\nDeposit 1,000g in guild bank for 1 ticket! Drawing {drawing_date}.\nKiosk: |c59E08A{kiosk_location}|r",
     },
     winners = {
         name = "Winners Announcement",
-        text = "|cFFD700★ {guild_name} RAFFLE WINNERS ({raffle_prev_dates}) ★|r\nTotal Pot: |cFFD700{raffle_pot}|r gold!\n{raffle_winners}\nCongratulations! Gold has been dispatched by staff courier.\nNext week's raffle is now LIVE ({raffle_dates}). Good luck!",
+        text = "|cFFD700* {guild_name} RAFFLE WINNERS ({raffle_prev_dates}) *|r\nTotal Pot: |cFFD700{raffle_pot}|r gold!\n{raffle_winners}\nCongratulations! Gold has been dispatched by staff courier.\nNext week's raffle is now LIVE ({raffle_dates}). Good luck!",
     },
     trader_update = {
         name = "Trader Kiosk Notice",
-        text = "|c00FFCC★ {guild_name} TRADER UPDATE ★|r\nCurrent Kiosk: |c59E08A{kiosk_location}|r\nAll store sales and bank deposits directly fund our weekly trader bid!\nKeep listings stocked with 30 items. Thank you for your support!",
+        text = "|c00FFCC* {guild_name} TRADER UPDATE *|r\nCurrent Kiosk: |c59E08A{kiosk_location}|r\nAll store sales and bank deposits directly fund our weekly trader bid!\nKeep listings stocked with 30 items. Thank you for your support!",
     }
 }
 
@@ -743,7 +743,7 @@ function FR:BuildMotDStudio(parent)
     chipBarLbl2:SetText("|c888888Dates & Info:|r")
 
     local chipsRow2 = {
-        { label = "+ Dates", token = "{raffle_dates}", width = 76, tip = "Active weekly raffle date range (e.g. Sep 20 – Sep 27)." },
+        { label = "+ Dates", token = "{raffle_dates}", width = 76, tip = "Active weekly raffle date range (e.g. Sep 20 - Sep 27)." },
         { label = "+ Drawing", token = "{drawing_date}", width = 84, tip = "Next drawing deadline timestamp (e.g. Sunday, Sep 27 (7:00 PM ET))." },
         { label = "+ Prior Week", token = "{raffle_prev_dates}", width = 90, tip = "Prior sealed raffle week range (e.g. Sep 13 - Sep 20)." },
         { label = "+ Start", token = "{raffle_start}", width = 68, tip = "Start date of current raffle cycle (e.g. Sep 20)." },
@@ -1150,7 +1150,7 @@ function FR:UpdateMotDTelemetryBar(guildId)
         local kioskStr = ResolveLiveKioskLocation(guildId, guildName)
         local badgeText = "|c888888[NO RAFFLE]|r"
         if self.motdTelemetryBar then
-            self.motdTelemetryBar:SetText(string.format("%s |c00FFCC%s|r • Kiosk: |c59E08A%s|r • No weekly raffle configured",
+            self.motdTelemetryBar:SetText(string.format("%s |c00FFCC%s|r | Kiosk: |c59E08A%s|r | No weekly raffle configured",
                 badgeText, guildName ~= "" and guildName or "Guild", kioskStr))
             self.motdTelemetryBar.tooltipData = {
                 title = string.format("%s MotD Telemetry", guildName ~= "" and guildName or "Guild"),
@@ -1209,7 +1209,7 @@ function FR:UpdateMotDTelemetryBar(guildId)
     if raffleData and raffleData.winners and #raffleData.winners > 0 then
         local wParts = {}
         for _, w in ipairs(raffleData.winners) do
-            table.insert(wParts, string.format("• #%d %s (%s gold)", w.place or 1, tostring(w.name or "@winner"), FormatGold(w.prize)))
+            table.insert(wParts, string.format("- #%d %s (%s gold)", w.place or 1, tostring(w.name or "@winner"), FormatGold(w.prize)))
         end
         winnersTooltip = table.concat(wParts, "\n")
     else
@@ -1217,7 +1217,7 @@ function FR:UpdateMotDTelemetryBar(guildId)
     end
 
     if self.motdTelemetryBar then
-        local text = string.format("%s |c00FFCC%s|r • %s • Pot: |cFFD700%sg|r (%s tix, %s entrants)",
+        local text = string.format("%s |c00FFCC%s|r | %s | Pot: |cFFD700%sg|r (%s tix, %s entrants)",
             badgeText, guildName ~= "" and guildName or "Guild", rangeStr, FormatGold(pot), FormatGold(tickets), tostring(entrants))
         self.motdTelemetryBar:SetText(text)
 
@@ -1241,12 +1241,15 @@ function FR:UpdateMotDStudioGauge()
     local hasTokens = string.find(text, "{") ~= nil
 
     local guildId = self:ResolveGuildId(self.selectedGuildIndex)
-    local resChars = charCount
-    local resBytes = byteCount
+    local resChars, resBytes
     if hasTokens then
-        local resolved = self:ResolveMotDTokens(text, guildId)
+        local resolved = BalanceColorTags(self:ResolveMotDTokens(text, guildId))
         resChars = (zo_strlen and zo_strlen(resolved)) or #resolved
         resBytes = #resolved
+    else
+        local balanced = BalanceColorTags(text)
+        resChars = (zo_strlen and zo_strlen(balanced)) or #balanced
+        resBytes = #balanced
     end
 
     local maxChars = GetEsoMotDLimit()
@@ -1263,13 +1266,13 @@ function FR:UpdateMotDStudioGauge()
 
     if hasTokens then
         local tagStatus = (charCount > maxChars and resChars <= maxChars)
-            and "|c59E08A● Tags resolve within limit!|r"
-            or (resChars <= maxChars and "|c59E08A● Ready to interpolate|r" or "|cFF5555▲ Exceeds limit after tags|r")
-        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r • Live Push: |c%s%d / %d chars|r (|c888888%s bytes|r) • %s • %s",
+            and "|c59E08A* Tags resolve within limit!|r"
+            or (resChars <= maxChars and "|c59E08A* Ready to interpolate|r" or "|cFF5555^ Exceeds limit after tags|r")
+        self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r | Live Push: |c%s%d / %d chars|r (|c888888%s bytes|r) | %s | %s",
             charCount, colorCode, resChars, maxChars, ZO_LocalizeDecimalNumber(resBytes), statusNote, tagStatus))
     else
-        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c888888%s bytes|r) • %s",
-            colorCode, charCount, maxChars, ZO_LocalizeDecimalNumber(byteCount), statusNote))
+        self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c888888%s bytes|r) | %s",
+            colorCode, resChars, maxChars, ZO_LocalizeDecimalNumber(resBytes), statusNote))
     end
 end
 
@@ -1373,7 +1376,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         local titleLbl = wm:CreateControl("$(parent)_Title", modal, CT_LABEL)
         titleLbl:SetAnchor(TOPLEFT, modal, TOPLEFT, 16, 12)
         titleLbl:SetFont("ZoFontGameBold")
-        titleLbl:SetText("|cFF9900PUSH MESSAGE OF THE DAY LIVE|r  •  |c00FFCCPre-Flight Verification|r")
+        titleLbl:SetText("|cFF9900PUSH MESSAGE OF THE DAY LIVE|r  |  |c00FFCCPre-Flight Verification|r")
 
         local closeBtn = wm:CreateControl("$(parent)_CloseBtn", modal, CT_BUTTON)
         closeBtn:SetAnchor(TOPRIGHT, modal, TOPRIGHT, -12, 10)
@@ -1439,7 +1442,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         local warningLbl = wm:CreateControl("$(parent)_Warn", modal, CT_LABEL)
         warningLbl:SetAnchor(BOTTOMLEFT, modal, BOTTOMLEFT, 16, -14)
         warningLbl:SetFont("ZoFontGameSmall")
-        warningLbl:SetText("|cAAAAAA⚠ Broadcasts immediately to all guild members.|r")
+        warningLbl:SetText("|cAAAAAA[!] Broadcasts immediately to all guild members.|r")
 
         local cancelBtn = wm:CreateControl("$(parent)_CancelBtn", modal, CT_BUTTON)
         cancelBtn:SetAnchor(BOTTOMRIGHT, modal, BOTTOMRIGHT, -208, -10)
@@ -1459,7 +1462,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         confirmBtn:SetAnchor(BOTTOMRIGHT, modal, BOTTOMRIGHT, -16, -10)
         confirmBtn:SetDimensions(182, 28)
         confirmBtn:SetFont("ZoFontGameBold")
-        confirmBtn:SetText("✓ Confirm & Push Live")
+        confirmBtn:SetText("[OK] Confirm & Push Live")
         self:StyleTactileButton(confirmBtn, {
             normalBg = { 0.04, 0.18, 0.10, 0.95 },
             hoverBg = { 0.06, 0.26, 0.15, 1.00 },
