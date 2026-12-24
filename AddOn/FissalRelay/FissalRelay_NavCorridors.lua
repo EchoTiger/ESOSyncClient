@@ -87,6 +87,25 @@ local function Dist2DCm(ax, az, bx, bz)
     return (dx * dx + dz * dz) ^ 0.5
 end
 
+local function PointToSegmentDist3DCm(px, py, pz, ax, ay, az, bx, by, bz)
+    local py0 = py or 0
+    local ay0 = ay or py0
+    local by0 = by or ay0
+    local vx = (bx or 0) - (ax or 0)
+    local vy = by0 - ay0
+    local vz = (bz or 0) - (az or 0)
+    local lenSq = vx * vx + vy * vy + vz * vz
+    local t = 0
+    if lenSq > 1e-6 then
+        t = (((px or 0) - (ax or 0)) * vx + (py0 - ay0) * vy + ((pz or 0) - (az or 0)) * vz) / lenSq
+        if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    end
+    local cx = (ax or 0) + t * vx
+    local cy = ay0 + t * vy
+    local cz = (az or 0) + t * vz
+    return Dist3DCm(px or 0, py0, pz or 0, cx, cy, cz)
+end
+
 local function PointToSegmentDist2DAndVertCm(px, py, pz, ax, ay, az, bx, by, bz)
     local vx = bx - ax
     local vz = bz - az
@@ -709,9 +728,15 @@ end
 
 function FR:StopNavCorridorRecording(reason)
     EVENT_MANAGER:UnregisterForUpdate(RECORDER_TIMER_NAME)
+    local wasActive = (self._navRecorder and self._navRecorder.active == true)
     if self._navRecorder then
         self._navRecorder.active = false
         self._navRecorder = nil
+    end
+    if wasActive and reason ~= "restart" and reason ~= "arrived" and reason ~= "deactivated"
+        and self.UpdateWayfinderHUD and self.hud and not self.hud:IsHidden()
+    then
+        self:UpdateWayfinderHUD(true)
     end
 end
 
@@ -1125,6 +1150,9 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     EVENT_MANAGER:RegisterForUpdate(RECORDER_TIMER_NAME, RECORDER_TICK_MS, function()
         self:TickNavCorridorRecorder()
     end)
+    if self.UpdateWayfinderHUD and self.hud and not self.hud:IsHidden() then
+        self:UpdateWayfinderHUD(true)
+    end
     return true
 end
 

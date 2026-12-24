@@ -617,11 +617,17 @@ function FR:SetZoneNavTarget(spec)
     self._zoneNavArrivedSinceMs = nil
     self:SetWayfinderMode("zonenav", true)
 
+    local recStarted = false
+    if not navHub.isOutlaw and self.StartNavCorridorRecording then
+        recStarted = self:StartNavCorridorRecording(navHub.hubKey, nil, navHub.city, false)
+    end
+
     local catLabel = (navHub.category == "outlaw" and "|cFF66CC[Outlaw]|r")
         or (navHub.category == "overland" and "|cFFD700[Overland]|r")
         or "|c00FFCC[Town]|r"
-    self.PrintChat(string.format("3D Trail locked -> %s |cFFFFFF%s|r in %s. Follow the glowing trail (or click Port Closer in Wayfinder HUD).",
-        catLabel, navHub.label, navHub.zoneDisplay))
+    local recNote = recStarted and " |c59E08ARecording 3D path - run to any stall to auto-save!|r" or ""
+    self.PrintChat(string.format("3D Trail locked -> %s |cFFFFFF%s|r in %s. Follow the glowing trail (or click Port Closer in Wayfinder HUD).%s",
+        catLabel, navHub.label, navHub.zoneDisplay, recNote))
     if self.PlayFissalSound then self.PlayFissalSound() end
 end
 
@@ -2214,7 +2220,7 @@ function FR:UpdateWayfinderHUD(skipCollect)
         hud.statusLbl:SetText(string.format("|c00FFCCZone:|r |cFFFFFF%s|r  |  |c888888No Guild Traders|r", zName))
     end
     if self._navRecorder and self._navRecorder.active then
-        hud.coopLbl:SetText("|c00FFCC* Recording 3D path...|r  |  Sprint cleanly to trader")
+        hud.coopLbl:SetText("|c00FFCC* Recording 3D path...|r  |  Run to any stall (auto-saves on arrival)")
     elseif zSummary then
         hud.coopLbl:SetText(zSummary.summaryText)
     else
@@ -2252,13 +2258,23 @@ function FR:UpdateWayfinderHUD(skipCollect)
     hud.stallsLbl:SetText(string.format("Hub: |cFFD700%s|r (%s) | %s", tgt.city or "?", tgt.zoneDisplay or tgt.zone or "?", ownerTxt))
 
     local tp = tgt.teleport or {}
+    local canPort = (tp.kind ~= nil and tp.kind ~= "locked")
     local costTag = (tp.cost and tp.cost > 0) and string.format(" |cAAAAAA(%sg)|r", ZO_LocalizeDecimalNumber(tp.cost)) or ""
     local pathStatus = (tgt.hubKey and self.GetHubPathingStatus) and self:GetHubPathingStatus(tgt.hubKey) or nil
     local pathBadge = (pathStatus and pathStatus.shortBadge and pathStatus.shortBadge ~= "") and ("  " .. pathStatus.shortBadge) or ""
     hud.routeLbl:SetText(string.format("Port: %s%s%s", tp.label or "Walk/Ride", costTag, pathBadge))
-    hud.hintLbl:SetText(tp.hint or (tgt.isOutlaw and "Follow 3D trail to Refuge entrance, then to trader inside" or "Follow glowing 3D chevrons straight to stall"))
+    if self._navRecorder and self._navRecorder.active then
+        hud.hintLbl:SetText("|c00FFCCRecording 3D trail:|r Run to any stall - auto-saves on arrival!")
+    elseif pathStatus and pathStatus.state == "needs_path" then
+        if canPort then
+            hud.hintLbl:SetText(string.format("|cFFAA00Needs Path:|r Click Port -> %s & run to any stall to auto-save", TruncateLabel(tgt.city or "Hub", 12)))
+        else
+            hud.hintLbl:SetText("|cFFAA00Needs Path:|r Run from Wayshrine to any stall (/fr navlearn) to save")
+        end
+    else
+        hud.hintLbl:SetText(tp.hint or (tgt.isOutlaw and "Follow 3D trail to Refuge entrance, then to trader inside" or "Follow glowing 3D chevrons straight to stall"))
+    end
 
-    local canPort = (tp.kind ~= nil and tp.kind ~= "locked")
     hud.portBtn:SetEnabled(canPort)
     hud.portBtn:SetText(canPort and string.format("Port -> %s", TruncateLabel(tgt.city or "Hub", 12)) or "Walk / Ride")
     hud.checkBtn:SetText("Pick Trader")
