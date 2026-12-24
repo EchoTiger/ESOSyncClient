@@ -374,7 +374,7 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
         if self.ShowConfirmModal then
             self:ShowConfirmModal({
                 title = "EXPIRED BID PLAN WARNING",
-                titleColor = { 1.0, 0.35, 0.25 },
+                titleColor = "FF5940",
                 subtitle = CleanStr(manifest.label or "Fissal Weekly Bid Set"),
                 body = string.format("The bid plan on disk (FissalRelay_BidPlan.lua) targeted a Tuesday auction horn that passed |cFFD700%s|r ago.\n\nLoading prior-week bids risks placing outdated gold amounts on the wrong kiosks.", staleAge),
                 warning = "Wait for RedfurSync to sync this week's new plan (or paste a fresh FBP1 code), unless you intentionally want to inspect the old set.",
@@ -561,10 +561,23 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
     local txt = tostring(rawText or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
     local lines = {}
 
-    -- Support single-line FBP1 compact string: FBP1|Post:Gals Fendyn=1.25m;Caravan:Atazha=450k
+    -- 1. Support single-line OR embedded FBP1 compact string inside a Markdown export block
     local trimmed = txt:gsub("^%s+", ""):gsub("%s+$", "")
+    local embeddedFbp1 = nil
     if trimmed:sub(1, 5) == "FBP1|" then
-        local body = trimmed:sub(6)
+        embeddedFbp1 = trimmed:match("^([^\n]+)")
+    else
+        for rawLine in string.gmatch(txt, "[^\n]+") do
+            local cl = rawLine:gsub("^%s+", ""):gsub("%s+$", "")
+            if cl:sub(1, 5) == "FBP1|" then
+                embeddedFbp1 = cl
+                break
+            end
+        end
+    end
+
+    if embeddedFbp1 then
+        local body = embeddedFbp1:sub(6)
         for seg in string.gmatch(body, "[^;]+") do
             local gPart, rest = seg:match("^([^:]+):(.+)$")
             if gPart and rest then
@@ -575,30 +588,94 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
             end
         end
     else
+        local function StripMdCell(rawCell)
+            local s = CleanStr(rawCell)
+            -- Strip outer Markdown bold/italic/code wrappers (e.g. **Post**, __1.25M__, `Atazha`)
+            s = s:gsub("^%*%*(.-)%*%*$", "%1"):gsub("^__(.-)__$", "%1"):gsub("^`(.-)`$", "%1")
+            return CleanStr(s)
+        end
+
+        local function SplitPipeCells(str)
+            local cells = {}
+            local startPos = 1
+            while true do
+                local sep = string.find(str, "|", startPos, true)
+                if not sep then
+                    table.insert(cells, StripMdCell(str:sub(startPos)))
+                    break
+                end
+                table.insert(cells, StripMdCell(str:sub(startPos, sep - 1)))
+                startPos = sep + 1
+            end
+            return cells
+        end
+
+        local function ExtractBidCellAmount(cell)
+            local c = StripMdCell(cell)
+            -- Prefer exact integer gold in parens (e.g. "1.23M (1,234,567g)") before rounded shorthand
+            local parenGold = c:match("%(%s*([%d,]+)%s*[gG]?%s*%)")
+            if parenGold and self:ParseGoldAmount(parenGold) then
+                return CleanStr(parenGold)
+            end
+            local lead = c:match("^([^%(]+)") or c
+            return CleanStr(lead)
+        end
+
         for line in string.gmatch(txt, "[^\n]+") do
             local cleanLine = line:gsub("^%s+", ""):gsub("%s+$", "")
-            if cleanLine ~= "" and cleanLine:sub(1, 1) ~= "#" and cleanLine:sub(1, 2) ~= "--" then
+            local isItalicOrBullet = (cleanLine:sub(1, 1) == "*" and cleanLine:sub(1, 2) ~= "**")
+            if cleanLine ~= "" and cleanLine:sub(1, 1) ~= "#" and cleanLine:sub(1, 2) ~= "--"
+                and cleanLine:sub(1, 3) ~= "```" and not isItalicOrBullet
+            then
                 local parts = {}
                 if string.find(cleanLine, "|", 1, true) then
-                    for p in string.gmatch(cleanLine, "[^|]+") do
-                        table.insert(parts, CleanStr(p))
+                    -- Strip outer Markdown table pipes ("| col1 | col2 |") and preserve empty cells
+                    local stripped = cleanLine:gsub("^|", ""):gsub("|$", "")
+                    local rawCells = SplitPipeCells(stripped)
+                    local isSep = (#rawCells > 0)
+                    for _, cell in ipairs(rawCells) do
+                        if cell ~= "" and not cell:match("^[:%-%s]+$") then
+                            isSep = false
+                        end
+                        table.insert(parts, cell)
+                    end
+                    -- Skip Markdown separator rows ("|---:|---|---|") and header rows ("Guild | Trader")
+                    if isSep then
+                        parts = {}
+                    elseif #parts >= 3 then
+                        local p1Low = string.lower(parts[1] or "")
+                        local p2Low = string.lower(parts[2] or "")
+                        if (p1Low == "#" and p2Low == "guild") or (p1Low == "guild" and (p2Low == "trader" or p2Low == "kiosk")) then
+                            parts = {}
+                        elseif parts[1]:match("^%d+$") and #parts >= 5 then
+                            -- 5-6 col Markdown table: | # | Guild | Trader | City (Zone) | Bid | Notes |
+                            parts = { parts[2], parts[3], ExtractBidCellAmount(parts[5]), parts[6] or "" }
+                        elseif #parts >= 5 and not self:ParseGoldAmount(ExtractBidCellAmount(parts[3])) and self:ParseGoldAmount(ExtractBidCellAmount(parts[4])) then
+                            -- 5-col Markdown table without #: | Guild | Trader | City (Zone) | Bid | Notes |
+                            parts = { parts[1], parts[2], ExtractBidCellAmount(parts[4]), parts[5] or "" }
+                        elseif #parts >= 3 then
+                            -- Standard 3-4 col pipe row: Post | Gals Fendyn | 1.25m | Notes
+                            parts = { parts[1], parts[2], ExtractBidCellAmount(parts[3]), parts[4] or "" }
+                        end
                     end
                 elseif string.find(cleanLine, ",", 1, true) and not cleanLine:match("%d,%d%d%d") then
                     for p in string.gmatch(cleanLine, "[^,]+") do
-                        table.insert(parts, CleanStr(p))
+                        table.insert(parts, StripMdCell(p))
                     end
                 else
                     local gPart, tPart, aPart, nPart = cleanLine:match("^([^:]+):%s*([^=]+)=%s*([^%s]+)%s*(.*)$")
                     if gPart and tPart and aPart then
-                        parts = { CleanStr(gPart), CleanStr(tPart), CleanStr(aPart), CleanStr(nPart or "") }
+                        parts = { StripMdCell(gPart), StripMdCell(tPart), StripMdCell(aPart), StripMdCell(nPart or "") }
                     end
                 end
-                if #parts >= 3 then
+                if #parts >= 3 and parts[1] ~= "" and parts[2] ~= "" then
+                    local noteOut = parts[4] or ""
+                    if noteOut == "-" then noteOut = "" end
                     table.insert(lines, {
                         guild = parts[1],
                         trader = parts[2],
                         amount = parts[3],
-                        notes = parts[4] or "",
+                        notes = noteOut,
                     })
                 end
             end
@@ -606,7 +683,7 @@ function FR:ImportBidPlanFromText(rawText, appendMode)
     end
 
     if #lines == 0 then
-        return false, "No valid bid rows parsed. Use 'Post | Gals Fendyn | 1.25m | Notes' or FBP1|... format."
+        return false, "No valid bid rows parsed. Paste a Markdown table, 'Post | Gals Fendyn | 1.25m | Notes', or FBP1|... string."
     end
 
     local imported = {}
@@ -1816,13 +1893,6 @@ function FR:ShowBidPlanImportModal()
         modal:SetClampedToScreen(true)
         modal:SetMouseEnabled(true)
         modal:SetMovable(true)
-        if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(modal, DT_HIGH, 95)
-        else
-            if modal.SetDrawTier and DT_HIGH then modal:SetDrawTier(DT_HIGH) end
-            if modal.SetDrawLayer and DL_CONTROLS then modal:SetDrawLayer(DL_CONTROLS) end
-            if modal.SetDrawLevel then modal:SetDrawLevel(95) end
-        end
         modal:SetHidden(true)
 
         local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
@@ -1850,7 +1920,7 @@ function FR:ShowBidPlanImportModal()
         hint:SetAnchor(TOPRIGHT, modal, TOPRIGHT, -14, 34)
         hint:SetFont("ZoFontGameSmall")
         hint:SetColor(0.78, 0.82, 0.88, 1)
-        hint:SetText("Paste Fissal's compact string (FBP1|...) or one line per bid:\n|cFFD700Post | Gals Fendyn | 1.25m | Mournhold Primary|r")
+        hint:SetText("Paste a Markdown table, FBP1|... code, or pipe lines (FBP1 overrides edited table rows if present):\n|cFFD700Post | Gals Fendyn | 1.25m | Mournhold Primary|r")
 
         local editBg = wm:CreateControl("$(parent)_EditBg", modal, CT_BACKDROP)
         editBg:SetAnchor(TOPLEFT, modal, TOPLEFT, 14, 70)
@@ -1864,7 +1934,7 @@ function FR:ShowBidPlanImportModal()
         eb:SetAnchor(BOTTOMRIGHT, editBg, BOTTOMRIGHT, -8, -6)
         eb:SetFont("ZoFontGameSmall")
         eb:SetMultiLine(true)
-        eb:SetMaxInputChars(3000)
+        eb:SetMaxInputChars(12000)
         eb:SetMouseEnabled(true)
         eb:SetHandler("OnEscape", function(ctrl)
             ctrl:LoseFocus()
@@ -1947,8 +2017,987 @@ function FR:ShowBidPlanImportModal()
 
     if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
     self.bidImportModal:SetHidden(false)
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(self.bidImportModal, DT_HIGH, 95)
+    end
     if self.bidImportModal.editBox then
         self.bidImportModal.editBox:TakeFocus()
+    end
+end
+
+--[[ =========================================================================
+     SAVED BID TEMPLATES VAULT & DISCORD MARKDOWN / FBP1 EXPORTER
+========================================================================= ]]--
+
+local MAX_BID_TEMPLATES = 30
+local MAX_TEMPLATE_ENTRIES = 50
+local TEMPLATE_TOMBSTONE_DAYS = 90
+local TEMPLATE_ROWS_PER_PAGE = 9
+
+local function SanitizeTemplateName(rawName)
+    local s = CleanStr(tostring(rawName or "")):gsub("[{}\r\n|;]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if #s > 48 then s = s:sub(1, 48):gsub("%s+$", "") end
+    return s
+end
+
+function FR:SanitizeTemplateSlug(rawName)
+    local s = string.lower(SanitizeTemplateName(rawName))
+    s = s:gsub("[^a-z0-9]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+    if #s > 40 then s = s:sub(1, 40):gsub("_+$", "") end
+    return s
+end
+
+local function EscapeMarkdownCell(val)
+    local s = CleanStr(tostring(val or "")):gsub("[\r\n]+", " "):gsub("|", "/")
+    return s
+end
+
+local function SanitizeFbp1Notes(val)
+    local s = CleanStr(tostring(val or "")):gsub("[;|=@\r\n]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if #s > 100 then s = s:sub(1, 100) end
+    return s
+end
+
+local function NormalizeTemplateEntriesList(rawEntries)
+    local out = {}
+    if type(rawEntries) ~= "table" then return out end
+    local seen = {}
+    for i, raw in ipairs(rawEntries) do
+        if #out >= MAX_TEMPLATE_ENTRIES then break end
+        if type(raw) == "table" then
+            local norm = FR:NormalizeBidPlanEntry(raw, i, 0, 0)
+            if norm and not seen[norm.key] then
+                seen[norm.key] = true
+                table.insert(out, {
+                    guildKey = norm.guildKey,
+                    guildId = norm.guildId,
+                    guildName = norm.guildName,
+                    guildShort = norm.guildShort,
+                    trader = norm.trader,
+                    city = norm.city,
+                    zone = norm.zone,
+                    isOutlaw = norm.isOutlaw == true,
+                    amount = norm.amount,
+                    priority = tonumber(raw.priority) or (#out + 1),
+                    notes = CleanStr(norm.notes or ""):gsub("[{}\r\n]+", " "):sub(1, 140),
+                })
+            end
+        end
+    end
+    return out
+end
+
+function FR:EnsureBidTemplatesState()
+    if not self.savedVars then return nil, nil end
+    if type(self.savedVars.bidTemplates) ~= "table" then
+        self.savedVars.bidTemplates = {}
+    end
+    if type(self.savedVars.bidTemplateDeleted) ~= "table" then
+        self.savedVars.bidTemplateDeleted = {}
+    end
+    -- Prune expired delete tombstones (>90 days)
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    local cutoff = now - (TEMPLATE_TOMBSTONE_DAYS * 86400)
+    for slug, ts in pairs(self.savedVars.bidTemplateDeleted) do
+        local nTs = tonumber(ts) or 0
+        if nTs <= 0 or nTs < cutoff then
+            self.savedVars.bidTemplateDeleted[slug] = nil
+        end
+    end
+    return self.savedVars.bidTemplates, self.savedVars.bidTemplateDeleted
+end
+
+function FR:ReconcileSyncedBidTemplates()
+    local localTpls, deletedMap = self:EnsureBidTemplatesState()
+    if not localTpls then return 0 end
+    local synced = self.SyncedBidTemplates
+    if type(synced) ~= "table" then return 0 end
+
+    local merged = 0
+    for slugKey, sTpl in pairs(synced) do
+        if type(sTpl) == "table" then
+            local slug = self:SanitizeTemplateSlug(sTpl.id or slugKey or sTpl.name)
+            if slug ~= "" then
+                local sUpdated = NormalizeTimestampSec(sTpl.updatedAt)
+                local sDeleted = NormalizeTimestampSec(sTpl.deletedAt)
+                local localDelTs = NormalizeTimestampSec(deletedMap[slug])
+                local existing = localTpls[slug]
+                local existingTs = existing and NormalizeTimestampSec(existing.updatedAt) or 0
+
+                if sDeleted > 0 then
+                    -- Server tombstone deletes older or same-second local copy
+                    if sDeleted >= existingTs then
+                        if existing then
+                            localTpls[slug] = nil
+                            merged = merged + 1
+                        end
+                        if sDeleted > localDelTs then
+                            deletedMap[slug] = sDeleted
+                        end
+                    end
+                elseif sUpdated > localDelTs then
+                    if not existing or sUpdated > existingTs then
+                        local normEntries = NormalizeTemplateEntriesList(sTpl.entries)
+                        if #normEntries > 0 then
+                            localTpls[slug] = {
+                                id = slug,
+                                name = SanitizeTemplateName(sTpl.name or slug),
+                                routeOrder = sTpl.routeOrder or "hub_priority",
+                                updatedAt = sUpdated,
+                                updatedBy = CleanStr(tostring(sTpl.updatedBy or "Owner")):sub(1, 48),
+                                synced = true,
+                                entries = normEntries,
+                            }
+                            if deletedMap[slug] then deletedMap[slug] = nil end
+                            merged = merged + 1
+                        end
+                    elseif existing and sUpdated == existingTs and not existing.synced then
+                        existing.synced = true
+                        merged = merged + 1
+                    end
+                end
+            end
+        end
+    end
+
+    -- Enforce MAX_BID_TEMPLATES cap after merge by evicting oldest entries if exceeded
+    local keys = {}
+    for k, v in pairs(localTpls) do
+        table.insert(keys, { id = k, ts = tonumber(v and v.updatedAt) or 0 })
+    end
+    if #keys > MAX_BID_TEMPLATES then
+        table.sort(keys, function(a, b) return a.ts > b.ts end)
+        for i = MAX_BID_TEMPLATES + 1, #keys do
+            localTpls[keys[i].id] = nil
+        end
+    end
+
+    if merged > 0 and self.MarkSavedVarsDirty then
+        self:MarkSavedVarsDirty("bid_templates_reconcile")
+    end
+    return merged
+end
+
+function FR:GetSortedBidTemplates()
+    local tpls = self:EnsureBidTemplatesState()
+    local list = {}
+    if not tpls then return list end
+
+    for slug, t in pairs(tpls) do
+        if type(t) == "table" and type(t.entries) == "table" and #t.entries > 0 then
+            local totalGold = 0
+            for _, e in ipairs(t.entries) do
+                totalGold = totalGold + (tonumber(e.amount) or 0)
+            end
+            table.insert(list, {
+                id = slug,
+                name = t.name or slug,
+                routeOrder = t.routeOrder or "hub_priority",
+                updatedAt = tonumber(t.updatedAt) or 0,
+                updatedBy = t.updatedBy or "",
+                synced = (t.synced == true),
+                entryCount = #t.entries,
+                totalGold = totalGold,
+                entries = t.entries,
+            })
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.updatedAt ~= b.updatedAt then return a.updatedAt > b.updatedAt end
+        return string.lower(a.name) < string.lower(b.name)
+    end)
+    return list
+end
+
+function FR:SaveCurrentBidPlanAsTemplate(rawName)
+    local bt = self:EnsureBidTrailState()
+    local tpls, deletedMap = self:EnsureBidTemplatesState()
+    if not bt or not tpls then return false, "SavedVariables not ready." end
+
+    local name = SanitizeTemplateName(rawName)
+    if name == "" then
+        return false, "Enter a template name (e.g. Caravan Favorites)."
+    end
+
+    local baseSlug = self:SanitizeTemplateSlug(name)
+    if baseSlug == "" then
+        return false, "Template name must contain letters or numbers."
+    end
+
+    -- Avoid silent clobber when punctuation differs (e.g. "Caravan (Main)" vs "Caravan - Main")
+    local slug = baseSlug
+    local existingAtSlug = tpls[slug]
+    if existingAtSlug and string.lower(existingAtSlug.name or "") ~= string.lower(name) then
+        local resolved = nil
+        for suffix = 2, 20 do
+            local cand = baseSlug:sub(1, 36) .. "_" .. suffix
+            local candEx = tpls[cand]
+            if not candEx or string.lower(candEx.name or "") == string.lower(name) then
+                resolved = cand
+                break
+            end
+        end
+        if resolved then slug = resolved end
+    end
+
+    local normEntries = NormalizeTemplateEntriesList(bt.entries)
+    if #normEntries == 0 then
+        return false, "Active Bid Planner has 0 stops. Add or import bids first."
+    end
+
+    local isOverwrite = (tpls[slug] ~= nil)
+    if not isOverwrite then
+        local count = 0
+        for _ in pairs(tpls) do count = count + 1 end
+        if count >= MAX_BID_TEMPLATES then
+            return false, string.format("Template vault full (%d max). Delete an older template first.", MAX_BID_TEMPLATES)
+        end
+    end
+
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    local who = (GetDisplayName and GetDisplayName()) or "Officer"
+    tpls[slug] = {
+        id = slug,
+        name = name,
+        routeOrder = bt.routeOrder or self.bidPlanRouteOrder or "hub_priority",
+        updatedAt = now,
+        updatedBy = CleanStr(who):sub(1, 48),
+        synced = false,
+        entries = normEntries,
+    }
+    if deletedMap then deletedMap[slug] = nil end
+
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_template_save") end
+    if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED) end
+    return true, tpls[slug], isOverwrite
+end
+
+function FR:LoadBidTemplate(slug, appendMode)
+    local bt, curWeekStart, curWeekEnd = self:EnsureBidTrailState()
+    local tpls = self:EnsureBidTemplatesState()
+    if not bt or not tpls then return false, "SavedVariables not ready." end
+
+    local tpl = tpls[slug]
+    if type(tpl) ~= "table" or type(tpl.entries) ~= "table" or #tpl.entries == 0 then
+        return false, "Saved template not found or empty."
+    end
+
+    local now = GetTimeStamp and GetTimeStamp() or 0
+    PurgeExpiredBidEntries(bt, curWeekStart, now)
+
+    local loaded = {}
+    if appendMode then
+        for _, existing in ipairs(bt.entries) do
+            table.insert(loaded, existing)
+        end
+    end
+
+    local seen = {}
+    for _, existing in ipairs(loaded) do seen[existing.key] = true end
+
+    local addedCount = 0
+    for i, raw in ipairs(tpl.entries) do
+        local norm = self:NormalizeBidPlanEntry({
+            guildId = raw.guildId,
+            guildKey = raw.guildKey,
+            guildName = raw.guildName,
+            trader = raw.trader,
+            city = raw.city,
+            zone = raw.zone,
+            isOutlaw = raw.isOutlaw,
+            amount = raw.amount,
+            priority = appendMode and (#loaded + 1) or (tonumber(raw.priority) or i),
+            notes = raw.notes or "",
+            source = "template",
+        }, #loaded + 1, curWeekEnd, curWeekStart)
+        if norm then
+            if seen[norm.key] then
+                for idx, ex in ipairs(loaded) do
+                    if ex.key == norm.key then
+                        norm.priority = ex.priority or norm.priority
+                        loaded[idx] = norm
+                        bt.placedKeys[norm.key] = nil
+                        break
+                    end
+                end
+            else
+                seen[norm.key] = true
+                table.insert(loaded, norm)
+            end
+            addedCount = addedCount + 1
+        end
+    end
+
+    if addedCount == 0 then
+        return false, "Template contained no valid bid entries."
+    end
+
+    bt.entries = loaded
+    bt.weekStart = curWeekStart
+    bt.targetFlipTs = curWeekEnd
+    if not appendMode then
+        bt.planLabel = "Template: " .. (tpl.name or slug)
+        bt.placedKeys = {}
+        if tpl.routeOrder then
+            bt.routeOrder = tpl.routeOrder
+            self.bidPlanRouteOrder = tpl.routeOrder
+        end
+    end
+
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_template_load") end
+    self:CollectBidTrailData()
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+        self:UpdateBidsUI()
+    end
+    if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+    if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.CLICK) end
+    return true, addedCount, tpl.name or slug
+end
+
+function FR:DeleteBidTemplate(slug)
+    local tpls, deletedMap = self:EnsureBidTemplatesState()
+    if not tpls or not slug or not tpls[slug] then
+        return false, "Template not found."
+    end
+    local oldName = tpls[slug].name or slug
+    tpls[slug] = nil
+    if deletedMap then
+        deletedMap[slug] = GetTimeStamp and GetTimeStamp() or 0
+    end
+    if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_template_delete") end
+    return true, oldName
+end
+
+function FR:BuildBidPlanExportText(entries, title, formatMode)
+    local list = NormalizeTemplateEntriesList(entries or {})
+    local mode = string.lower(tostring(formatMode or "markdown"))
+    local cleanTitle = SanitizeTemplateName(title or "Redfur Bid Plan")
+    if cleanTitle == "" then cleanTitle = "Redfur Bid Plan" end
+
+    if #list == 0 then
+        return "(No bid stops in this list yet. Add stops in the Bid Planner first!)"
+    end
+
+    -- Build compact FBP1 string (shared by both 'fbp1' and trailing 'markdown' round-trip block)
+    local fbpSegs = {}
+    local totalGold = 0
+    local guildOrder = {}
+    local guildTotals = {}
+    for _, e in ipairs(list) do
+        local amt = math.floor(tonumber(e.amount) or 0)
+        totalGold = totalGold + amt
+        local gShort = e.guildShort or "Post"
+        if not guildTotals[gShort] then
+            guildTotals[gShort] = { gold = 0, count = 0 }
+            table.insert(guildOrder, gShort)
+        end
+        guildTotals[gShort].gold = guildTotals[gShort].gold + amt
+        guildTotals[gShort].count = guildTotals[gShort].count + 1
+
+        local safeGuild = SanitizeFbp1Notes(gShort)
+        local safeTrader = SanitizeFbp1Notes(e.trader)
+        local safeNote = SanitizeFbp1Notes(e.notes)
+        local notePart = (safeNote ~= "") and ("@" .. safeNote) or ""
+        table.insert(fbpSegs, string.format("%s:%s=%d%s", safeGuild, safeTrader, amt, notePart))
+    end
+    local fbp1Line = "FBP1|" .. table.concat(fbpSegs, ";")
+
+    if mode == "fbp1" then
+        return fbp1Line
+    end
+
+    if mode == "pipe" then
+        local out = { "# " .. cleanTitle .. string.format(" (%d stops, %s gold)", #list, FormatGoldShort(totalGold)) }
+        for _, e in ipairs(list) do
+            local amt = math.floor(tonumber(e.amount) or 0)
+            local shortAmt = FormatGoldShort(amt):lower()
+            local amtStr = (self:ParseGoldAmount(shortAmt) == amt) and shortAmt or tostring(amt)
+            local noteStr = EscapeMarkdownCell(e.notes)
+            if noteStr ~= "" then
+                table.insert(out, string.format("%s | %s | %s | %s", EscapeMarkdownCell(e.guildShort or "Post"), EscapeMarkdownCell(e.trader), amtStr, noteStr))
+            else
+                table.insert(out, string.format("%s | %s | %s", EscapeMarkdownCell(e.guildShort or "Post"), EscapeMarkdownCell(e.trader), amtStr))
+            end
+        end
+        return table.concat(out, "\n")
+    end
+
+    -- Default: Discord-ready Markdown Table + per-guild totals + round-trip FBP1 code block
+    local guildSummaryParts = {}
+    for _, gShort in ipairs(guildOrder) do
+        local gt = guildTotals[gShort]
+        table.insert(guildSummaryParts, string.format("%s %s (%d)", gShort, FormatGoldShort(gt.gold), gt.count))
+    end
+
+    local md = {
+        string.format("### %s (%d stops - %s gold)", cleanTitle, #list, FormatGoldShort(totalGold)),
+        string.format("*Totals: %s*", table.concat(guildSummaryParts, " | ")),
+        "",
+        "| # | Guild | Trader | City (Zone) | Bid | Notes |",
+        "|---:|---|---|---|---:|---|",
+    }
+
+    for i, e in ipairs(list) do
+        local loc = string.format("%s (%s)", EscapeMarkdownCell(e.city or "Tamriel"), EscapeMarkdownCell(e.zone or "TAMRIEL"))
+        local bidFormatted = string.format("%s (%sg)", FormatGoldShort(e.amount), ZO_LocalizeDecimalNumber(math.floor(tonumber(e.amount) or 0)))
+        local noteCell = EscapeMarkdownCell(e.notes)
+        if noteCell == "" then noteCell = "-" end
+        table.insert(md, string.format("| %d | %s | %s | %s | %s | %s |",
+            i,
+            EscapeMarkdownCell(e.guildShort or "Post"),
+            EscapeMarkdownCell(e.trader),
+            loc,
+            bidFormatted,
+            noteCell))
+    end
+
+    table.insert(md, "")
+    table.insert(md, "```text")
+    table.insert(md, fbp1Line)
+    table.insert(md, "```")
+
+    return table.concat(md, "\n")
+end
+
+function FR:ShowBidTemplatesModal(initialMode)
+    self:EnsureBidTrailState()
+    self:EnsureBidTemplatesState()
+
+    local wm = WINDOW_MANAGER
+    if not self.bidTemplatesModal then
+        local modal = wm:CreateTopLevelWindow("FissalRelay_BidTemplatesModal")
+        modal:SetDimensions(748, 486)
+        modal:SetAnchor(CENTER, GuiRoot, CENTER, 0, -16)
+        modal:SetClampedToScreen(true)
+        modal:SetMouseEnabled(true)
+        modal:SetMovable(true)
+        modal:SetHidden(true)
+
+        local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
+        bg:SetAnchorFill()
+        bg:SetCenterColor(0.04, 0.04, 0.07, 0.98)
+        bg:SetEdgeColor(0.92, 0.68, 0.16, 1.0)
+        bg:SetEdgeTexture("", 8, 2, 0)
+
+        local title = wm:CreateControl("$(parent)_Title", modal, CT_LABEL)
+        title:SetAnchor(TOPLEFT, modal, TOPLEFT, 14, 10)
+        title:SetFont("ZoFontGameBold")
+        title:SetText("|cFF9900BID TEMPLATES|r |c00FFCC& MARKDOWN EXPORT|r")
+
+        local closeBtn = wm:CreateControl("$(parent)_Close", modal, CT_BUTTON)
+        closeBtn:SetAnchor(TOPRIGHT, modal, TOPRIGHT, -10, 8)
+        closeBtn:SetDimensions(22, 22)
+        closeBtn:SetFont("ZoFontGameBold")
+        closeBtn:SetNormalFontColor(0.75, 0.75, 0.75, 1)
+        closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
+        closeBtn:SetText("X")
+        closeBtn:SetHandler("OnClicked", function() modal:SetHidden(true) end)
+
+        -- Top Save Current Plan Strip
+        local saveBar = wm:CreateControl("$(parent)_SaveBar", modal, CT_BACKDROP)
+        saveBar:SetAnchor(TOPLEFT, modal, TOPLEFT, 14, 34)
+        saveBar:SetAnchor(TOPRIGHT, modal, TOPRIGHT, -14, 34)
+        saveBar:SetHeight(36)
+        saveBar:SetCenterColor(0.07, 0.07, 0.10, 0.94)
+        saveBar:SetEdgeColor(0.45, 0.36, 0.16, 0.80)
+        saveBar:SetEdgeTexture("", 8, 1, 0)
+
+        local saveLbl = wm:CreateControl("$(parent)_SaveLbl", saveBar, CT_LABEL)
+        saveLbl:SetAnchor(LEFT, saveBar, LEFT, 10, 0)
+        saveLbl:SetFont("ZoFontGameSmall")
+        saveLbl:SetColor(0.95, 0.82, 0.40, 1)
+        saveLbl:SetText("Save Active Plan As:")
+
+        local nameBg = wm:CreateControl("$(parent)_NameBg", saveBar, CT_BACKDROP)
+        nameBg:SetAnchor(LEFT, saveLbl, RIGHT, 8, 0)
+        nameBg:SetDimensions(340, 24)
+        nameBg:SetCenterColor(0.03, 0.03, 0.05, 0.96)
+        nameBg:SetEdgeColor(0.55, 0.44, 0.18, 0.85)
+        nameBg:SetEdgeTexture("", 8, 1, 0)
+
+        local nameEb = wm:CreateControl("$(parent)_NameEdit", nameBg, CT_EDITBOX)
+        nameEb:SetAnchor(TOPLEFT, nameBg, TOPLEFT, 6, 2)
+        nameEb:SetAnchor(BOTTOMRIGHT, nameBg, BOTTOMRIGHT, -6, -2)
+        nameEb:SetFont("ZoFontGameSmall")
+        nameEb:SetMaxInputChars(48)
+        nameEb:SetMouseEnabled(true)
+        nameEb:SetHandler("OnEscape", function(ctrl) ctrl:LoseFocus() end)
+        modal.nameEdit = nameEb
+
+        local saveBtn = wm:CreateControl("$(parent)_SaveBtn", saveBar, CT_BUTTON)
+        saveBtn:SetAnchor(LEFT, nameBg, RIGHT, 8, 0)
+        saveBtn:SetAnchor(RIGHT, saveBar, RIGHT, -8, 0)
+        saveBtn:SetHeight(24)
+        saveBtn:SetFont("ZoFontGameBold")
+        saveBtn:SetText("Save Template")
+        if self.StyleTactileButton then
+            self:StyleTactileButton(saveBtn, {
+                normalBg = { 0.04, 0.18, 0.12, 0.96 },
+                hoverBg = { 0.07, 0.28, 0.18, 1.0 },
+                normalEdge = { 0.22, 0.92, 0.55, 0.95 },
+                hoverEdge = { 0.42, 1.0, 0.72, 1.0 },
+                normalTextColor = { 0.45, 1.0, 0.72, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+                tooltipTitle = "Save Active Bid Plan as Reusable Template",
+                tooltipText = "Persists across Tuesday resets and automatically syncs between authorized Redfur Owners via FissalRelay_BidPlan.lua.",
+            })
+        end
+
+        local function CommitSaveTemplate()
+            local ok, res, overwrote = self:SaveCurrentBidPlanAsTemplate(nameEb:GetText())
+            if ok then
+                nameEb:LoseFocus()
+                modal.selectedSlug = res.id
+                self.PrintChat(string.format("|c59E08A%s Bid Template:|r |cFFD700%s|r (%d stops). Saved safely across resets!",
+                    overwrote and "Updated" or "Saved", res.name, #res.entries))
+                self:RefreshBidTemplatesModal()
+            else
+                self.PrintChat("|cFF5555Bid Templates:|r " .. tostring(res))
+            end
+        end
+        saveBtn:SetHandler("OnClicked", CommitSaveTemplate)
+        nameEb:SetHandler("OnEnter", CommitSaveTemplate)
+
+        -- Left Pane: Saved Templates Vault (244px wide)
+        local leftPane = wm:CreateControl("$(parent)_LeftPane", modal, CT_BACKDROP)
+        leftPane:SetAnchor(TOPLEFT, saveBar, BOTTOMLEFT, 0, 10)
+        leftPane:SetAnchor(BOTTOMLEFT, modal, BOTTOMLEFT, 14, -14)
+        leftPane:SetWidth(244)
+        leftPane:SetCenterColor(0.05, 0.05, 0.08, 0.92)
+        leftPane:SetEdgeColor(0.32, 0.28, 0.18, 0.80)
+        leftPane:SetEdgeTexture("", 8, 1, 0)
+
+        local leftHdr = wm:CreateControl("$(parent)_LeftHdr", leftPane, CT_LABEL)
+        leftHdr:SetAnchor(TOPLEFT, leftPane, TOPLEFT, 10, 7)
+        leftHdr:SetAnchor(TOPRIGHT, leftPane, TOPRIGHT, -10, 7)
+        leftHdr:SetMaxLineCount(1)
+        leftHdr:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        leftHdr:SetFont("ZoFontGameBold")
+        leftHdr:SetText("|cFFD700SAVED TEMPLATES|r")
+        modal.leftHdr = leftHdr
+
+        -- Pinned row 0: Active Bid Plan
+        local activeBtn = wm:CreateControl("$(parent)_ActiveRow", leftPane, CT_BUTTON)
+        activeBtn:SetAnchor(TOPLEFT, leftPane, TOPLEFT, 6, 28)
+        activeBtn:SetAnchor(TOPRIGHT, leftPane, TOPRIGHT, -6, 28)
+        activeBtn:SetHeight(28)
+        local actBg = wm:CreateControl("$(parent)_Bg", activeBtn, CT_BACKDROP)
+        actBg:SetAnchorFill()
+        actBg:SetCenterColor(0.05, 0.12, 0.16, 0.90)
+        actBg:SetEdgeColor(0.00, 0.80, 0.85, 0.80)
+        actBg:SetEdgeTexture("", 1, 1, 0)
+        activeBtn.bg = actBg
+        local actLbl = wm:CreateControl("$(parent)_Lbl", activeBtn, CT_LABEL)
+        actLbl:SetAnchor(LEFT, activeBtn, LEFT, 6, 0)
+        actLbl:SetAnchor(RIGHT, activeBtn, RIGHT, -6, 0)
+        actLbl:SetMaxLineCount(1)
+        actLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        actLbl:SetFont("ZoFontGameSmall")
+        activeBtn.lbl = actLbl
+        activeBtn:SetHandler("OnClicked", function()
+            modal.selectedSlug = "__ACTIVE__"
+            self:RefreshBidTemplatesModal()
+        end)
+        modal.activeBtn = activeBtn
+
+        modal.tplRows = {}
+        for r = 1, TEMPLATE_ROWS_PER_PAGE do
+            local rBtn = wm:CreateControl("$(parent)_TplRow" .. r, leftPane, CT_BUTTON)
+            rBtn:SetAnchor(TOPLEFT, leftPane, TOPLEFT, 6, 60 + (r - 1) * 30)
+            rBtn:SetAnchor(TOPRIGHT, leftPane, TOPRIGHT, -6, 60 + (r - 1) * 30)
+            rBtn:SetHeight(27)
+            rBtn:SetHidden(true)
+
+            local rBg = wm:CreateControl("$(parent)_Bg", rBtn, CT_BACKDROP)
+            rBg:SetAnchorFill()
+            rBg:SetCenterColor(0.07, 0.07, 0.10, 0.85)
+            rBg:SetEdgeColor(0.28, 0.25, 0.18, 0.55)
+            rBg:SetEdgeTexture("", 1, 1, 0)
+            rBtn.bg = rBg
+
+            local rLbl = wm:CreateControl("$(parent)_Lbl", rBtn, CT_LABEL)
+            rLbl:SetAnchor(LEFT, rBtn, LEFT, 6, 0)
+            rLbl:SetAnchor(RIGHT, rBtn, RIGHT, -6, 0)
+            rLbl:SetMaxLineCount(1)
+            rLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+            rLbl:SetFont("ZoFontGameSmall")
+            rBtn.lbl = rLbl
+
+            rBtn:SetHandler("OnClicked", function(ctrl)
+                if ctrl._tplData then
+                    modal.selectedSlug = ctrl._tplData.id
+                    if modal.nameEdit then modal.nameEdit:SetText(ctrl._tplData.name or "") end
+                    self:RefreshBidTemplatesModal()
+                end
+            end)
+            modal.tplRows[r] = rBtn
+        end
+
+        -- Page controls + Load/Append/Delete buttons at bottom of left pane
+        local prevPgBtn = wm:CreateControl("$(parent)_PrevPg", leftPane, CT_BUTTON)
+        prevPgBtn:SetAnchor(BOTTOMLEFT, leftPane, BOTTOMLEFT, 6, -40)
+        prevPgBtn:SetDimensions(52, 20)
+        prevPgBtn:SetFont("ZoFontGameSmall")
+        prevPgBtn:SetText("< Prev")
+        prevPgBtn:SetHandler("OnClicked", function()
+            modal.page = math.max(1, (modal.page or 1) - 1)
+            self:RefreshBidTemplatesModal()
+        end)
+        modal.prevPgBtn = prevPgBtn
+
+        local pgLbl = wm:CreateControl("$(parent)_PgLbl", leftPane, CT_LABEL)
+        pgLbl:SetAnchor(BOTTOM, leftPane, BOTTOM, 0, -42)
+        pgLbl:SetFont("ZoFontGameSmall")
+        pgLbl:SetColor(0.68, 0.72, 0.78, 1)
+        pgLbl:SetText("1/1")
+        modal.pgLbl = pgLbl
+
+        local nextPgBtn = wm:CreateControl("$(parent)_NextPg", leftPane, CT_BUTTON)
+        nextPgBtn:SetAnchor(BOTTOMRIGHT, leftPane, BOTTOMRIGHT, -6, -40)
+        nextPgBtn:SetDimensions(52, 20)
+        nextPgBtn:SetFont("ZoFontGameSmall")
+        nextPgBtn:SetText("Next >")
+        nextPgBtn:SetHandler("OnClicked", function()
+            modal.page = (modal.page or 1) + 1
+            self:RefreshBidTemplatesModal()
+        end)
+        modal.nextPgBtn = nextPgBtn
+
+        local loadRepBtn = wm:CreateControl("$(parent)_LoadRepBtn", leftPane, CT_BUTTON)
+        loadRepBtn:SetAnchor(BOTTOMLEFT, leftPane, BOTTOMLEFT, 6, -8)
+        loadRepBtn:SetDimensions(96, 26)
+        loadRepBtn:SetFont("ZoFontGameBold")
+        loadRepBtn:SetText("Load Plan")
+        if self.StyleTactileButton then
+            self:StyleTactileButton(loadRepBtn, {
+                normalBg = { 0.04, 0.16, 0.12, 0.95 },
+                hoverBg = { 0.07, 0.26, 0.18, 1.0 },
+                normalEdge = { 0.20, 0.90, 0.55, 0.92 },
+                hoverEdge = { 0.40, 1.0, 0.70, 1.0 },
+                normalTextColor = { 0.42, 1.0, 0.70, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+                tooltipTitle = "Load Template (Replace Active Plan)",
+                tooltipText = "Loads this template into the current trade week's Bid Planner, replacing existing stops.",
+            })
+        end
+        loadRepBtn:SetHandler("OnClicked", function()
+            if not modal.selectedSlug or modal.selectedSlug == "__ACTIVE__" then return end
+            local ok, cnt, tName = self:LoadBidTemplate(modal.selectedSlug, false)
+            if ok then
+                self.PrintChat(string.format("|c59E08ALoaded Template:|r |cFFD700%s|r (%d stops ready for this week).", tostring(tName), tonumber(cnt) or 0))
+                modal:SetHidden(true)
+            else
+                self.PrintChat("|cFF5555Bid Templates:|r " .. tostring(cnt))
+            end
+        end)
+        modal.loadRepBtn = loadRepBtn
+
+        local loadAppBtn = wm:CreateControl("$(parent)_LoadAppBtn", leftPane, CT_BUTTON)
+        loadAppBtn:SetAnchor(LEFT, loadRepBtn, RIGHT, 4, 0)
+        loadAppBtn:SetDimensions(68, 26)
+        loadAppBtn:SetFont("ZoFontGameSmall")
+        loadAppBtn:SetText("Append")
+        if self.StyleTactileButton then
+            self:StyleTactileButton(loadAppBtn, {
+                normalBg = { 0.12, 0.09, 0.04, 0.92 },
+                hoverBg = { 0.22, 0.16, 0.06, 0.98 },
+                normalEdge = { 0.82, 0.62, 0.18, 0.85 },
+                hoverEdge = { 1.0, 0.85, 0.28, 1.0 },
+                normalTextColor = { 1.0, 0.86, 0.42, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+                tooltipTitle = "Append Template Stops",
+                tooltipText = "Adds this template's stops into your active Bid Planner without wiping existing stops.",
+            })
+        end
+        loadAppBtn:SetHandler("OnClicked", function()
+            if not modal.selectedSlug or modal.selectedSlug == "__ACTIVE__" then return end
+            local ok, cnt, tName = self:LoadBidTemplate(modal.selectedSlug, true)
+            if ok then
+                self.PrintChat(string.format("|c59E08AAppended Template:|r |cFFD700%s|r (+%d stops).", tostring(tName), tonumber(cnt) or 0))
+                self:RefreshBidTemplatesModal()
+            else
+                self.PrintChat("|cFF5555Bid Templates:|r " .. tostring(cnt))
+            end
+        end)
+        modal.loadAppBtn = loadAppBtn
+
+        local delBtn = wm:CreateControl("$(parent)_DelBtn", leftPane, CT_BUTTON)
+        delBtn:SetAnchor(LEFT, loadAppBtn, RIGHT, 4, 0)
+        delBtn:SetAnchor(RIGHT, leftPane, RIGHT, -6, 0)
+        delBtn:SetHeight(26)
+        delBtn:SetFont("ZoFontGameSmall")
+        delBtn:SetText("Del")
+        if self.StyleTactileButton then
+            self:StyleTactileButton(delBtn, {
+                normalBg = { 0.16, 0.05, 0.05, 0.90 },
+                hoverBg = { 0.28, 0.08, 0.08, 0.98 },
+                normalEdge = { 0.68, 0.22, 0.22, 0.82 },
+                hoverEdge = { 1.0, 0.35, 0.35, 1.0 },
+                normalTextColor = { 1.0, 0.60, 0.60, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+                tooltipTitle = "Delete Saved Template",
+                tooltipText = "Permanently deletes the selected template (and removes it from synced Owner templates).",
+            })
+        end
+        delBtn:SetHandler("OnClicked", function()
+            local slug = modal.selectedSlug
+            if not slug or slug == "__ACTIVE__" then return end
+            local tpls = self:EnsureBidTemplatesState()
+            local tName = (tpls and tpls[slug] and tpls[slug].name) or slug
+            local function DoDelete()
+                local ok, deletedName = self:DeleteBidTemplate(slug)
+                if ok then
+                    modal.selectedSlug = "__ACTIVE__"
+                    self.PrintChat("|cFFAA00Deleted Bid Template:|r " .. tostring(deletedName))
+                    self:RefreshBidTemplatesModal()
+                end
+            end
+            if self.ShowConfirmModal then
+                self:ShowConfirmModal({
+                    title = "DELETE BID TEMPLATE?",
+                    titleColor = "FF5940",
+                    body = string.format("Delete saved bid template |cFFD700%s|r?", tName),
+                    warning = "This removes the template from your vault (and shared Owner sync on next upload).",
+                    confirmText = "Delete Template",
+                    danger = true,
+                    onConfirm = DoDelete,
+                })
+            else
+                DoDelete()
+            end
+        end)
+        modal.delBtn = delBtn
+
+        -- Right Pane: Copyable Export Box (Discord Markdown | FBP1 | Pipe List)
+        local rightPane = wm:CreateControl("$(parent)_RightPane", modal, CT_BACKDROP)
+        rightPane:SetAnchor(TOPLEFT, leftPane, TOPRIGHT, 10, 0)
+        rightPane:SetAnchor(BOTTOMRIGHT, modal, BOTTOMRIGHT, -14, -14)
+        rightPane:SetCenterColor(0.05, 0.05, 0.08, 0.92)
+        rightPane:SetEdgeColor(0.32, 0.28, 0.18, 0.80)
+        rightPane:SetEdgeTexture("", 8, 1, 0)
+
+        local function MakeFormatBtn(name, label, anchorPrev, width, modeKey)
+            local btn = wm:CreateControl("$(parent)_" .. name, rightPane, CT_BUTTON)
+            if anchorPrev then
+                btn:SetAnchor(LEFT, anchorPrev, RIGHT, 5, 0)
+            else
+                btn:SetAnchor(TOPLEFT, rightPane, TOPLEFT, 8, 7)
+            end
+            btn:SetDimensions(width, 24)
+            btn:SetFont("ZoFontGameSmall")
+            btn:SetText(label)
+            if self.StyleTactileButton then
+                self:StyleTactileButton(btn, {
+                    normalBg = { 0.08, 0.08, 0.12, 0.90 },
+                    hoverBg = { 0.14, 0.16, 0.22, 0.98 },
+                    normalEdge = { 0.42, 0.45, 0.55, 0.78 },
+                    hoverEdge = { 0.0, 0.88, 0.88, 1.0 },
+                })
+            end
+            btn:SetHandler("OnClicked", function()
+                modal.exportMode = modeKey
+                self:RefreshBidTemplatesModal()
+            end)
+            return btn
+        end
+
+        modal.fmtMdBtn   = MakeFormatBtn("FmtMd",   "Discord Markdown", nil,             120, "markdown")
+        modal.fmtFbpBtn  = MakeFormatBtn("FmtFbp",  "FBP1 Code",        modal.fmtMdBtn,   78, "fbp1")
+        modal.fmtPipeBtn = MakeFormatBtn("FmtPipe", "Pipe List",        modal.fmtFbpBtn,  70, "pipe")
+
+        local selAllBtn = wm:CreateControl("$(parent)_SelAllBtn", rightPane, CT_BUTTON)
+        selAllBtn:SetAnchor(TOPRIGHT, rightPane, TOPRIGHT, -8, 7)
+        selAllBtn:SetDimensions(122, 24)
+        selAllBtn:SetFont("ZoFontGameBold")
+        selAllBtn:SetText("Select All (Ctrl+C)")
+        if self.StyleTactileButton then
+            self:StyleTactileButton(selAllBtn, {
+                normalBg = { 0.04, 0.14, 0.18, 0.95 },
+                hoverBg = { 0.07, 0.24, 0.30, 1.0 },
+                normalEdge = { 0.00, 0.84, 0.92, 0.90 },
+                hoverEdge = { 0.35, 1.0, 1.0, 1.0 },
+                normalTextColor = { 0.38, 1.0, 0.96, 1 },
+                hoverTextColor = { 1, 1, 1, 1 },
+                tooltipTitle = "Select Export Text",
+                tooltipText = "Highlights the entire export block so you can press Ctrl+C and paste directly into Discord to discuss with Fissal!",
+            })
+        end
+
+        local expBg = wm:CreateControl("$(parent)_ExpBg", rightPane, CT_BACKDROP)
+        expBg:SetAnchor(TOPLEFT, rightPane, TOPLEFT, 8, 36)
+        expBg:SetAnchor(BOTTOMRIGHT, rightPane, BOTTOMRIGHT, -8, -32)
+        expBg:SetCenterColor(0.02, 0.02, 0.04, 0.97)
+        expBg:SetEdgeColor(0.45, 0.36, 0.16, 0.82)
+        expBg:SetEdgeTexture("", 8, 1, 0)
+
+        local expEb = wm:CreateControl("$(parent)_ExpEdit", expBg, CT_EDITBOX)
+        expEb:SetAnchor(TOPLEFT, expBg, TOPLEFT, 8, 6)
+        expEb:SetAnchor(BOTTOMRIGHT, expBg, BOTTOMRIGHT, -8, -6)
+        expEb:SetFont("ZoFontGameSmall")
+        expEb:SetMultiLine(true)
+        expEb:SetMaxInputChars(16000)
+        expEb:SetMouseEnabled(true)
+        expEb:SetHandler("OnTextChanged", function(ctrl)
+            -- Guard against accidental backspace/typing while preserving SelectAll + Ctrl+C focus
+            if not modal._settingExportText and modal._lastExportText and ctrl:GetText() ~= modal._lastExportText then
+                modal._settingExportText = true
+                ctrl:SetText(modal._lastExportText)
+                modal._settingExportText = false
+            end
+        end)
+        expEb:SetHandler("OnEscape", function(ctrl)
+            ctrl:LoseFocus()
+            modal:SetHidden(true)
+        end)
+        modal.exportEdit = expEb
+
+        local statusLbl = wm:CreateControl("$(parent)_StatusLbl", rightPane, CT_LABEL)
+        statusLbl:SetAnchor(BOTTOMLEFT, rightPane, BOTTOMLEFT, 10, -8)
+        statusLbl:SetAnchor(BOTTOMRIGHT, rightPane, BOTTOMRIGHT, -10, -8)
+        statusLbl:SetMaxLineCount(1)
+        statusLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
+        statusLbl:SetFont("ZoFontGameSmall")
+        statusLbl:SetColor(0.75, 0.80, 0.86, 1)
+        statusLbl:SetText("Click Select All -> press Ctrl+C -> paste straight into Discord!")
+        modal.statusLbl = statusLbl
+
+        selAllBtn:SetHandler("OnClicked", function()
+            expEb:TakeFocus()
+            if expEb.SelectAll then
+                expEb:SelectAll()
+            end
+            statusLbl:SetText("|c59E08A[OK] Highlighted! Press Ctrl+C now to copy -> paste to Fissal in Discord.|r")
+            if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.CLICK) end
+        end)
+
+        modal.selectedSlug = "__ACTIVE__"
+        modal.exportMode = "markdown"
+        modal.page = 1
+        self.bidTemplatesModal = modal
+    end
+
+    if initialMode and initialMode ~= "" then
+        self.bidTemplatesModal.exportMode = string.lower(tostring(initialMode))
+    end
+    if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
+    self.bidTemplatesModal:SetHidden(false)
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(self.bidTemplatesModal, DT_HIGH, 96)
+    end
+    self:RefreshBidTemplatesModal()
+end
+
+function FR:RefreshBidTemplatesModal()
+    local modal = self.bidTemplatesModal
+    if not modal or modal:IsHidden() then return end
+
+    local bt = self:EnsureBidTrailState()
+    local sorted = self:GetSortedBidTemplates()
+    local activeEntries = (bt and bt.entries) or {}
+    local activeGold = 0
+    for _, e in ipairs(activeEntries) do activeGold = activeGold + (tonumber(e.amount) or 0) end
+
+    modal.leftHdr:SetText(string.format("|cFFD700SAVED TEMPLATES|r |c888888(%d/%d)|r", #sorted, MAX_BID_TEMPLATES))
+
+    -- Validate selection
+    local selectedTpl = nil
+    if modal.selectedSlug and modal.selectedSlug ~= "__ACTIVE__" then
+        for _, t in ipairs(sorted) do
+            if t.id == modal.selectedSlug then
+                selectedTpl = t
+                break
+            end
+        end
+        if not selectedTpl then
+            modal.selectedSlug = "__ACTIVE__"
+        end
+    end
+
+    -- Active plan pinned row styling
+    local isActiveSel = (modal.selectedSlug == "__ACTIVE__")
+    modal.activeBtn.lbl:SetText(string.format("|c00FFCC[Active Plan]|r %d stops |cFFD700(%s)|r", #activeEntries, FormatGoldShort(activeGold)))
+    if isActiveSel then
+        modal.activeBtn.bg:SetCenterColor(0.08, 0.18, 0.22, 0.96)
+        modal.activeBtn.bg:SetEdgeColor(0.00, 0.92, 0.96, 0.98)
+    else
+        modal.activeBtn.bg:SetCenterColor(0.05, 0.10, 0.13, 0.80)
+        modal.activeBtn.bg:SetEdgeColor(0.24, 0.42, 0.46, 0.60)
+    end
+
+    -- Paginate saved templates
+    local totalPages = math.max(1, math.ceil(#sorted / TEMPLATE_ROWS_PER_PAGE))
+    modal.page = math.max(1, math.min(modal.page or 1, totalPages))
+    local startIdx = ((modal.page - 1) * TEMPLATE_ROWS_PER_PAGE) + 1
+
+    for r = 1, TEMPLATE_ROWS_PER_PAGE do
+        local rowBtn = modal.tplRows[r]
+        local t = sorted[startIdx + r - 1]
+        if t then
+            rowBtn._tplData = t
+            rowBtn:SetHidden(false)
+            local tag = t.synced and "|c59E08A[S]|r " or ""
+            rowBtn.lbl:SetText(string.format("%s|cFFFFFF%s|r |c888888(%d | %s)|r",
+                tag, TruncateStr(t.name, 19), t.entryCount, FormatGoldShort(t.totalGold)))
+            if modal.selectedSlug == t.id then
+                rowBtn.bg:SetCenterColor(0.16, 0.12, 0.04, 0.96)
+                rowBtn.bg:SetEdgeColor(0.98, 0.76, 0.18, 0.98)
+            else
+                rowBtn.bg:SetCenterColor(0.07, 0.07, 0.10, 0.85)
+                rowBtn.bg:SetEdgeColor(0.28, 0.25, 0.18, 0.55)
+            end
+        else
+            rowBtn._tplData = nil
+            rowBtn:SetHidden(true)
+        end
+    end
+
+    modal.pgLbl:SetText(string.format("%d/%d", modal.page, totalPages))
+    modal.prevPgBtn:SetEnabled(modal.page > 1)
+    modal.nextPgBtn:SetEnabled(modal.page < totalPages)
+
+    local hasTplSel = (selectedTpl ~= nil)
+    modal.loadRepBtn:SetEnabled(hasTplSel)
+    modal.loadAppBtn:SetEnabled(hasTplSel)
+    modal.delBtn:SetEnabled(hasTplSel)
+    modal.loadRepBtn:SetAlpha(hasTplSel and 1.0 or 0.40)
+    modal.loadAppBtn:SetAlpha(hasTplSel and 1.0 or 0.40)
+    modal.delBtn:SetAlpha(hasTplSel and 1.0 or 0.40)
+
+    -- Format tab visual highlights
+    local mode = modal.exportMode or "markdown"
+    local function StyleTab(btn, active)
+        if not btn then return end
+        if btn.bg then
+            if active then
+                btn.bg:SetCenterColor(0.16, 0.12, 0.04, 0.98)
+                btn.bg:SetEdgeColor(0.98, 0.78, 0.22, 1.0)
+            else
+                btn.bg:SetCenterColor(0.07, 0.07, 0.11, 0.85)
+                btn.bg:SetEdgeColor(0.32, 0.34, 0.42, 0.65)
+            end
+        end
+    end
+    StyleTab(modal.fmtMdBtn,   mode == "markdown")
+    StyleTab(modal.fmtFbpBtn,  mode == "fbp1")
+    StyleTab(modal.fmtPipeBtn, mode == "pipe")
+
+    -- Build live export text for selected source
+    local srcEntries = selectedTpl and selectedTpl.entries or activeEntries
+    local srcTitle = selectedTpl and ("Redfur Bid Template: " .. selectedTpl.name) or (bt and bt.planLabel) or "Redfur Active Bid Plan"
+    local exportTxt = self:BuildBidPlanExportText(srcEntries, srcTitle, mode)
+    modal._lastExportText = exportTxt
+    modal._settingExportText = true
+    modal.exportEdit:SetText(exportTxt)
+    modal._settingExportText = false
+
+    local charLen = #exportTxt
+    if #srcEntries == 0 then
+        modal.statusLbl:SetText("|c888888Add stops in the Bid Planner, then Save Template or copy Markdown here.|r")
+    elseif charLen <= 1950 then
+        modal.statusLbl:SetText(string.format("|c59E08A[OK] %d chars|r |cAAAAAA(1 Discord msg) - Select All -> Ctrl+C to share with Fissal!|r", charLen))
+    else
+        modal.statusLbl:SetText(string.format("|cFFD700[!] %d chars|r |cAAAAAA(>2000 Discord limit; paste in 2 parts or use FBP1 Code)|r", charLen))
     end
 end
 
@@ -1958,6 +3007,8 @@ end
 
 function FR:InitializeBidTrailEngine()
     self:EnsureBidTrailState()
+    self:EnsureBidTemplatesState()
+    self:ReconcileSyncedBidTemplates()
     -- Auto-ingest any newer Fissal Bid Plan pushed to FissalRelay_BidPlan.lua
     self:LoadFissalBidPlan(false, true)
 

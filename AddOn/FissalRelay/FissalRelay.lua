@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.4.1"
+FR.version = "2.4.2"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -112,6 +112,8 @@ local DEFAULT_SAVED_VARS = {
         speedrunHudPos = { x = 0, y = 0 },
     },
     speedrun = { weekStart = 0, checkedHubs = {} },
+    bidTemplates = {},
+    bidTemplateDeleted = {},
     preferredHubPorts = {},
     kioskWorldCoords = {},
     navCorridors = {},
@@ -4460,7 +4462,8 @@ function FR:HandleSlashCommand(arg)
         PrintChat("/fissal bids               - Open Kiosk Recon & Bids Vault.")
         PrintChat("/fissal bidplan (or /fr bidtrail) - Open In-Game Bid Planner & Auto-Bid Navigator.")
         PrintChat("/fissal bidnav [port]       - Activate Bid Trail HUD (optional auto-port to next stop).")
-        PrintChat("/fissal bidimport          - Open FBP1/CSV Bid Plan import modal.")
+        PrintChat("/fissal bidimport          - Open FBP1/Markdown/CSV Bid Plan import modal.")
+        PrintChat("/fissal bidtemplates (or /fr bidexport) - Save/Load Bid Templates & export Discord Markdown.")
         PrintChat("/fissal loadbids           - Load synced FissalRelay_BidPlan.lua manifest.")
         PrintChat("/fissal traders (or /fr zonenav)  - Quick-Nav 3D trail to current zone's Town / Overland / Outlaw traders.")
         PrintChat("/fissal sweep              - Run automated Tamriel Guild Finder & Guild ID Kiosk Sweep.")
@@ -4561,6 +4564,12 @@ function FR:HandleSlashCommand(arg)
             self:ShowBidPlanImportModal()
         else
             PrintChat("Bid Plan Quick-Import not ready.")
+        end
+    elseif cmd == "bidtemplates" or cmd == "templates" or cmd == "bidexport" or cmd == "exportbids" then
+        if self.ShowBidTemplatesModal then
+            self:ShowBidTemplatesModal(args[2] or "markdown")
+        else
+            PrintChat("Bid Templates & Markdown Export module not ready.")
         end
     elseif cmd == "loadbids" or cmd == "loadplan" then
         if self.LoadFissalBidPlan then
@@ -5172,6 +5181,8 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if not FR.savedVars.settings.speedrunHudPos then FR.savedVars.settings.speedrunHudPos = { x = 0, y = 0 } end
     if not FR.savedVars.auditExclusions then FR.savedVars.auditExclusions = {} end
     if not FR.savedVars.speedrun then FR.savedVars.speedrun = { weekStart = 0, checkedHubs = {} } end
+    if type(FR.savedVars.bidTemplates) ~= "table" then FR.savedVars.bidTemplates = {} end
+    if type(FR.savedVars.bidTemplateDeleted) ~= "table" then FR.savedVars.bidTemplateDeleted = {} end
     if not FR.savedVars.preferredHubPorts then FR.savedVars.preferredHubPorts = {} end
     if not FR.savedVars.kioskWorldCoords then FR.savedVars.kioskWorldCoords = {} end
 

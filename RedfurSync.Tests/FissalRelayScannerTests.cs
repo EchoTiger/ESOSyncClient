@@ -358,4 +358,19 @@ FissalRelay_SavedVariables = {
         Assert.True(h2);
         Assert.NotEqual(d1, d2);
     }
+
+    [Fact]
+    public void ComputeNonSalesSyncDigest_DetectsBidTemplatesAndDeleteTombstonesChanges()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var f1 = tempDir.WriteFile("t1.lua", "FissalRelay_SavedVariables={[\"Default\"]={[\"@chuchui\"]={[\"$AccountWide\"]={[\"bidTemplates\"]={[\"caravan_favs\"]={[\"name\"]=\"Caravan Favs\",[\"updatedAt\"]=1798070000,[\"entries\"]={[1]={[\"guildId\"]=822467,[\"trader\"]=\"Atazha\",[\"amount\"]=450000,},},},},[\"bidTemplateDeleted\"]={},},},},}");
+        var f2 = tempDir.WriteFile("t2.lua", "FissalRelay_SavedVariables={[\"Default\"]={[\"@chuchui\"]={[\"$AccountWide\"]={[\"bidTemplates\"]={},[\"bidTemplateDeleted\"]={[\"caravan_favs\"]=1798070100,},},},},}");
+
+        var (h1, d1) = FissalRelayScanner.ComputeNonSalesSyncDigest(f1, TestContext.Current.CancellationToken);
+        var (h2, d2) = FissalRelayScanner.ComputeNonSalesSyncDigest(f2, TestContext.Current.CancellationToken);
+
+        Assert.True(h1);
+        Assert.True(h2);
+        Assert.NotEqual(d1, d2);
+    }
 }

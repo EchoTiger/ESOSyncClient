@@ -1279,9 +1279,9 @@ function FR:BuildBidsReconUI(parent)
 
     local bpNavBtn = wm:CreateControl("$(parent)_BpNavBtn", bpRow2, CT_BUTTON)
     bpNavBtn:SetAnchor(LEFT, bpRow2, LEFT, 0, 0)
-    bpNavBtn:SetDimensions(142, 24)
+    bpNavBtn:SetDimensions(120, 24)
     bpNavBtn:SetFont("ZoFontGameBold")
-    bpNavBtn:SetText("Enable Navigator ▶")
+    bpNavBtn:SetText("Navigator >>")
     self:StyleTactileButton(bpNavBtn, {
         normalBg = { 0.05, 0.20, 0.13, 0.96 },
         hoverBg = { 0.08, 0.30, 0.19, 1.0 },
@@ -1303,10 +1303,10 @@ function FR:BuildBidsReconUI(parent)
     self.bpNavBtn = bpNavBtn
 
     local bpLoadFissalBtn = wm:CreateControl("$(parent)_BpLoadFissalBtn", bpRow2, CT_BUTTON)
-    bpLoadFissalBtn:SetAnchor(LEFT, bpNavBtn, RIGHT, 6, 0)
-    bpLoadFissalBtn:SetDimensions(128, 24)
+    bpLoadFissalBtn:SetAnchor(LEFT, bpNavBtn, RIGHT, 5, 0)
+    bpLoadFissalBtn:SetDimensions(96, 24)
     bpLoadFissalBtn:SetFont("ZoFontGameSmall")
-    bpLoadFissalBtn:SetText("Load Fissal's Plan")
+    bpLoadFissalBtn:SetText("Fissal Plan")
     self:StyleTactileButton(bpLoadFissalBtn, {
         normalBg = { 0.04, 0.13, 0.16, 0.94 },
         hoverBg = { 0.07, 0.22, 0.26, 1.0 },
@@ -1325,8 +1325,8 @@ function FR:BuildBidsReconUI(parent)
     end)
 
     local bpImportBtn = wm:CreateControl("$(parent)_BpImportBtn", bpRow2, CT_BUTTON)
-    bpImportBtn:SetAnchor(LEFT, bpLoadFissalBtn, RIGHT, 6, 0)
-    bpImportBtn:SetDimensions(72, 24)
+    bpImportBtn:SetAnchor(LEFT, bpLoadFissalBtn, RIGHT, 5, 0)
+    bpImportBtn:SetDimensions(58, 24)
     bpImportBtn:SetFont("ZoFontGameSmall")
     bpImportBtn:SetText("Import")
     self:StyleTactileButton(bpImportBtn, {
@@ -1337,15 +1337,35 @@ function FR:BuildBidsReconUI(parent)
         normalTextColor = { 1.0, 0.86, 0.42, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
         tooltipTitle = "Paste / Quick-Import Bid Set",
-        tooltipText = "Paste a bid set string from Fissal directly into the planner without reloading UI.",
+        tooltipText = "Paste a Markdown bid table, FBP1 string, or pipe list directly into the planner without reloading UI.",
     })
     bpImportBtn:SetHandler("OnClicked", function()
         if self.ShowBidPlanImportModal then self:ShowBidPlanImportModal() end
     end)
 
+    local bpTemplatesBtn = wm:CreateControl("$(parent)_BpTemplatesBtn", bpRow2, CT_BUTTON)
+    bpTemplatesBtn:SetAnchor(LEFT, bpImportBtn, RIGHT, 5, 0)
+    bpTemplatesBtn:SetDimensions(122, 24)
+    bpTemplatesBtn:SetFont("ZoFontGameBold")
+    bpTemplatesBtn:SetText("Templates / MD")
+    self:StyleTactileButton(bpTemplatesBtn, {
+        normalBg = { 0.11, 0.07, 0.18, 0.94 },
+        hoverBg = { 0.18, 0.11, 0.30, 1.0 },
+        normalEdge = { 0.72, 0.45, 0.95, 0.88 },
+        hoverEdge = { 0.88, 0.65, 1.0, 1.0 },
+        normalTextColor = { 0.86, 0.72, 1.0, 1 },
+        hoverTextColor = { 1, 1, 1, 1 },
+        tooltipTitle = "Saved Bid Templates & Markdown Export",
+        tooltipText = "Save your favorite bid lists permanently across Tuesday resets, load/append saved templates, and copy clean Discord Markdown or FBP1 codes to discuss with Fissal!",
+    })
+    bpTemplatesBtn:SetHandler("OnClicked", function()
+        if self.ShowBidTemplatesModal then self:ShowBidTemplatesModal("markdown") end
+    end)
+    self.bpTemplatesBtn = bpTemplatesBtn
+
     local bpOrderBtn = wm:CreateControl("$(parent)_BpOrderBtn", bpRow2, CT_BUTTON)
-    bpOrderBtn:SetAnchor(LEFT, bpImportBtn, RIGHT, 6, 0)
-    bpOrderBtn:SetDimensions(120, 24)
+    bpOrderBtn:SetAnchor(LEFT, bpTemplatesBtn, RIGHT, 5, 0)
+    bpOrderBtn:SetDimensions(108, 24)
     bpOrderBtn:SetFont("ZoFontGameSmall")
     bpOrderBtn:SetText("Order: Hub Prio")
     self:StyleTactileButton(bpOrderBtn, {
@@ -1375,8 +1395,8 @@ function FR:BuildBidsReconUI(parent)
     self.bpOrderBtn = bpOrderBtn
 
     local bpModeBtn = wm:CreateControl("$(parent)_BpModeBtn", bpRow2, CT_BUTTON)
-    bpModeBtn:SetAnchor(LEFT, bpOrderBtn, RIGHT, 6, 0)
-    bpModeBtn:SetDimensions(118, 24)
+    bpModeBtn:SetAnchor(LEFT, bpOrderBtn, RIGHT, 5, 0)
+    bpModeBtn:SetDimensions(104, 24)
     bpModeBtn:SetFont("ZoFontGameSmall")
     bpModeBtn:SetText("Dry-Run (0g)")
     self:StyleTactileButton(bpModeBtn, {
@@ -1399,7 +1419,7 @@ function FR:BuildBidsReconUI(parent)
 
     local bpClearBtn = wm:CreateControl("$(parent)_BpClearBtn", bpRow2, CT_BUTTON)
     bpClearBtn:SetAnchor(RIGHT, bpRow2, RIGHT, 0, 0)
-    bpClearBtn:SetDimensions(54, 24)
+    bpClearBtn:SetDimensions(48, 24)
     bpClearBtn:SetFont("ZoFontGameSmall")
     bpClearBtn:SetText("Clear")
     self:StyleTactileButton(bpClearBtn, {
@@ -1417,10 +1437,10 @@ function FR:BuildBidsReconUI(parent)
     end)
 
     local bpResetBtn = wm:CreateControl("$(parent)_BpResetBtn", bpRow2, CT_BUTTON)
-    bpResetBtn:SetAnchor(RIGHT, bpClearBtn, LEFT, -6, 0)
-    bpResetBtn:SetDimensions(70, 24)
+    bpResetBtn:SetAnchor(RIGHT, bpClearBtn, LEFT, -5, 0)
+    bpResetBtn:SetDimensions(54, 24)
     bpResetBtn:SetFont("ZoFontGameSmall")
-    bpResetBtn:SetText("Reset ✓")
+    bpResetBtn:SetText("Reset")
     self:StyleTactileButton(bpResetBtn, {
         normalBg = { 0.12, 0.09, 0.04, 0.90 },
         hoverBg = { 0.22, 0.14, 0.06, 0.98 },
@@ -1436,10 +1456,10 @@ function FR:BuildBidsReconUI(parent)
     end)
 
     local bpZoneNavBtn = wm:CreateControl("$(parent)_BpZoneNavBtn", bpRow2, CT_BUTTON)
-    bpZoneNavBtn:SetAnchor(RIGHT, bpResetBtn, LEFT, -6, 0)
-    bpZoneNavBtn:SetDimensions(106, 24)
+    bpZoneNavBtn:SetAnchor(RIGHT, bpResetBtn, LEFT, -5, 0)
+    bpZoneNavBtn:SetDimensions(94, 24)
     bpZoneNavBtn:SetFont("ZoFontGameSmall")
-    bpZoneNavBtn:SetText("Zone Traders ▾")
+    bpZoneNavBtn:SetText("Zone Traders")
     self:StyleTactileButton(bpZoneNavBtn, {
         normalBg = { 0.04, 0.12, 0.16, 0.92 },
         hoverBg = { 0.07, 0.22, 0.26, 0.98 },

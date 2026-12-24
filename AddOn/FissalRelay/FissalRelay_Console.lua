@@ -117,6 +117,10 @@ local function EnsureEscCloseHook()
                 if FR.confirmModal.onCancel then FR.confirmModal.onCancel() end
                 return true
             end
+            if FR.bidTemplatesModal and not FR.bidTemplatesModal:IsHidden() then
+                FR.bidTemplatesModal:SetHidden(true)
+                return true
+            end
             if FR.bidImportModal and not FR.bidImportModal:IsHidden() then
                 FR.bidImportModal:SetHidden(true)
                 return true
@@ -282,7 +286,16 @@ function FR:ShowConfirmModal(opts)
     end
 
     local modal = self.confirmModal
-    modal.titleLbl:SetText(ColorText(opts.title or "CONFIRM OPERATION", opts.titleColor or "FFCC00"))
+    local titleColorHex = "FFCC00"
+    if type(opts.titleColor) == "string" and opts.titleColor ~= "" then
+        titleColorHex = opts.titleColor
+    elseif type(opts.titleColor) == "table" then
+        local r = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[1]) or 1) * 255 + 0.5)))
+        local g = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[2]) or 0.8) * 255 + 0.5)))
+        local b = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[3]) or 0) * 255 + 0.5)))
+        titleColorHex = string.format("%02X%02X%02X", r, g, b)
+    end
+    modal.titleLbl:SetText(ColorText(opts.title or "CONFIRM OPERATION", titleColorHex))
     local fullBody = opts.body or ""
     if opts.subtitle and opts.subtitle ~= "" then
         fullBody = ColorText(opts.subtitle, "00FFCC") .. "\n\n" .. fullBody
@@ -291,7 +304,7 @@ function FR:ShowConfirmModal(opts)
         fullBody = fullBody .. "\n\n" .. ColorText(opts.warning, "FFAA00")
     end
     modal.bodyLbl:SetText(fullBody)
-    modal.confirmBtn:SetText(opts.confirmText or "Confirm")
+    modal.confirmBtn:SetText(opts.confirmText or opts.confirmLabel or "Confirm")
     modal.cancelBtn:SetText(opts.cancelText or "Cancel")
     modal.onConfirm = opts.onConfirm
     modal.onCancel = opts.onCancel
@@ -317,7 +330,9 @@ function FR:ShowConfirmModal(opts)
     end
 
     modal:SetHidden(false)
-    self:ApplyPopupDrawOrder(modal, DT_HIGH)
+    -- Always stack confirm modal above secondary drawers (bidTemplatesModal=96, bidImportModal=95),
+    -- while remaining on DL_CONTROLS strictly beneath InformationTooltip (DL_OVERLAY).
+    self:ApplyPopupDrawOrder(modal, DT_HIGH, 140)
 end
 
 --[[ =========================================================================
@@ -1101,6 +1116,10 @@ function FR:BuildOverviewTab(parent)
             else
                 self.bumperWindow:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, 24, 120)
             end
+        end
+        if self.bidTemplatesModal then
+            self.bidTemplatesModal:ClearAnchors()
+            self.bidTemplatesModal:SetAnchor(CENTER, GuiRoot, CENTER, 0, -16)
         end
         if self.bidImportModal then
             self.bidImportModal:ClearAnchors()
@@ -1974,6 +1993,9 @@ function FR:ToggleConsole(show)
     else
         if self.confirmModal and not self.confirmModal:IsHidden() then
             self.confirmModal:SetHidden(true)
+        end
+        if self.bidTemplatesModal and not self.bidTemplatesModal:IsHidden() then
+            self.bidTemplatesModal:SetHidden(true)
         end
         if self.bidImportModal and not self.bidImportModal:IsHidden() then
             self.bidImportModal:SetHidden(true)
