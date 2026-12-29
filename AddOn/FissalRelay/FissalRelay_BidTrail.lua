@@ -54,7 +54,9 @@ FR._liveWeeklyBidsMade = FR._liveWeeklyBidsMade or {}
 FR._liveWeeklyBidsWeek = FR._liveWeeklyBidsWeek or 0
 
 function FR:GetMaxGuildKioskBids()
-    local maxB = (GetMaxKioskBids and tonumber(GetMaxKioskBids())) or MAX_GUILD_KIOSK_BIDS or 10
+    local maxB = (GetMaxKioskBidsPerGuild and tonumber(GetMaxKioskBidsPerGuild()))
+        or (GetMaxKioskBids and tonumber(GetMaxKioskBids()))
+        or MAX_GUILD_KIOSK_BIDS or 10
     if not maxB or maxB <= 0 then maxB = 10 end
     return maxB
 end
@@ -528,7 +530,7 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
     bt.lastManifestTs = mTs
     bt.clearedManifestTs = nil
     bt.planLabel = CleanStr(manifest.label or "Fissal Weekly Bid Set")
-    if manifest.dryRunDefault ~= nil and self.savedVars and self.savedVars.settings and forceReload then
+    if manifest.dryRunDefault ~= nil and self.savedVars and self.savedVars.settings then
         self.savedVars.settings.bidTrailDryRun = (manifest.dryRunDefault == true)
     end
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_plan_load") end
@@ -1372,21 +1374,33 @@ function FR:GetVerifiedGuildKioskInfo(guildId)
             if bm > 0 then
                 info.bankGold = bm
             end
-            info.existingBidAmount = tonumber(existingBidAmount) or 0
+            local ex = tonumber(existingBidAmount) or 0
+            if ex ~= ex or ex == math.huge or ex < 0 then ex = 0 end
+            info.existingBidAmount = ex
             if type(ret3) == "boolean" then
                 info.existingBidIsOnThisKiosk = ret3
+            elseif type(ret3) == "number" then
+                -- Native ESO C++ signature: GetKioskGuildInfo(guildId) -> bankedMoney, existingBidOnThisKiosk, numTotalBids
+                if ret3 == ret3 and ret3 >= 0 and ret3 < math.huge then
+                    info.weeklyBidsMade = math.floor(ret3)
+                end
+                if ex > 0 then
+                    info.existingBidIsOnThisKiosk = true
+                end
             elseif type(ret3) == "string" then
                 info.existingBidKioskName = CleanStr(ret3)
-            elseif type(ret3) == "number" then
-                info.weeklyBidsMade = ret3
             end
             if type(ret4) == "string" and info.existingBidKioskName == "" then
                 info.existingBidKioskName = CleanStr(ret4)
             elseif type(ret4) == "number" and info.weeklyBidsMade == nil then
-                info.weeklyBidsMade = ret4
+                if ret4 == ret4 and ret4 >= 0 and ret4 < math.huge then
+                    info.weeklyBidsMade = math.floor(ret4)
+                end
             end
             if type(ret5) == "number" and info.weeklyBidsMade == nil then
-                info.weeklyBidsMade = ret5
+                if ret5 == ret5 and ret5 >= 0 and ret5 < math.huge then
+                    info.weeklyBidsMade = math.floor(ret5)
+                end
             end
             if info.weeklyBidsMade ~= nil and info.weeklyBidsMade > 0 then
                 self:RecordLiveWeeklyBidsMade(guildId, info.weeklyBidsMade, true)
@@ -1928,12 +1942,16 @@ end
 
 local BID_AUTOPORT_TIMER = "FissalRelay_BidAutoPortCountdown"
 
-function FR:CancelPendingBidAutoPort()
+function FR:CancelPendingBidAutoPort(silent)
     EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
     if self._bidAutoPortPending then
         self._bidAutoPortPending = nil
         self._bidAutoPortRemaining = nil
-        self.PrintChat("|cFFAA00Bid Navigator:|r Auto-port cancelled.")
+        self._bidAutoPortWaitingMove = nil
+        self._bidAutoPortWaitSec = nil
+        if not silent then
+            self.PrintChat("|cFFAA00Bid Navigator:|r Auto-port cancelled.")
+        end
         if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
     end
 end
@@ -1943,10 +1961,12 @@ function FR:ScheduleBidAutoPortToNext(nextStop)
     local settings = (self.savedVars and self.savedVars.settings) or {}
     if settings.bidTrailAutoPort == false then return end
 
-    self:CancelPendingBidAutoPort()
+    self:CancelPendingBidAutoPort(true)
     self._bidAutoPortPending = nextStop
     self._bidAutoPortRemaining = 2.0
-    self.PrintChat(string.format("|c00FFCCBid Navigator:|r Next stop -> |cFFD700%s (%s)|r for |cFFFFFF%s|r. Auto-porting in 2s (click Cancel on HUD to stay)...",
+    self._bidAutoPortWaitingMove = false
+    self._bidAutoPortWaitSec = 0
+    self.PrintChat(string.format("|c00FFCCBid Navigator:|r Next stop -> |cFFD700%s (%s)|r for |cFFFFFF%s|r. Auto-porting in 2s (stand still, touch any Wayshrine for 0g, or click Cancel)...",
         nextStop.trader, nextStop.city, nextStop.guildShort))
     if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
 
@@ -1955,17 +1975,45 @@ function FR:ScheduleBidAutoPortToNext(nextStop)
             EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
             return
         end
+        if (self.wayfinderMode or "status") ~= "bidtrail" then
+            self:CancelPendingBidAutoPort(true)
+            return
+        end
         self._bidAutoPortRemaining = (self._bidAutoPortRemaining or 0) - 0.25
         if self._bidAutoPortRemaining <= 0 then
-            local targetStop = self._bidAutoPortPending
-            self._bidAutoPortPending = nil
-            self._bidAutoPortRemaining = nil
-            EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
             if IsUnitInCombat and IsUnitInCombat("player") then
-                self.PrintChat("|cFFAA00Bid Navigator:|r In combat - auto-port paused. Click Port in Wayfinder HUD when clear.")
+                self._bidAutoPortPending = nil
+                self._bidAutoPortRemaining = nil
+                self._bidAutoPortWaitingMove = nil
+                self._bidAutoPortWaitSec = nil
+                EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
+                self.PrintChat("|cFFAA00Bid Navigator:|r In combat - auto-port paused. Click Port in Wayfinder HUD or use a Wayshrine when clear.")
                 if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
                 return
             end
+            if IsPlayerMoving and IsPlayerMoving() then
+                -- Hold smoothly while player walks away from the stall instead of aborting on the first step!
+                self._bidAutoPortWaitingMove = true
+                self._bidAutoPortWaitSec = (self._bidAutoPortWaitSec or 0) + 0.25
+                if self._bidAutoPortWaitSec >= 10.0 then
+                    self._bidAutoPortPending = nil
+                    self._bidAutoPortRemaining = nil
+                    self._bidAutoPortWaitingMove = nil
+                    self._bidAutoPortWaitSec = nil
+                    EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
+                    self.PrintChat("|cFFAA00Bid Navigator:|r Auto-port paused while moving - click Port on HUD or touch any Wayshrine for 0g travel.")
+                    if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+                    return
+                end
+                if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+                return
+            end
+            local targetStop = self._bidAutoPortPending
+            self._bidAutoPortPending = nil
+            self._bidAutoPortRemaining = nil
+            self._bidAutoPortWaitingMove = nil
+            self._bidAutoPortWaitSec = nil
+            EVENT_MANAGER:UnregisterForUpdate(BID_AUTOPORT_TIMER)
             self:PortToBidStop(targetStop)
         else
             if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
@@ -1994,12 +2042,23 @@ function FR:FindMatchingUnplacedBidsForTrader(rawNpcName, includeCapped)
     return matches, canon
 end
 
+local function GetNativeBidDialogObject()
+    if BID_ON_KIOSK_DIALOG then return BID_ON_KIOSK_DIALOG end
+    if SYSTEMS and SYSTEMS.GetKeyboardObject then
+        local ok, obj = pcall(SYSTEMS.GetKeyboardObject, SYSTEMS, "guildKioskBid")
+        if ok and obj then return obj end
+    end
+    if GUILD_KIOSK_BID_WINDOW then return GUILD_KIOSK_BID_WINDOW end
+    return nil
+end
+
 function FR:AnchorBidCopilotBanner(isBidWindowOpen)
     local ban = self.bidCopilotBanner
     if not ban then return end
     ban:ClearAnchors()
     if isBidWindowOpen then
-        local dlg = ZO_GuildKioskBidDialog or (GUILD_KIOSK_BID_WINDOW and GUILD_KIOSK_BID_WINDOW.control)
+        local nativeObj = GetNativeBidDialogObject()
+        local dlg = ZO_GuildKioskBidDialog or (nativeObj and nativeObj.control)
         if dlg and dlg.GetTop then
             local top = dlg:GetTop() or 0
             local banH = ban:GetHeight() or 94
@@ -2163,12 +2222,30 @@ function FR:CompleteBidStopAndAdvance(stop, isSimulated)
     self.PrintChat(string.format("%s |cFFFFFF%s|r -> |cFFD700%sg|r on |c00FFCC%s|r (%s)",
         tag, stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), stop.trader, stop.city))
 
-    -- Check if another guild has a planned bid at this SAME trader NPC
+    -- Check if another guild has a planned bid at this SAME trader NPC (fallback to stop.trader if native Accept already closed interaction)
     local interactName = GetUnitName and GetUnitName("interact") or ""
-    local sameTraderMatches = self:FindMatchingUnplacedBidsForTrader(interactName)
+    local checkTraderName = (interactName ~= "" and interactName) or (stop.trader or "")
+    local sameTraderMatches = self:FindMatchingUnplacedBidsForTrader(checkTraderName)
     if #sameTraderMatches > 0 then
-        self:UpdateBidCopilotBannerForInteract(interactName, self._inKioskBidWindow == true)
+        if interactName ~= "" then
+            self:UpdateBidCopilotBannerForInteract(interactName, self._inKioskBidWindow == true)
+        else
+            self:HideBidCopilotBanner()
+            local nxtSame = sameTraderMatches[1]
+            self.PrintChat(string.format("|cFFD700Another guild planned on %s:|r Talk to |c00FFCC%s|r again for |cFFFFFF%s|r (%sg)!",
+                checkTraderName, nxtSame.trader or checkTraderName, nxtSame.guildShort or "Guild", ZO_LocalizeDecimalNumber(nxtSame.amount or 0)))
+        end
         return
+    end
+
+    -- If submitted via Fissal's 1-Click [Bid] button (native dialog still open), cleanly close ESO's bid dialog
+    if not isSimulated and self._inKioskBidWindow then
+        if ZO_Dialogs_ReleaseDialog then
+            pcall(ZO_Dialogs_ReleaseDialog, "BID_ON_KIOSK")
+        end
+        if INTERACT_WINDOW and INTERACT_WINDOW.EndInteraction and ZO_BID_ON_KIOSK_INTERACTION then
+            pcall(INTERACT_WINDOW.EndInteraction, INTERACT_WINDOW, ZO_BID_ON_KIOSK_INTERACTION)
+        end
     end
 
     self:HideBidCopilotBanner()
@@ -2184,12 +2261,22 @@ function FR:CompleteBidStopAndAdvance(stop, isSimulated)
     self._bidTrailTargetKey = nextStop.key
     if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
 
-    -- If next stop is in a DIFFERENT hub/city and Auto-Port is ON, schedule smooth 2s auto-port!
-    if nextStop.hubKey ~= stop.hubKey then
+    -- Avoid paid recall to the exact same city's wayshrine when moving from town -> same city's Outlaws Refuge
+    local function BaseCityKey(hubKeyStr)
+        local s = tostring(hubKeyStr or "")
+        s = s:gsub("%s*%-+%s*refuge$", ""):gsub("%s*%-+%s*thieves den$", "")
+        return s
+    end
+    local sameCityRefugeWalk = (nextStop.hubKey ~= stop.hubKey)
+        and (BaseCityKey(nextStop.hubKey) == BaseCityKey(stop.hubKey))
+        and (nextStop.teleport and nextStop.teleport.kind == "wayshrine")
+
+    -- If next stop is in a DIFFERENT hub/city (and not a same-city walk to Refuge) and Auto-Port is ON, schedule smooth 2s auto-port!
+    if nextStop.hubKey ~= stop.hubKey and not sameCityRefugeWalk then
         self:ScheduleBidAutoPortToNext(nextStop)
     else
-        self.PrintChat(string.format("|c00FFCCNext Local Stall:|r Follow 3D trail to |cFFD700%s|r for |cFFFFFF%s|r (%sg)!",
-            nextStop.trader, nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
+        self.PrintChat(string.format("|c00FFCCNext Local Stall:|r Follow 3D trail to |cFFD700%s|r (%s) for |cFFFFFF%s|r (%sg)!",
+            nextStop.trader, nextStop.city or "?", nextStop.guildShort, ZO_LocalizeDecimalNumber(nextStop.amount)))
     end
 end
 
@@ -2323,71 +2410,128 @@ function FR:SubmitPlannedGuildKioskBid(stop)
 end
 
 function FR:TryPrefillNativeBidDialog(stop)
-    if not stop or not stop.guildId then return false, "no_stop" end
+    if not stop or not stop.guildId then return false, nil, "no_stop" end
     local verified = false
     local selectedGuildName = nil
+    local failReason = nil
 
     pcall(function()
-        local win = GUILD_KIOSK_BID_WINDOW
-        if not win then return end
-
-        local combo = win.guildComboBox
-        if not combo and ZO_ComboBox_ObjectFromContainer then
-            local container = win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
-            if container then
-                combo = ZO_ComboBox_ObjectFromContainer(container)
-            end
+        local win = GetNativeBidDialogObject()
+        if not win then
+            failReason = "no_dialog"
+            return
         end
 
+        local selDlg = win.dialog
+        local targetGid = tonumber(stop.guildId) or 0
         local targetNameLower = string.lower(CleanStr(stop.guildName or ""))
-        local hasComboItems = (combo and combo.GetItems and combo.SelectItem) ~= nil
-        local matchedInCombo = false
-        if hasComboItems then
-            local items = combo:GetItems() or {}
-            for _, item in ipairs(items) do
-                local itemGid = tonumber(item.guildId or item.id or (item.data and item.data.guildId)) or 0
-                local itemName = string.lower(CleanStr(item.name or ""))
-                if (itemGid > 0 and itemGid == stop.guildId)
-                    or (itemGid == 0 and targetNameLower ~= "" and itemName == targetNameLower)
-                then
-                    combo:SelectItem(item, false)
-                    matchedInCombo = true
-                    break
+
+        -- 1. Select exact planned guild in ESO's native ZO_SelectGuildDialog (BID_ON_KIOSK_DIALOG.dialog)
+        local matchedGuild = false
+        if selDlg and type(selDlg.entries) == "table" and selDlg.SelectGuildById then
+            if not selDlg.entries[targetGid] then
+                failReason = "guild_not_in_dropdown"
+                local curGid = selDlg.GetSelectedGuildId and tonumber(selDlg:GetSelectedGuildId()) or tonumber(selDlg.selectedGuildId) or 0
+                if curGid > 0 and GetGuildName then
+                    selectedGuildName = CleanStr(GetGuildName(curGid) or "")
                 end
-            end
-            if not matchedInCombo then
                 return
             end
-        elseif win.SetGuildId then
-            win:SetGuildId(stop.guildId)
+            selDlg:SelectGuildById(targetGid)
+            matchedGuild = true
+        else
+            local combo = (selDlg and selDlg.guildComboBox) or win.guildComboBox
+            if not combo and ZO_ComboBox_ObjectFromContainer then
+                local container = ZO_GuildKioskBidDialogGuild or win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
+                if container then
+                    combo = ZO_ComboBox_ObjectFromContainer(container)
+                end
+            end
+
+            if combo and combo.GetItems and combo.SelectItem then
+                local items = combo:GetItems() or {}
+                for _, item in ipairs(items) do
+                    local itemGid = tonumber(item.guildId or item.id or (item.data and item.data.guildId)) or 0
+                    local itemName = string.lower(CleanStr(StripEsoMarkup(item.name or item.guildText or "")))
+                    if (itemGid > 0 and itemGid == targetGid)
+                        or (itemGid == 0 and targetNameLower ~= "" and itemName == targetNameLower)
+                    then
+                        combo:SelectItem(item, false)
+                        matchedGuild = true
+                        break
+                    end
+                end
+                if not matchedGuild then
+                    failReason = "guild_not_in_dropdown"
+                    return
+                end
+            elseif win.SetGuildId then
+                win:SetGuildId(targetGid)
+                matchedGuild = true
+            end
         end
 
-        -- Strict post-selection verification: NEVER prefill gold if ESO's dialog is pointing at a different guild!
-        local activeGid = tonumber(win.guildId) or 0
+        -- 2. Strict post-selection verification: NEVER prefill gold if ESO's dialog points at a different guild!
+        local activeGid = 0
+        if selDlg and selDlg.GetSelectedGuildId then
+            activeGid = tonumber(selDlg:GetSelectedGuildId()) or 0
+        elseif selDlg and selDlg.selectedGuildId then
+            activeGid = tonumber(selDlg.selectedGuildId) or 0
+        end
+        if activeGid <= 0 then
+            activeGid = tonumber(win.guildId) or 0
+        end
+
+        local combo = (selDlg and selDlg.guildComboBox) or win.guildComboBox
         local hasSelGetter = (combo and combo.GetSelectedItemData) ~= nil
         local sel = hasSelGetter and combo:GetSelectedItemData() or nil
         if sel then
-            selectedGuildName = CleanStr(sel.name or "")
+            selectedGuildName = CleanStr(StripEsoMarkup(sel.name or sel.guildText or ""))
             local selGid = tonumber(sel.guildId or sel.id or (sel.data and sel.data.guildId)) or 0
             if selGid > 0 then activeGid = selGid end
+        elseif activeGid > 0 and GetGuildName then
+            selectedGuildName = CleanStr(GetGuildName(activeGid) or "")
         end
 
         local nameMismatch = (selectedGuildName and selectedGuildName ~= "" and targetNameLower ~= "" and string.lower(selectedGuildName) ~= targetNameLower)
-        local selectionValid = (not hasSelGetter) or (sel ~= nil)
-        if selectionValid and not nameMismatch and (activeGid == stop.guildId
-            or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower))
-        then
+        local guildMatches = (activeGid == targetGid)
+            or (activeGid == 0 and selectedGuildName and targetNameLower ~= "" and string.lower(selectedGuildName) == targetNameLower)
+
+        if not guildMatches or nameMismatch then
+            failReason = "guild_mismatch"
+            return
+        end
+
+        -- 3. Populate ESO's native ZO_DefaultCurrencyInputField (BID_ON_KIOSK_DIALOG.newBidInput)
+        local bidInput = win.newBidInput or ZO_GuildKioskBidDialogBidControlsNewBid
+        if bidInput and ZO_DefaultCurrencyInputField_SetCurrencyAmount then
+            ZO_DefaultCurrencyInputField_SetCurrencyAmount(bidInput, stop.amount)
+            if win.RefreshUpdateBidEnabled then
+                win:RefreshUpdateBidEnabled(stop.amount)
+            end
+            if ZO_DefaultCurrencyInputField_GetCurrency then
+                local readBack = tonumber(ZO_DefaultCurrencyInputField_GetCurrency(bidInput))
+                if readBack ~= nil and readBack ~= stop.amount then
+                    failReason = "amount_clamped"
+                    return
+                end
+            end
             verified = true
+        elseif win.SetBidAmount or (ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.SetText) then
             if win.SetBidAmount then
                 win:SetBidAmount(stop.amount)
             end
             if ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.SetText then
                 ZO_GuildKioskBidDialogMoneyInput:SetText(tostring(stop.amount))
             end
+            verified = true
+        else
+            failReason = "no_input_field"
         end
     end)
 
-    return verified, selectedGuildName
+    self._lastNativeBidPrefillOk = verified
+    return verified, selectedGuildName, failReason
 end
 
 function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
@@ -2486,8 +2630,8 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.actionBtn:SetHidden(true)
         elseif isBidWindowOpen then
             -- Never auto-submit GuildKioskBid without a direct user hardware click:
-            -- verify native dropdown guild before prefilling gold, and keep 1-click Fissal button armed.
-            local nativeSynced, selName = self:TryPrefillNativeBidDialog(stop)
+            -- select exact guild & prefill gold in ESO's native BID_ON_KIOSK_DIALOG, and arm 1-click Fissal button.
+            local nativeSynced, selName, failReason = self:TryPrefillNativeBidDialog(stop)
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
             ban.actionBtn:SetText("Bid " .. FormatGoldShort(stop.amount))
@@ -2495,15 +2639,24 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             if not nativeSynced then
                 local selNote = (selName and selName ~= "") and (" (" .. selName .. ")") or ""
                 ban.bg:SetEdgeColor(1.0, 0.35, 0.18, 1.0)
-                ban.titleLbl:SetText(string.format("%s|cFF6633[!] NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
-                local deltaNote = (isBidRaise and escrowedOnThisKiosk > 0)
-                    and string.format(" (Delta: |c59E08A%sg|r)", ZO_LocalizeDecimalNumber(requiredBankGold))
-                    or ""
-                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r%s  |  Native UI%s NOT prefilled!",
-                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), deltaNote, selNote))
-                ban.subLbl:SetText(warNoteLine
-                    and (warNoteLine .. "\n|cFF8866Click Fissal [Bid] ONLY (targets exact Guild ID) - NOT native Confirm!|r")
-                    or "|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) - do NOT press native Confirm!|r")
+                if failReason == "amount_clamped" then
+                    ban.titleLbl:SetText(string.format("%s|cFF6633[!] BID AMOUNT CLAMPED:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+                    ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Bank: %s",
+                        stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+                    ban.subLbl:SetText(warNoteLine
+                        and (warNoteLine .. "\n|cFF8866Native gold box clamped your bid (check guild bank / min bid) - verify before submitting!|r")
+                        or "|cFF8866Native gold box clamped your bid (check guild bank balance or min bid) - verify before submitting!|r")
+                else
+                    ban.titleLbl:SetText(string.format("%s|cFF6633[!] NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+                    local deltaNote = (isBidRaise and escrowedOnThisKiosk > 0)
+                        and string.format(" (Delta: |c59E08A%sg|r)", ZO_LocalizeDecimalNumber(requiredBankGold))
+                        or ""
+                    ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r%s  |  Native UI%s NOT prefilled!",
+                        stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), deltaNote, selNote))
+                    ban.subLbl:SetText(warNoteLine
+                        and (warNoteLine .. "\n|cFF8866Click Fissal [Bid] ONLY (targets exact Guild ID) - NOT native Confirm!|r")
+                        or "|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) - do NOT press native Confirm!|r")
+                end
             elseif hasExistingBid then
                 local existingLoc = (existingBidKioskName ~= "") and (" on " .. existingBidKioskName) or ""
                 ban.bg:SetEdgeColor(1.0, 0.72, 0.12, 1.0)
@@ -2517,8 +2670,8 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                         stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
                 end
                 ban.subLbl:SetText(warNoteLine
-                    and (warNoteLine .. "\n|cFFBB33Notice: Existing bid active - click [Bid] only to raise/overwrite.|r")
-                    or "|cFFBB33Notice: Guild already has an existing bid! Click Fissal [Bid] button only to raise/overwrite.|r")
+                    and (warNoteLine .. "\n|cFFBB33Pre-filled! Click [Bid] or native Update Bid only to raise/overwrite.|r")
+                    or "|cFFBB33Guild & raise amount pre-filled! Click [Bid] or native Update Bid to raise.|r")
             else
                 if hasWarWarn then
                     if stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
@@ -2529,13 +2682,13 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                 else
                     ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
                 end
-                ban.titleLbl:SetText(string.format("%s|c59E08A[OK] EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+                ban.titleLbl:SetText(string.format("%s|c59E08A[OK] PRE-FILLED [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
                 ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Bid: |cFFD700%sg|r  |  Bank: |c59E08A%s|r",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
                 if warNoteLine then
-                    ban.subLbl:SetText(warNoteLine .. "\n|cFFD7001-Click Co-Pilot Armed (non-blocking):|r Click [Bid] to proceed.")
+                    ban.subLbl:SetText(warNoteLine .. "\n|cFFD700Pre-filled (non-blocking):|r Click [Bid] or native Place Bid (E).")
                 else
-                    ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
+                    ban.subLbl:SetText("|cFFD700Guild & Gold Pre-Filled:|r Click [Bid] or native Place Bid (E) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
                 end
             end
         else
@@ -2622,14 +2775,19 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
         or (rOrder == "strict_priority" and "Strict Priority")
         or "Hub Priority"
 
-    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN 0g]|r" or "|cFFD700[1-CLICK CO-PILOT]|r"
+    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN 0g]|r" or "|c59E08A[LIVE 1-CLICK]|r"
     local cappedTag = ((stats.capped or 0) > 0) and string.format("  |  |cFF6633%d capped|r", stats.capped) or ""
     hud.statusLbl:SetText(string.format("%s  |  Placed: |c59E08A%d/%d|r  |  Left: |cFFD700%sg|r%s",
         modeBadge, stats.placed or 0, stats.total or 0, FormatGoldShort(stats.remainingGold or 0), cappedTag))
 
     if self._bidAutoPortPending then
-        hud.coopLbl:SetText(string.format("|c59E08AAuto-Porting -> %s in %.1fs...|r  (click Cancel button below to stay)",
-            self._bidAutoPortPending.city or "?", math.max(0, self._bidAutoPortRemaining or 0)))
+        if self._bidAutoPortWaitingMove then
+            hud.coopLbl:SetText(string.format("|cFFD700Auto-Port ready -> %s|r (stop moving or use Wayshrine for 0g)",
+                self._bidAutoPortPending.city or "?"))
+        else
+            hud.coopLbl:SetText(string.format("|c59E08AAuto-Porting -> %s in %.1fs...|r  (Cancel or touch Wayshrine for 0g)",
+                self._bidAutoPortPending.city or "?", math.max(0, self._bidAutoPortRemaining or 0)))
+        end
     else
         hud.coopLbl:SetText(string.format("|cE6C387Plan:|r %s  |  Order: %s",
             TruncateStr((bt and bt.planLabel) or "Custom", 22), orderLabel))
@@ -2645,8 +2803,8 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
             hud.coopBtn:SetText("Dry-Run (0g)")
             if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.0, 0.90, 0.95 }) end
         else
-            hud.coopBtn:SetText("Co-Pilot: ARMED")
-            if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.95, 0.72, 0.20 }) end
+            hud.coopBtn:SetText("Bid Mode: LIVE")
+            if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.25, 0.92, 0.55 }) end
         end
     end
 
@@ -3869,10 +4027,88 @@ function FR:InitializeBidTrailEngine()
         end)
     end
 
+    -- Shared reader for ESO's native BID_ON_KIOSK_DIALOG state (used on both close snapshot and result arrival)
+    local function ResolveNativeBidDialogState(selfRef)
+        local win = GetNativeBidDialogObject()
+        local winGid = 0
+        local winGuildName = ""
+        local nativeAmt = nil
+        if type(win) == "table" then
+            local selDlg = win.dialog
+            if selDlg and selDlg.GetSelectedGuildId then
+                local okG, rawG = pcall(selDlg.GetSelectedGuildId, selDlg)
+                local nG = okG and tonumber(rawG) or nil
+                if nG and nG == nG and nG > 0 and nG < math.huge then
+                    winGid = math.floor(nG)
+                end
+            elseif selDlg and selDlg.selectedGuildId then
+                local nG = tonumber(selDlg.selectedGuildId)
+                if nG and nG == nG and nG > 0 and nG < math.huge then
+                    winGid = math.floor(nG)
+                end
+            end
+            local combo = (selDlg and selDlg.guildComboBox) or win.guildComboBox
+            if not combo and ZO_ComboBox_ObjectFromContainer then
+                local container = ZO_GuildKioskBidDialogGuild or win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
+                if container then
+                    local okCb, cb = pcall(ZO_ComboBox_ObjectFromContainer, container)
+                    if okCb then combo = cb end
+                end
+            end
+            if combo and combo.GetSelectedItemData then
+                local okSel, sel = pcall(combo.GetSelectedItemData, combo)
+                if okSel and type(sel) == "table" then
+                    winGuildName = CleanStr(StripEsoMarkup(tostring(sel.name or sel.guildText or "")))
+                    if winGid <= 0 then
+                        local rawSelGid = tonumber(sel.guildId or sel.id or (type(sel.data) == "table" and sel.data.guildId))
+                        if rawSelGid and rawSelGid == rawSelGid and rawSelGid > 0 and rawSelGid < math.huge then
+                            winGid = math.floor(rawSelGid)
+                        end
+                    end
+                end
+            end
+            if winGid <= 0 then
+                local rawWinGid = tonumber(win.guildId)
+                if rawWinGid and rawWinGid == rawWinGid and rawWinGid > 0 and rawWinGid < math.huge then
+                    winGid = math.floor(rawWinGid)
+                end
+            end
+            if winGuildName == "" and winGid > 0 and GetGuildName then
+                winGuildName = CleanStr(GetGuildName(winGid) or "")
+            end
+            local bidInput = win.newBidInput or ZO_GuildKioskBidDialogBidControlsNewBid
+            if bidInput and ZO_DefaultCurrencyInputField_GetCurrency then
+                local okAmt, rawCurr = pcall(ZO_DefaultCurrencyInputField_GetCurrency, bidInput)
+                local nCurr = okAmt and tonumber(rawCurr) or nil
+                if nCurr and nCurr == nCurr and nCurr >= 100 and nCurr <= 1e11 then
+                    nativeAmt = math.floor(nCurr)
+                end
+            end
+            if not nativeAmt then
+                local rawWinAmt = tonumber(win.bidAmount)
+                if rawWinAmt and rawWinAmt == rawWinAmt and rawWinAmt >= 100 and rawWinAmt <= 1e11 then
+                    nativeAmt = math.floor(rawWinAmt)
+                end
+            end
+        end
+        if not nativeAmt and ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.GetText and selfRef.ParseGoldAmount then
+            local okTxt, rawTxt = pcall(ZO_GuildKioskBidDialogMoneyInput.GetText, ZO_GuildKioskBidDialogMoneyInput)
+            if okTxt and type(rawTxt) == "string" and rawTxt ~= "" then
+                local parsed = selfRef:ParseGoldAmount(rawTxt)
+                if parsed and parsed >= 100 and parsed <= 1e11 then
+                    nativeAmt = math.floor(parsed)
+                end
+            end
+        end
+        return winGid, winGuildName, nativeAmt
+    end
+
     -- Native ESO Guild Kiosk Bid Window Opened / Closed
     if EVENT_GUILD_KIOSK_CONSIDER_BID_START then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidConsiderStart", EVENT_GUILD_KIOSK_CONSIDER_BID_START, function()
             self._inKioskBidWindow = true
+            self._lastNativeBidPrefillOk = false
+            self._recentClosedBidContext = nil
             -- Refresh live weeklyBidsMade counts from C++ GetKioskGuildInfo for all planned guilds while bid window is open
             local bt = self:EnsureBidTrailState()
             if bt and type(bt.entries) == "table" then
@@ -3886,73 +4122,66 @@ function FR:InitializeBidTrailEngine()
                 end
             end
             local npc = GetUnitName and GetUnitName("interact") or ""
+            self._activeBidDialogNpc = npc
             self:UpdateBidCopilotBannerForInteract(npc, true)
+            -- Deferred re-sync if ZO_Dialogs_ShowDialog("BID_ON_KIOSK") finished populating after our event callback
+            if not self._lastNativeBidPrefillOk and zo_callLater then
+                zo_callLater(function()
+                    if self._inKioskBidWindow and not self._lastNativeBidPrefillOk then
+                        local liveNpc = GetUnitName and GetUnitName("interact") or npc
+                        self._activeBidDialogNpc = liveNpc
+                        self:UpdateBidCopilotBannerForInteract(liveNpc, true)
+                    end
+                end, 40)
+            end
         end)
     end
     if EVENT_GUILD_KIOSK_CONSIDER_BID_STOP then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidConsiderStop", EVENT_GUILD_KIOSK_CONSIDER_BID_STOP, function()
+            -- Snapshot native dialog guild/amount/trader BEFORE closing banner, because ESO's native Place Bid
+            -- calls EndInteraction() immediately while EVENT_GUILD_KIOSK_RESULT arrives ~50-300ms later!
+            local snapGid, snapGuildName, snapAmt = ResolveNativeBidDialogState(self)
+            local liveNpc = GetUnitName and GetUnitName("interact") or ""
+            local snapNpc = (liveNpc ~= "" and liveNpc) or (self._activeBidDialogNpc or "")
+            local activeStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop) or nil
+            self._recentClosedBidContext = {
+                npc = snapNpc,
+                guildId = snapGid,
+                guildName = snapGuildName,
+                amount = snapAmt,
+                stop = activeStop,
+                closedMs = (GetGameTimeMilliseconds and GetGameTimeMilliseconds()) or 0,
+            }
             self._inKioskBidWindow = false
+            self._lastNativeBidPrefillOk = false
             self:HideBidCopilotBanner()
         end)
     end
 
     -- Native ESO Guild Kiosk Result (Bid Confirmed or Error with SI_GUILDKIOSKRESULT translation)
     if EVENT_GUILD_KIOSK_RESULT then
-        local function ResolveNativeBidDialogState(selfRef)
-            local win = GUILD_KIOSK_BID_WINDOW
-            local winGid = 0
-            local winGuildName = ""
-            local nativeAmt = nil
-            if type(win) == "table" then
-                local combo = win.guildComboBox
-                if not combo and ZO_ComboBox_ObjectFromContainer then
-                    local container = win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
-                    if container then
-                        local okCb, cb = pcall(ZO_ComboBox_ObjectFromContainer, container)
-                        if okCb then combo = cb end
-                    end
-                end
-                if combo and combo.GetSelectedItemData then
-                    local okSel, sel = pcall(combo.GetSelectedItemData, combo)
-                    if okSel and type(sel) == "table" then
-                        winGuildName = CleanStr(tostring(sel.name or ""))
-                        local rawSelGid = tonumber(sel.guildId or sel.id or (type(sel.data) == "table" and sel.data.guildId))
-                        if rawSelGid and rawSelGid == rawSelGid and rawSelGid > 0 and rawSelGid < math.huge then
-                            winGid = math.floor(rawSelGid)
-                        end
-                    end
-                end
-                if winGid <= 0 then
-                    local rawWinGid = tonumber(win.guildId)
-                    if rawWinGid and rawWinGid == rawWinGid and rawWinGid > 0 and rawWinGid < math.huge then
-                        winGid = math.floor(rawWinGid)
-                    end
-                end
-                local rawWinAmt = tonumber(win.bidAmount)
-                if rawWinAmt and rawWinAmt == rawWinAmt and rawWinAmt >= 100 and rawWinAmt <= 1e11 then
-                    nativeAmt = math.floor(rawWinAmt)
-                end
-            end
-            if not nativeAmt and ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.GetText and selfRef.ParseGoldAmount then
-                local okTxt, rawTxt = pcall(ZO_GuildKioskBidDialogMoneyInput.GetText, ZO_GuildKioskBidDialogMoneyInput)
-                if okTxt and type(rawTxt) == "string" and rawTxt ~= "" then
-                    local parsed = selfRef:ParseGoldAmount(rawTxt)
-                    if parsed and parsed >= 100 and parsed <= 1e11 then
-                        nativeAmt = math.floor(parsed)
-                    end
-                end
-            end
-            return winGid, winGuildName, nativeAmt
-        end
-
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidKioskResult", EVENT_GUILD_KIOSK_RESULT, function(_, response)
             local isSuccess = (GUILD_KIOSK_BID_SUCCESSFUL ~= nil and response == GUILD_KIOSK_BID_SUCCESSFUL)
             local inFlight = self._bidSubmitInFlight
             self._bidSubmitInFlight = nil
 
+            local recentCtx = self._recentClosedBidContext
+            if recentCtx then
+                local nowMs = (GetGameTimeMilliseconds and GetGameTimeMilliseconds()) or 0
+                if recentCtx.closedMs and nowMs > 0 and (nowMs - recentCtx.closedMs) > 8000 then
+                    recentCtx = nil
+                end
+            end
+            self._recentClosedBidContext = nil
+
             local winGid, winGuildName, nativeAmt = 0, "", nil
             if not inFlight then
                 winGid, winGuildName, nativeAmt = ResolveNativeBidDialogState(self)
+                if recentCtx then
+                    if winGid <= 0 and (recentCtx.guildId or 0) > 0 then winGid = recentCtx.guildId end
+                    if winGuildName == "" and (recentCtx.guildName or "") ~= "" then winGuildName = recentCtx.guildName end
+                    if not nativeAmt and recentCtx.amount then nativeAmt = recentCtx.amount end
+                end
             end
             local winGuildLower = string.lower(winGuildName or "")
 
@@ -3967,7 +4196,9 @@ function FR:InitializeBidTrailEngine()
                 return true
             end
 
-            local bannerStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop) or nil
+            local bannerStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop)
+                or (recentCtx and recentCtx.stop)
+                or nil
             if bannerStop and not inFlight and not StopMatchesNativeGuild(bannerStop) then
                 bannerStop = nil
             end
@@ -3979,7 +4210,8 @@ function FR:InitializeBidTrailEngine()
                 if bannerStop then
                     return bannerStop
                 end
-                local npc = GetUnitName and GetUnitName("interact") or ""
+                local liveNpc = GetUnitName and GetUnitName("interact") or ""
+                local npc = (liveNpc ~= "" and liveNpc) or (recentCtx and recentCtx.npc) or (self._activeBidDialogNpc or "")
                 local matches = self:FindMatchingUnplacedBidsForTrader(npc, includeCapped)
                 for _, m in ipairs(matches) do
                     if StopMatchesNativeGuild(m) then
@@ -4071,7 +4303,7 @@ function FR:InitializeBidTrailEngine()
 
     -- Refresh Bid Trail HUD when arriving in a new zone
     EVENT_MANAGER:RegisterForEvent(self.name .. "_BidTrailActivate", EVENT_PLAYER_ACTIVATED, function()
-        self:CancelPendingBidAutoPort()
+        self:CancelPendingBidAutoPort(true)
         if self.wayfinderMode == "bidtrail" or self.wayfinderMode == "zonenav" then
             if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateWayfinderHUD then
                 self:UpdateWayfinderHUD()

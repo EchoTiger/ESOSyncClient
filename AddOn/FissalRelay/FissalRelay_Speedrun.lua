@@ -1521,8 +1521,10 @@ function FR:ExecuteHubTeleport(hub, chosenMethod, opts)
     local attemptSeq = self._teleportAttemptSeq
 
     local function ArmBeforeDispatch()
+        local isReconPort = ((self.wayfinderMode or "speedrun") == "speedrun")
         local snap = {
             navPending = self._navPendingPort,
+            isReconPort = isReconPort,
             targetHubKey = self.speedrunTargetHubKey,
             pendingHubKey = self._speedrunPortPendingHubKey,
             arrivedHubKey = self._speedrunArrivedHubKey,
@@ -1530,9 +1532,11 @@ function FR:ExecuteHubTeleport(hub, chosenMethod, opts)
         if self.NotifyNavTeleportStarted then
             self:NotifyNavTeleportStarted(hub.hubKey, method)
         end
-        self.speedrunTargetHubKey = hub.hubKey
-        self._speedrunPortPendingHubKey = hub.hubKey
-        self._speedrunArrivedHubKey = nil
+        if isReconPort then
+            self.speedrunTargetHubKey = hub.hubKey
+            self._speedrunPortPendingHubKey = hub.hubKey
+            self._speedrunArrivedHubKey = nil
+        end
         return snap
     end
 
@@ -1542,9 +1546,11 @@ function FR:ExecuteHubTeleport(hub, chosenMethod, opts)
         end
         if snap then
             self._navPendingPort = snap.navPending
-            self.speedrunTargetHubKey = snap.targetHubKey
-            self._speedrunPortPendingHubKey = snap.pendingHubKey
-            self._speedrunArrivedHubKey = snap.arrivedHubKey
+            if snap.isReconPort then
+                self.speedrunTargetHubKey = snap.targetHubKey
+                self._speedrunPortPendingHubKey = snap.pendingHubKey
+                self._speedrunArrivedHubKey = snap.arrivedHubKey
+            end
         end
     end
 
@@ -1751,9 +1757,9 @@ function FR:ToggleSpeedrunMode(forceMode)
     self._wayfinderGpsLastState = nil
 
     if nxt == "recon" then
-        self.PrintChat("|c00FFCCFlip Speedrun Mode -> DATA RECON:|r Logs confirmed empty spots for our database, guides 3D trail across remaining unscouted stalls, & auto-advances when a hub is fully scouted.")
+        self.PrintChat("|c00FFCCFlip Recon Goal -> SCOUT:|r Post-flip database recon! Logs confirmed empty spots, guides 3D trail across unscouted stalls, & auto-advances when a hub is scouted. (Does not affect Weekly Bid Trail.)")
     else
-        self.PrintChat("|cFFD700Flip Speedrun Mode -> HIRE / CLAIM:|r Pins confirmed open stalls to #1, holds 3D beacon on open trader, & pauses auto-port so you can hire.")
+        self.PrintChat("|cFFD700Flip Recon Goal -> OPEN HUNT:|r Post-flip vacant-stall hunting! Pins confirmed open 100g stalls to #1 & pauses Flip Recon shrine auto-port so you can claim them. (Does not affect Weekly Bid Trail.)")
     end
 
     self:CollectSpeedrunData()
@@ -2512,8 +2518,10 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
     local hubKey = string.lower(resolved.zone or "") .. "|" .. string.lower(resolved.city or "")
     local isVacant = (guildName == "Vacant")
     local isReconMode = self:IsSpeedrunReconMode()
+    local inBidTrailMode = (self.wayfinderMode == "bidtrail")
+    local inSpeedrunMode = (self.wayfinderMode == "speedrun")
 
-    if isVacant and isNewOrChanged then
+    if isVacant and isNewOrChanged and not inBidTrailMode then
         if isReconMode then
             local priorName = self.LookupPriorWeekHolderForTrader and self:LookupPriorWeekHolderForTrader(resolved.trader) or ""
             local priorNote = (priorName and priorName ~= "") and string.format(" (Prior: %s)", priorName) or ""
@@ -2525,7 +2533,7 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
                 self:PlayFissalSound(SOUNDS and SOUNDS.POSITIVE_CLICK)
             end
         else
-            self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r - HIRE NOW!",
+            self.PrintChat(string.format("|c59E08A* VACANT TRADER DETECTED:|r |cFFD700%s|r in |c00FFCC%s (%s)|r - CLAIM NOW!",
                 resolved.trader or "?", resolved.city or "?", resolved.zone or "?"))
             if self.PlayFissalSound then
                 self:PlayFissalSound(SOUNDS and SOUNDS.LEVEL_UP)
@@ -2533,19 +2541,23 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
         end
     end
 
-    local activeDispHub = (self._speedrunHudEnabled and self.speedrunList and self.speedrunList[1]) or nil
-    local activeTargetKey = self.speedrunTargetHubKey or (activeDispHub and activeDispHub.hubKey) or nil
+    -- Strictly isolate Recon hub auto-advance & Co-op stop clearing to Flip Recon mode
+    -- so passive kiosk scouting during Weekly Bid Trail never mutates Recon checklist state.
+    if inSpeedrunMode and self._speedrunHudEnabled then
+        local activeDispHub = (self.speedrunList and self.speedrunList[1]) or nil
+        local activeTargetKey = self.speedrunTargetHubKey or (activeDispHub and activeDispHub.hubKey) or nil
 
-    if activeTargetKey and activeTargetKey == hubKey and (isReconMode or not isVacant) then
-        self._pendingSpeedrunAutoAdvanceHubKey = hubKey
-        self._pendingSpeedrunAutoAdvanceCity = resolved.city or "?"
-    elseif sourceTag == "Guild ID Probe" and not isVacant and self._speedrunHudEnabled then
-        if not self._pendingCoopCheckHubs then self._pendingCoopCheckHubs = {} end
-        self._pendingCoopCheckHubs[hubKey] = { city = resolved.city or "?", guildName = guildName or "?" }
+        if activeTargetKey and activeTargetKey == hubKey and (isReconMode or not isVacant) then
+            self._pendingSpeedrunAutoAdvanceHubKey = hubKey
+            self._pendingSpeedrunAutoAdvanceCity = resolved.city or "?"
+        elseif sourceTag == "Guild ID Probe" and not isVacant then
+            if not self._pendingCoopCheckHubs then self._pendingCoopCheckHubs = {} end
+            self._pendingCoopCheckHubs[hubKey] = { city = resolved.city or "?", guildName = guildName or "?" }
+        end
     end
 
     local consoleVisible = self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun"
-    local hudVisible = self.speedrunHud and not self.speedrunHud:IsHidden()
+    local hudVisible = inSpeedrunMode and self.speedrunHud and not self.speedrunHud:IsHidden()
     if not consoleVisible and not hudVisible and not self._pendingSpeedrunAutoAdvanceHubKey and not self._pendingCoopCheckHubs then
         return
     end
@@ -2609,7 +2621,7 @@ function FR:OnSpeedrunReconUpdated(resolved, guildName, isNewOrChanged, sourceTa
         end
 
         local isConsoleOpen = self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun"
-        local isHudOpen = self.speedrunHud and not self.speedrunHud:IsHidden()
+        local isHudOpen = (self.wayfinderMode == "speedrun") and self.speedrunHud and not self.speedrunHud:IsHidden()
         if isConsoleOpen or isHudOpen then
             self:CollectSpeedrunData()
             if isConsoleOpen and self.UpdateBidsUI then
@@ -2710,15 +2722,40 @@ function FR:EnsureCoopSpeedrunProbe()
     return false
 end
 
+function FR:IsNodeInHubWayshrines(nodeIndex, hubKey)
+    if not nodeIndex or not hubKey then return false end
+    local route = self.HUB_SPEEDRUN_ROUTES and self.HUB_SPEEDRUN_ROUTES[hubKey]
+    if not route or type(route.wayshrines) ~= "table" then return false end
+    local cache = self:RefreshTravelCaches(false)
+    local knownList = MatchWayshrines(cache, route)
+    for _, ks in ipairs(knownList or {}) do
+        if ks.nodeIndex == nodeIndex then
+            return true
+        end
+    end
+    return false
+end
+
 function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
-    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateSpeedrunHUD then
-        self:UpdateSpeedrunHUD()
+    if self.speedrunHud and not self.speedrunHud:IsHidden() and self.UpdateWayfinderHUD then
+        self:UpdateWayfinderHUD(true)
     end
     if not self._speedrunHudEnabled then return end
-    if (self.wayfinderMode or "speedrun") ~= "speedrun" then return end
-    if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
+    local mode = self.wayfinderMode or "status"
+    local settings = (self.savedVars and self.savedVars.settings) or {}
+
+    if mode == "bidtrail" then
+        if settings.bidTrailAutoPort == false then return end
+        -- Cancel any pending paid post-bid recall countdown since the player reached a free (0g) Wayshrine!
+        if self.CancelPendingBidAutoPort then
+            self:CancelPendingBidAutoPort(true)
+        end
+    elseif mode == "speedrun" then
+        if settings.speedrunAutoPortOnShrine ~= true then return end
+    else
         return
     end
+
     if IsUnitInCombat and IsUnitInCombat("player") then return end
     if IsUnitDead and IsUnitDead("player") then return end
 
@@ -2729,26 +2766,61 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
 
     zo_callLater(function()
         if not self._speedrunHudEnabled then return end
-        if (self.wayfinderMode or "speedrun") ~= "speedrun" then return end
-        if not self.savedVars or not self.savedVars.settings or self.savedVars.settings.speedrunAutoPortOnShrine ~= true then
-            return
-        end
+        local liveMode = self.wayfinderMode or "status"
+        if liveMode ~= mode then return end
+        local liveSettings = (self.savedVars and self.savedVars.settings) or {}
         if not GetInteractionType or not INTERACTION_FAST_TRAVEL or GetInteractionType() ~= INTERACTION_FAST_TRAVEL then
             return
         end
         if IsUnitInCombat and IsUnitInCombat("player") then return end
         if IsUnitDead and IsUnitDead("player") then return end
 
+        if liveMode == "bidtrail" then
+            if liveSettings.bidTrailAutoPort == false then return end
+            if self.CollectBidTrailData then self:CollectBidTrailData() end
+            local stop = self.GetDisplayBidTrailHub and self:GetDisplayBidTrailHub() or nil
+            if not stop then
+                self.PrintChat("|c59E08ABid Auto-Port:|r All planned bids complete! No remaining stops.")
+                return
+            end
+
+            local primary = self:ResolveBestHubTeleport(stop)
+            if not primary or primary.kind == "locked" then
+                self.PrintChat(string.format("|cFFAA00Bid Auto-Port:|r No unlocked route for %s (%s).", stop.city or "?", stop.zone or "?"))
+                return
+            end
+            if primary.kind == "wayshrine" and currentNodeIndex and primary.nodeIndex == currentNodeIndex then
+                self.PrintChat(string.format("|c00FFCCBid Auto-Port:|r Already at |cFFD700%s|r for |cFFFFFF%s|r - follow the 3D trail!",
+                    primary.name or "wayshrine", stop.trader or stop.city or "stop"))
+                return
+            end
+            if (not stop.isOutlaw) and currentNodeIndex and self:IsNodeInHubWayshrines(currentNodeIndex, stop.hubKey) then
+                self.PrintChat(string.format("|c00FFCCBid Auto-Port:|r Already in |cFFD700%s|r for |cFFFFFF%s|r - follow the 3D trail!",
+                    stop.city or "hub", stop.trader or "stop"))
+                return
+            end
+
+            self._lastAutoPortMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+            if self.PortToBidStop then
+                self:PortToBidStop(stop, primary)
+            else
+                self:ExecuteHubTeleport(stop, primary)
+            end
+            return
+        end
+
+        -- Flip Recon (speedrun) Wayshrine Auto-Port
+        if liveSettings.speedrunAutoPortOnShrine ~= true then return end
         self:CollectSpeedrunData()
         local dispHub, isTarget = self:GetDisplaySpeedrunHub()
         if not dispHub then
-            self.PrintChat("|c59E08AAuto-Port:|r Checklist complete! No remaining stops match filter.")
+            self.PrintChat("|c59E08AFlip Recon Auto-Port:|r Checklist complete! No remaining stops match filter.")
             return
         end
 
         if isTarget and self._speedrunArrivedHubKey == dispHub.hubKey then
             if (not self:IsSpeedrunReconMode()) and (dispHub.vacantStalls or 0) > 0 then
-                self.PrintChat(string.format("|c59E08AAuto-Port paused [Hire Mode]:|r Vacant stall flagged in |cFFD700%s|r - hire, switch to Recon mode, or click Mark Done!", dispHub.city or "?"))
+                self.PrintChat(string.format("|c59E08AFlip Recon Auto-Port paused [Open Hunt]:|r Vacant stall flagged in |cFFD700%s|r - claim, switch to Scout, or click Mark Done!", dispHub.city or "?"))
                 return
             end
             local nowSec = GetTimeStamp and GetTimeStamp() or 0
@@ -2758,18 +2830,18 @@ function FR:OnFastTravelInteractionStart(eventCode, currentNodeIndex)
             self:ToggleHubChecked(dispHub.hubKey, true)
             dispHub = self:GetNextSpeedrunHub()
             if not dispHub then
-                self.PrintChat("|c59E08AAuto-Port:|r Checklist complete! No remaining stops match filter.")
+                self.PrintChat("|c59E08AFlip Recon Auto-Port:|r Checklist complete! No remaining stops match filter.")
                 return
             end
         end
 
         local primary = self:ResolveBestHubTeleport(dispHub)
         if not primary or primary.kind == "locked" then
-            self.PrintChat(string.format("|cFFAA00Auto-Port:|r No unlocked route for %s (%s).", dispHub.city or "?", dispHub.zone or "?"))
+            self.PrintChat(string.format("|cFFAA00Flip Recon Auto-Port:|r No unlocked route for %s (%s).", dispHub.city or "?", dispHub.zone or "?"))
             return
         end
         if primary.kind == "wayshrine" and currentNodeIndex and primary.nodeIndex == currentNodeIndex then
-            self.PrintChat(string.format("|cFFAA00Auto-Port:|r Already at %s for %s!", primary.name or "wayshrine", dispHub.city or "stop"))
+            self.PrintChat(string.format("|cFFAA00Flip Recon Auto-Port:|r Already at %s for %s!", primary.name or "wayshrine", dispHub.city or "stop"))
             return
         end
 
@@ -2924,7 +2996,7 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
     local settings = (self.savedVars and self.savedVars.settings) or {}
     if hud.autoPortBtn then
         local on = (settings.speedrunAutoPortOnShrine == true)
-        hud.autoPortBtn:SetText(on and "Port: ON" or "Port: OFF")
+        hud.autoPortBtn:SetText(on and "Shrine: ON" or "Shrine: OFF")
         StyleHudToggleButton(self, hud.autoPortBtn, on, { 0.25, 0.92, 0.55 })
     end
     if hud.coopBtn then
@@ -2955,7 +3027,7 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
         local missingGuilds = self:GetMissingKioskGuilds()
         local missTxt = (#missingGuilds > 0)
             and string.format("|cFF7755Missing (%d):|r %s", #missingGuilds, missingGuilds[1].guildName)
-            or "|cFFD700HIRE MODE|r"
+            or "|cFFD700OPEN HUNT|r"
         hud.statusLbl:SetText(string.format("%s  |  Scan: |c00FFCC%d/%d|r  |  Open: |c59E08A%d|r",
             missTxt, stats.verifiedWeekCount or 0, totalDir, stats.vacantTotal or 0))
     end
@@ -3068,17 +3140,29 @@ function FR:RestoreSpeedrunHudVisibility()
     end
 end
 
-function FR:ShowSpeedrunHUD()
+function FR:ShowSpeedrunHUD(preferredMode)
     if self.CreateHUD then self:CreateHUD() end
     if not self.hud then return end
-    if not self.wayfinderMode or self.wayfinderMode == "status" then
-        self.wayfinderMode = "speedrun"
+    if preferredMode == "speedrun" or preferredMode == "bidtrail" or preferredMode == "zonenav" then
+        self.wayfinderMode = preferredMode
+    elseif not self.wayfinderMode or self.wayfinderMode == "status" then
+        local savedLast = self.savedVars and self.savedVars.settings and self.savedVars.settings.lastActiveWayfinderMode
+        if savedLast == "bidtrail" or savedLast == "speedrun" or savedLast == "zonenav" then
+            self.wayfinderMode = savedLast
+        else
+            self.wayfinderMode = "speedrun"
+        end
     end
     self._speedrunHudEnabled = true
+    self._bidNavigatorActive = (self.wayfinderMode == "bidtrail")
     if self.savedVars and self.savedVars.settings then
         self.savedVars.settings.showHud = true
         self.savedVars.settings.showHudConfigured = true
         self.savedVars.settings.hudCollapsed = false
+        self.savedVars.settings.wayfinderMode = self.wayfinderMode
+        if self.wayfinderMode ~= "status" then
+            self.savedVars.settings.lastActiveWayfinderMode = self.wayfinderMode
+        end
     end
     if self.BuildUnifiedWayfinderPane then
         self:BuildUnifiedWayfinderPane(self.hud)
@@ -3102,7 +3186,7 @@ function FR:ShowSpeedrunHUD()
     end
 end
 
-function FR:ToggleSpeedrunHUD(forceState)
+function FR:ToggleSpeedrunHUD(forceState, preferredMode)
     if self.CreateHUD then self:CreateHUD() end
     if not self.hud then return end
     -- Judge toggle intent by savedVars/wayfinderMode (NOT hud:IsHidden(), because Console suppresses HUD while open!)
@@ -3117,7 +3201,7 @@ function FR:ToggleSpeedrunHUD(forceState)
                 SetGameCameraUIMode(true)
             end
         end
-        self:ShowSpeedrunHUD()
+        self:ShowSpeedrunHUD(preferredMode)
         if consoleOpen then
             self.PrintChat("Unified Wayfinder HUD |c59E08Aenabled|r (hidden while Command Console is open - close Console to view, or Right-Click [Mini HUD] to switch now).")
             if self.bidsStatLbl then

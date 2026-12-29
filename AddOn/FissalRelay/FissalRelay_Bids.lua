@@ -963,7 +963,7 @@ function FR:BuildBidsReconUI(parent)
     srModeToggleBtn:SetAnchor(LEFT, srHideRefugesBtn, RIGHT, 6, 0)
     srModeToggleBtn:SetDimensions(88, 22)
     srModeToggleBtn:SetFont("ZoFontGameSmall")
-    srModeToggleBtn:SetText("Mode: Recon")
+    srModeToggleBtn:SetText("Goal: Scout")
     self:StyleTactileButton(srModeToggleBtn, {
         normalBg = { 0.04, 0.16, 0.16, 0.92 },
         hoverBg = { 0.06, 0.24, 0.24, 0.98 },
@@ -971,8 +971,8 @@ function FR:BuildBidsReconUI(parent)
         hoverEdge = { 0.30, 1.0, 0.95, 1.0 },
         normalTextColor = { 0.35, 1.0, 0.90, 1 },
         hoverTextColor = { 1, 1, 1, 1 },
-        tooltipTitle = "Speedrun Goal: Data Recon vs Hire Mode",
-        tooltipText = "DATA RECON (default): Record-keeping workflow! Logs confirmed empty spots without nagging to bid/skip, guides 3D trail strictly across unscouted stalls, & auto-advances when hub is fully scouted.\n\nHIRE MODE: Kiosk shopping workflow! Pins open stalls to #1 and pauses auto-port so you can buy.",
+        tooltipTitle = "Flip Recon Goal: Scout vs Open Hunt (Post-Flip Only)",
+        tooltipText = "SCOUT (default): Post-flip database recon! Logs confirmed empty spots, guides 3D trail across unscouted stalls, & auto-advances when a hub is scouted.\n\nOPEN HUNT: Post-flip vacant-stall hunting! Pins empty 100g kiosks to #1 and pauses Flip Recon shrine auto-port so you can claim them.\n\nDoes NOT affect Weekly Bid Trail.",
     })
     srModeToggleBtn:SetHandler("OnClicked", function()
         if self.ToggleSpeedrunMode then
@@ -1008,13 +1008,13 @@ function FR:BuildBidsReconUI(parent)
     })
     srHudBtn:SetHandler("OnClicked", function()
         if self.ToggleSpeedrunHUD then
-            self:ToggleSpeedrunHUD()
+            self:ToggleSpeedrunHUD(nil, "speedrun")
         end
     end)
     srHudBtn:SetHandler("OnMouseUp", function(_, button, upInside)
         if upInside and button == MOUSE_BUTTON_INDEX_RIGHT then
             if self.ToggleSpeedrunHUD then
-                self:ToggleSpeedrunHUD(true)
+                self:ToggleSpeedrunHUD(true, "speedrun")
             end
             if self.ToggleConsole then
                 self:ToggleConsole(false)
@@ -1417,14 +1417,14 @@ function FR:BuildBidsReconUI(parent)
     bpModeBtn:SetAnchor(LEFT, bpOrderBtn, RIGHT, 5, 0)
     bpModeBtn:SetDimensions(104, 24)
     bpModeBtn:SetFont("ZoFontGameSmall")
-    bpModeBtn:SetText("Dry-Run (0g)")
+    bpModeBtn:SetText("Bid Mode: LIVE")
     self:StyleTactileButton(bpModeBtn, {
         normalBg = { 0.04, 0.14, 0.16, 0.92 },
         hoverBg = { 0.08, 0.24, 0.26, 0.98 },
         normalEdge = { 0.0, 0.85, 0.90, 0.88 },
         hoverEdge = { 0.30, 1.0, 1.0, 1.0 },
-        tooltipTitle = "Bid Execution Mode",
-        tooltipText = "Toggle between Dry-Run (0g Practice - simulates stops without spending gold) and 1-Click Co-Pilot (Armed - verifies native guild selection & pre-fills gold for your 1-click submit).",
+        tooltipTitle = "Bid Mode: LIVE vs Dry-Run (0g)",
+        tooltipText = "Toggle between LIVE (auto-selects exact planned Guild & fills Gold in ESO's Bid dialog for 1-click Place Bid / [Bid]) and Dry-Run (0g practice mode with zero gold spent).",
     })
     bpModeBtn:SetHandler("OnClicked", function()
         if not self.savedVars or not self.savedVars.settings then return end
@@ -2194,7 +2194,7 @@ function FR:UpdateBidsFilterButtons()
 
     if self.srModeToggleBtn and self.srModeToggleBtn.bg then
         local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
-        self.srModeToggleBtn:SetText(isRecon and "Mode: Recon" or "Mode: Hire")
+        self.srModeToggleBtn:SetText(isRecon and "Goal: Scout" or "Goal: Open")
         self.srModeToggleBtn.isCustomActive = true
         if isRecon then
             self.srModeToggleBtn.bg:SetCenterColor(0.04, 0.17, 0.16, 0.95)
@@ -2455,7 +2455,7 @@ function FR:UpdateBidsUI()
             if s.bidTrailDryRun == true then
                 self.bpModeBtn:SetText("Dry-Run (0g)")
             else
-                self.bpModeBtn:SetText("Co-Pilot: ARMED")
+                self.bpModeBtn:SetText("Bid Mode: LIVE")
             end
         end
     end
@@ -2536,7 +2536,7 @@ function FR:UpdateBidsUI()
                 ))
             else
                 local missingGuilds = (self.GetMissingKioskGuilds and self:GetMissingKioskGuilds()) or {}
-                local missStr = "|cFFD700Hire Mode|r"
+                local missStr = "|cFFD700Open Hunt|r"
                 if #missingGuilds > 0 then
                     local names = {}
                     for mIdx = 1, math.min(2, #missingGuilds) do

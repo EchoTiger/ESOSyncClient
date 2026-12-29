@@ -342,10 +342,10 @@ function FR:CreateHUD()
     hud.modeBar = modeBar
 
     local modeSpecs = {
-        { id = "status",   label = "Status",    width = 82, tip = "Live sales ingest, LibHistoire link status, kiosk coverage, and bump telemetry." },
-        { id = "speedrun", label = "Recon",     width = 86, tip = "Reset-night Data Recon / Hire Mode speedrun checklist & 3D trail guidance." },
-        { id = "bidtrail", label = "Bid Trail", width = 96, tip = "Guided weekly trader bidding route with auto-port & 1-Click Co-Pilot." },
-        { id = "zonenav",  label = "Zone Nav",  width = 96, tip = "3D breadcrumb trail to Town, Overland, or Outlaw traders in your current zone." },
+        { id = "status",   label = "Status",     width = 74, tip = "Live sales ingest, LibHistoire link status, kiosk coverage, and bump telemetry. (Auto-Port inactive)" },
+        { id = "speedrun", label = "Flip Recon", width = 96, tip = "Post-Tuesday-Flip scouting & open-stall hunting checklist (does NOT affect Weekly Bid Trail)." },
+        { id = "bidtrail", label = "Bid Trail",  width = 94, tip = "Weekly blind bidding route with Wayshrine 0g Auto-Port, post-bid Auto-Port & native Bid dialog auto-prefill." },
+        { id = "zonenav",  label = "Zone Nav",   width = 97, tip = "3D breadcrumb trail to Town, Overland, or Outlaw traders in your current zone." },
     }
     hud.modeBtns = {}
     local prevTab = nil
@@ -793,7 +793,14 @@ function FR:CreateHUD()
     -- 12b. Single Unified Reference + Scene Fragment strictly on HUD_SCENE & HUD_UI_SCENE
     self.hud = hud
     self.speedrunHud = hud
-    self.wayfinderMode = self.wayfinderMode or "status"
+    local savedMode = self.savedVars and self.savedVars.settings and self.savedVars.settings.wayfinderMode
+    if savedMode == "status" or savedMode == "speedrun" or savedMode == "bidtrail" or savedMode == "zonenav" then
+        self.wayfinderMode = savedMode
+    else
+        self.wayfinderMode = self.wayfinderMode or "status"
+    end
+    self._speedrunHudEnabled = (self.wayfinderMode ~= "status")
+    self._bidNavigatorActive = (self.wayfinderMode == "bidtrail")
     if self.BuildUnifiedWayfinderPane then
         self:BuildUnifiedWayfinderPane(hud)
     end

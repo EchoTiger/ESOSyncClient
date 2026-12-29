@@ -3324,12 +3324,12 @@ function FR:InitializeKioskReconEngine()
     end
     if EVENT_GUILD_KIOSK_CONSIDER_BID_START then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ConsiderBid", EVENT_GUILD_KIOSK_CONSIDER_BID_START, function()
-            self:InspectUnitKiosk("interact", "Bid Window Recon", false)
+            self:InspectUnitKiosk("interact", "Bid Window Recon", IsPassiveReconSilent())
         end)
     end
     if EVENT_GUILD_KIOSK_CONSIDER_PURCHASE_START then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_ConsiderPurchase", EVENT_GUILD_KIOSK_CONSIDER_PURCHASE_START, function()
-            self:InspectUnitKiosk("interact", "Hire Window Recon", false)
+            self:InspectUnitKiosk("interact", "Hire Window Recon", IsPassiveReconSilent())
         end)
     end
 

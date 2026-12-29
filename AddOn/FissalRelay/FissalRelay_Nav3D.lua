@@ -1732,11 +1732,41 @@ function FR:SetWayfinderMode(mode, forceShow)
     if mode ~= "status" and mode ~= "speedrun" and mode ~= "bidtrail" and mode ~= "zonenav" then
         mode = "status"
     end
+    local prevMode = self.wayfinderMode or "status"
     if mode ~= "zonenav" then
         self._zoneNavArrivedSinceMs = nil
     end
+    if prevMode == "bidtrail" and mode ~= "bidtrail" then
+        self._bidNavigatorActive = false
+        if self.CancelPendingBidAutoPort then
+            self:CancelPendingBidAutoPort(true)
+        end
+        if not self._inKioskBidWindow and self.HideBidCopilotBanner then
+            self:HideBidCopilotBanner()
+        end
+    end
+    if mode == "bidtrail" then
+        self._bidNavigatorActive = true
+        -- Pause silent background Recon Co-op probes while actively placing weekly bids
+        if self.kioskSweepState and self.kioskSweepState.active and self.kioskSweepState.isSilent and self.StopKioskSweep then
+            self:StopKioskSweep("paused for Bid Trail")
+        end
+    elseif mode == "speedrun" then
+        self._bidNavigatorActive = false
+        if self.CancelPendingBidAutoPort then
+            self:CancelPendingBidAutoPort(true)
+        end
+    end
+
     self.wayfinderMode = mode
     self._speedrunHudEnabled = (mode ~= "status")
+
+    if self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.wayfinderMode = mode
+        if mode ~= "status" then
+            self.savedVars.settings.lastActiveWayfinderMode = mode
+        end
+    end
 
     if self.CreateHUD then self:CreateHUD() end
     local hud = self.hud
@@ -2025,16 +2055,16 @@ function FR:BuildUnifiedWayfinderPane(hud)
     end)
     hud.sweepBtn = sweepBtn
 
-    -- Action Row 2 (376px span: 4 buttons in Recon or 3 buttons in Bid Trail / Zone Nav)
+    -- Action Row 2 (376px span: 4 buttons in Flip Recon or 3 buttons in Bid Trail / Zone Nav)
     local srModeBtn = wm:CreateControl("$(parent)_WFSrModeBtn", pane, CT_BUTTON)
     srModeBtn:SetAnchor(BOTTOMLEFT, pane, BOTTOMLEFT, 10, -8)
     srModeBtn:SetDimensions(90, 22)
     srModeBtn:SetFont("ZoFontGameSmall")
-    srModeBtn:SetText("Recon")
+    srModeBtn:SetText("Scout")
     if self.StyleTactileButton then
         self:StyleTactileButton(srModeBtn, {
-            tooltipTitle = "Speedrun Goal: Data Recon vs Hire Mode",
-            tooltipText = "DATA RECON: Logs empty spots without nagging and auto-advances when hub is scouted.\nHIRE MODE: Pins open spots to #1 and pauses auto-port so you can hire.",
+            tooltipTitle = "Flip Recon Goal: Scout vs Open Hunt (Post-Flip Only)",
+            tooltipText = "SCOUT: Post-flip recon! Logs empty stalls and auto-advances when a hub is fully scouted.\nOPEN HUNT: Post-flip vacant-stall hunting! Pins empty 100g stalls to #1 and pauses Flip Recon shrine auto-port so you can claim them.\n\nDoes NOT affect Weekly Bid Trail.",
         })
     end
     srModeBtn:SetHandler("OnClicked", function()
@@ -2046,11 +2076,19 @@ function FR:BuildUnifiedWayfinderPane(hud)
     autoPortBtn:SetAnchor(LEFT, srModeBtn, RIGHT, 4, 0)
     autoPortBtn:SetDimensions(92, 22)
     autoPortBtn:SetFont("ZoFontGameSmall")
-    autoPortBtn:SetText("Port: OFF")
+    autoPortBtn:SetText("Shrine: OFF")
     if self.StyleTactileButton then
         self:StyleTactileButton(autoPortBtn, {
-            tooltipTitle = "Auto-Port Toggle",
-            tooltipText = "Toggle Wayshrine Auto-Port (Recon), Bid Auto-Port Chain (Bid Trail), or open Zone Picker (Zone Nav).",
+            tooltipTitle = "Wayfinder Auto-Port",
+            tooltipText = function()
+                local m = self.wayfinderMode or "speedrun"
+                if m == "bidtrail" then
+                    return "Bid Trail Auto-Port (Bid Trail mode only):\n- At any Wayshrine: Free-ports (0g) straight to your next Bid Trail stop.\n- After finishing a city's bids: Starts a smooth 2s auto-port to the next hub (waits if moving)."
+                elseif m == "zonenav" then
+                    return "Open the Current-Zone Traders quick-navigation menu."
+                end
+                return "Flip Recon Wayshrine Auto-Port (Flip Recon mode only):\nAutomatically free-ports to the next Flip Recon stop when you interact with any Wayshrine.\nDoes NOT affect Weekly Bid Trail."
+            end,
         })
     end
     autoPortBtn:SetHandler("OnClicked", function()
@@ -2059,14 +2097,17 @@ function FR:BuildUnifiedWayfinderPane(hud)
         if m == "bidtrail" then
             local nxt = not (self.savedVars.settings.bidTrailAutoPort ~= false)
             self.savedVars.settings.bidTrailAutoPort = nxt
-            self.PrintChat("Bid Trail Auto-Port Chain: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+            if not nxt and self.CancelPendingBidAutoPort then
+                self:CancelPendingBidAutoPort(true)
+            end
+            self.PrintChat("Bid Trail Auto-Port (Wayshrine 0g + Post-Bid): " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
             self:UpdateWayfinderHUD(true)
         elseif m == "zonenav" then
             self:ShowZoneTradersMenu(autoPortBtn)
         else
             local nxt = not (self.savedVars.settings.speedrunAutoPortOnShrine == true)
             self.savedVars.settings.speedrunAutoPortOnShrine = nxt
-            self.PrintChat("Speedrun Auto-Port on Wayshrine: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
+            self.PrintChat("Flip Recon Shrine Auto-Port: " .. (nxt and "|c59E08AON|r" or "|c888888OFF|r"))
             self:UpdateWayfinderHUD(true)
         end
     end)
@@ -2079,8 +2120,21 @@ function FR:BuildUnifiedWayfinderPane(hud)
     coopBtn:SetText("Co-op: ON")
     if self.StyleTactileButton then
         self:StyleTactileButton(coopBtn, {
-            tooltipTitle = "Co-op Prober / Execution Mode",
-            tooltipText = "Toggle Co-op Look-Ahead Prober (Recon), Dry-Run vs 1-Click Co-Pilot (Bid Trail), or open Bid Planner (Zone Nav).",
+            tooltipTitle = function()
+                local m = self.wayfinderMode or "speedrun"
+                if m == "bidtrail" then return "Bid Mode: LIVE vs Dry-Run (0g)" end
+                if m == "zonenav" then return "Open Bid Planner" end
+                return "Flip Recon Co-op Prober"
+            end,
+            tooltipText = function()
+                local m = self.wayfinderMode or "speedrun"
+                if m == "bidtrail" then
+                    return "LIVE: Auto-selects the exact planned Guild and fills the exact Gold amount in ESO's native Bid dialog, ready for 1-click Place Bid (E) or [Bid].\nDRY-RUN (0g): Practice mode with zero gold spent."
+                elseif m == "zonenav" then
+                    return "Open the Fissal Bid Planner tab in the Command Console."
+                end
+                return "Toggle background Guild ID look-ahead probing during Flip Recon."
+            end,
         })
     end
     coopBtn:SetHandler("OnClicked", function()
@@ -2091,7 +2145,7 @@ function FR:BuildUnifiedWayfinderPane(hud)
             self.savedVars.settings.bidTrailAutoBid = false
             if curDry then
                 self.savedVars.settings.bidTrailDryRun = false
-                self.PrintChat("Bid Trail: |cFFD7001-CLICK CO-PILOT ARMED|r (Dry-Run OFF - verifies guild & arms 1-click [Bid] button on exact target kiosk).")
+                self.PrintChat("Bid Trail: |c59E08ABID MODE LIVE|r (Auto-selects guild & fills gold in ESO's Bid dialog for 1-click submit).")
             else
                 self.savedVars.settings.bidTrailDryRun = true
                 self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
@@ -2168,14 +2222,14 @@ function FR:UpdateWayfinderHUD(skipCollect)
         return
     end
 
-    -- Dynamic 4-button bottom row in Recon (90+4+92+4+90+4+92=376) vs 3-button in Bid Trail / Zone Nav (122+5+122+5+122=376)
+    -- Dynamic 4-button bottom row in Flip Recon (90+4+92+4+90+4+92=376) vs 3-button in Bid Trail / Zone Nav (122+5+122+5+122=376)
     local pane = hud.wayfinderPane or hud
     if mode == "speedrun" then
         local isRecon = (not self.IsSpeedrunReconMode) or self:IsSpeedrunReconMode()
         if hud.srModeBtn then
             hud.srModeBtn:SetHidden(false)
             hud.srModeBtn:SetDimensions(90, 22)
-            hud.srModeBtn:SetText(isRecon and "Recon" or "Hire")
+            hud.srModeBtn:SetText(isRecon and "Scout" or "Open Hunt")
             StyleWayfinderToggleBtn(self, hud.srModeBtn, true, isRecon and { 0.15, 0.92, 0.80 } or { 1.00, 0.72, 0.18 })
         end
         if hud.autoPortBtn and hud.srModeBtn then
