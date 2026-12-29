@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.4.5"
+FR.version = "2.4.6"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -1704,13 +1704,13 @@ function FR:RecordKioskObservation()
 end
 
 function FR:ScanOwnedKiosks()
-    local numGuilds = GetNumGuilds()
+    local numGuilds = (GetNumGuilds and GetNumGuilds()) or 0
     local found = 0
     local nowTs = GetTimeStamp()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
         local guildName = GetGuildName(guildId)
-        local traderName = GetGuildOwnedKioskInfo(guildId)
+        local traderName = GetGuildOwnedKioskInfo and GetGuildOwnedKioskInfo(guildId) or nil
 
         if traderName and traderName ~= "" then
             if self.RecordCanonicalKiosk then

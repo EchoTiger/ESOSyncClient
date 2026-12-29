@@ -1309,14 +1309,15 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
 
     local playerMethod = nil
     if onlinePlayer then
+        local pName = onlinePlayer.displayName or "Player"
         playerMethod = {
             kind = "player",
             playerType = onlinePlayer.playerType,
             displayName = onlinePlayer.displayName,
-            label = string.format("|c00FFCC[Player]|r %s", onlinePlayer.displayName),
-            shortLabel = string.format("Port -> %s", onlinePlayer.displayName),
+            label = string.format("|c00FFCC[Player]|r %s", pName),
+            shortLabel = string.format("Port -> %s", pName),
             cost = 0,
-            hint = string.format("Free port to %s (%s) in %s", onlinePlayer.displayName or "Player", onlinePlayer.playerType or "guild", onlinePlayer.zoneName or hub.zone or "?"),
+            hint = string.format("Free port to %s (%s) in %s", pName, onlinePlayer.playerType or "guild", onlinePlayer.zoneName or hub.zone or "?"),
         }
     end
 

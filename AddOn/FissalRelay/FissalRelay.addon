@@ -1,7 +1,7 @@
-## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.5|r
+## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.6|r
 ## Author: Echo & Fissal
-## Version: 2.4.5
-## AddOnVersion: 24500
+## Version: 2.4.6
+## AddOnVersion: 24600
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold

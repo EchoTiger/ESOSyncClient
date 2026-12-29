@@ -891,7 +891,9 @@ local function IsFriendlyIkiiaGuild(guildId, guildName)
     return false
 end
 
-local function BuildCurrentKioskHoldersMap(self)
+local function BuildCurrentKioskHoldersMap(self, curWeekStart)
+    local minTs = tonumber(curWeekStart) or 0
+    if minTs ~= minTs or minTs < 0 or minTs == math.huge then minTs = 0 end
     local holders = {}
     local function IngestTable(tbl, isLocal)
         if type(tbl) ~= "table" then return end
@@ -899,30 +901,32 @@ local function BuildCurrentKioskHoldersMap(self)
             if type(rec) == "table" then
                 local rawName = CleanStr(rec.trader or kName or "")
                 if rawName ~= "" then
-                    local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawName, rec.city, rec.zone) or nil
-                    local canon = (res and res.matchedDirectory and res.trader) or rawName
-                    local key = string.lower(canon)
                     local ts = NormalizeTimestampSec(rec.timestamp or rec.updatedAt)
-                    local prev = holders[key]
-                    local shouldUse = (not prev)
-                        or (ts > prev.ts)
-                        or (ts == prev.ts and isLocal and not prev.isLocal)
-                    if shouldUse then
-                        local gId = tonumber(rec.guildId) or 0
-                        if gId ~= gId or gId == math.huge or gId < 0 then gId = 0 else gId = math.floor(gId) end
-                        local gName = CleanStr(tostring(rec.guildName or ""))
-                        local gLow = string.lower(gName)
-                        local isVacant = (rec.isVacant == true) or (rec.isOpen == true)
-                            or (gId == 0 and (gLow == "" or gLow == "none" or gLow == "empty" or gLow == "open"
-                                or gLow == "vacant" or gLow == "unhired" or gLow == "unclaimed"
-                                or gLow == "open spot" or gLow == "none (open spot)"))
-                        holders[key] = {
-                            guildId = isVacant and 0 or gId,
-                            guildName = isVacant and "" or gName,
-                            ts = ts,
-                            isLocal = (isLocal == true),
-                            isVacant = isVacant,
-                        }
+                    if minTs <= 0 or ts >= minTs then
+                        local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawName, rec.city, rec.zone) or nil
+                        local canon = (res and res.matchedDirectory and res.trader) or rawName
+                        local key = string.lower(canon)
+                        local prev = holders[key]
+                        local shouldUse = (not prev)
+                            or (ts > prev.ts)
+                            or (ts == prev.ts and isLocal and not prev.isLocal)
+                        if shouldUse then
+                            local gId = tonumber(rec.guildId) or 0
+                            if gId ~= gId or gId == math.huge or gId < 0 then gId = 0 else gId = math.floor(gId) end
+                            local gName = CleanStr(tostring(rec.guildName or ""))
+                            local gLow = string.lower(gName)
+                            local isVacant = (rec.isVacant == true) or (rec.isOpen == true)
+                                or (gId == 0 and (gLow == "" or gLow == "none" or gLow == "empty" or gLow == "open"
+                                    or gLow == "vacant" or gLow == "unhired" or gLow == "unclaimed"
+                                    or gLow == "open spot" or gLow == "none (open spot)"))
+                            holders[key] = {
+                                guildId = isVacant and 0 or gId,
+                                guildName = isVacant and "" or gName,
+                                ts = ts,
+                                isLocal = (isLocal == true),
+                                isVacant = isVacant,
+                            }
+                        end
                     end
                 end
             end
@@ -937,9 +941,6 @@ local function ResolveEscrowedBidOnKiosk(kioskInfo, isInteractedTrader, liveMatc
     local cExisting = (isInteractedTrader and kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true)
         and (tonumber(kioskInfo.existingBidAmount) or 0) or 0
     if cExisting ~= cExisting or cExisting == math.huge or cExisting < 0 then cExisting = 0 end
-    if cExisting > 0 then
-        return math.floor(cExisting)
-    end
     local liveAmt = (liveMatch and tonumber(liveMatch.amount)) or 0
     if liveAmt ~= liveAmt or liveAmt == math.huge or liveAmt < 0 then liveAmt = 0 end
     local localAmt = (type(localMark) == "table" and localMark.simulated ~= true and tonumber(localMark.amount)) or 0
@@ -951,7 +952,7 @@ local function ResolveEscrowedBidOnKiosk(kioskInfo, isInteractedTrader, liveMatc
             manifestAmt = mRaw
         end
     end
-    return math.floor(math.max(liveAmt, localAmt, manifestAmt))
+    return math.floor(math.max(cExisting, liveAmt, localAmt, manifestAmt))
 end
 
 local function AddWarRoomWarning(row, code, severity, shortTag, message)
@@ -985,9 +986,9 @@ local function AddWarRoomWarning(row, code, severity, shortTag, message)
     end
 end
 
-local function BuildWarRoomContext(self, bt, liveBids)
+local function BuildWarRoomContext(self, bt, liveBids, curWeekStart)
     local ctx = {
-        kioskHolders = BuildCurrentKioskHoldersMap(self),
+        kioskHolders = BuildCurrentKioskHoldersMap(self, curWeekStart),
         redfurByTrader = {},
         redfurMaxByGuild = {},
         redfurInPlan = {},
@@ -1387,8 +1388,8 @@ function FR:GetVerifiedGuildKioskInfo(guildId)
             if type(ret5) == "number" and info.weeklyBidsMade == nil then
                 info.weeklyBidsMade = ret5
             end
-            if info.weeklyBidsMade ~= nil then
-                self:RecordLiveWeeklyBidsMade(guildId, info.weeklyBidsMade, false)
+            if info.weeklyBidsMade ~= nil and info.weeklyBidsMade > 0 then
+                self:RecordLiveWeeklyBidsMade(guildId, info.weeklyBidsMade, true)
             end
         end
     end
@@ -1484,7 +1485,7 @@ function FR:CollectBidTrailData()
     end
 
     local liveBids = self:BuildCurrentWeekLiveBidsLookup()
-    local warRoomCtx = BuildWarRoomContext(self, bt, liveBids)
+    local warRoomCtx = BuildWarRoomContext(self, bt, liveBids, curWeekStart)
     local travelCache = self.RefreshTravelCaches and self:RefreshTravelCaches(false) or nil
     local guildFilt = self.bidPlanGuildFilter or "ALL"
     local orderMode = bt.routeOrder or self.bidPlanRouteOrder or "hub_priority"
@@ -2421,10 +2422,9 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or (stop.existingBidIsOnThisKiosk == true)
         local isBidRaise = existingBidIsOnThisKiosk or (stop.isBidRaise == true)
         local escrowedOnThisKiosk = 0
-        if existingBidIsOnThisKiosk and cExistingAmt > 0 then
-            escrowedOnThisKiosk = math.floor(cExistingAmt)
-        elseif isBidRaise then
-            escrowedOnThisKiosk = math.floor(math.max(tonumber(stop.escrowedBidAmount) or 0, tonumber(stop.liveAmount) or 0))
+        if isBidRaise then
+            local cOnThis = (existingBidIsOnThisKiosk and cExistingAmt > 0) and cExistingAmt or 0
+            escrowedOnThisKiosk = math.floor(math.max(cOnThis, tonumber(stop.escrowedBidAmount) or 0, tonumber(stop.liveAmount) or 0))
         end
         local existingBidAmount = (escrowedOnThisKiosk > 0) and escrowedOnThisKiosk
             or ((cExistingAmt > 0) and math.floor(cExistingAmt) or (tonumber(stop.existingBidAmount) or 0))
@@ -3898,26 +3898,99 @@ function FR:InitializeBidTrailEngine()
 
     -- Native ESO Guild Kiosk Result (Bid Confirmed or Error with SI_GUILDKIOSKRESULT translation)
     if EVENT_GUILD_KIOSK_RESULT then
+        local function ResolveNativeBidDialogState(selfRef)
+            local win = GUILD_KIOSK_BID_WINDOW
+            local winGid = 0
+            local winGuildName = ""
+            local nativeAmt = nil
+            if type(win) == "table" then
+                local combo = win.guildComboBox
+                if not combo and ZO_ComboBox_ObjectFromContainer then
+                    local container = win.guildDropdown or ZO_GuildKioskBidDialogGuildDropdown
+                    if container then
+                        local okCb, cb = pcall(ZO_ComboBox_ObjectFromContainer, container)
+                        if okCb then combo = cb end
+                    end
+                end
+                if combo and combo.GetSelectedItemData then
+                    local okSel, sel = pcall(combo.GetSelectedItemData, combo)
+                    if okSel and type(sel) == "table" then
+                        winGuildName = CleanStr(tostring(sel.name or ""))
+                        local rawSelGid = tonumber(sel.guildId or sel.id or (type(sel.data) == "table" and sel.data.guildId))
+                        if rawSelGid and rawSelGid == rawSelGid and rawSelGid > 0 and rawSelGid < math.huge then
+                            winGid = math.floor(rawSelGid)
+                        end
+                    end
+                end
+                if winGid <= 0 then
+                    local rawWinGid = tonumber(win.guildId)
+                    if rawWinGid and rawWinGid == rawWinGid and rawWinGid > 0 and rawWinGid < math.huge then
+                        winGid = math.floor(rawWinGid)
+                    end
+                end
+                local rawWinAmt = tonumber(win.bidAmount)
+                if rawWinAmt and rawWinAmt == rawWinAmt and rawWinAmt >= 100 and rawWinAmt <= 1e11 then
+                    nativeAmt = math.floor(rawWinAmt)
+                end
+            end
+            if not nativeAmt and ZO_GuildKioskBidDialogMoneyInput and ZO_GuildKioskBidDialogMoneyInput.GetText and selfRef.ParseGoldAmount then
+                local okTxt, rawTxt = pcall(ZO_GuildKioskBidDialogMoneyInput.GetText, ZO_GuildKioskBidDialogMoneyInput)
+                if okTxt and type(rawTxt) == "string" and rawTxt ~= "" then
+                    local parsed = selfRef:ParseGoldAmount(rawTxt)
+                    if parsed and parsed >= 100 and parsed <= 1e11 then
+                        nativeAmt = math.floor(parsed)
+                    end
+                end
+            end
+            return winGid, winGuildName, nativeAmt
+        end
+
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidKioskResult", EVENT_GUILD_KIOSK_RESULT, function(_, response)
             local isSuccess = (GUILD_KIOSK_BID_SUCCESSFUL ~= nil and response == GUILD_KIOSK_BID_SUCCESSFUL)
             local inFlight = self._bidSubmitInFlight
             self._bidSubmitInFlight = nil
 
-            local bannerStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop) or nil
-            if bannerStop and not inFlight then
-                local winGid = (GUILD_KIOSK_BID_WINDOW and tonumber(GUILD_KIOSK_BID_WINDOW.guildId)) or 0
-                if winGid > 0 and bannerStop.guildId and winGid ~= bannerStop.guildId then
-                    bannerStop = nil
+            local winGid, winGuildName, nativeAmt = 0, "", nil
+            if not inFlight then
+                winGid, winGuildName, nativeAmt = ResolveNativeBidDialogState(self)
+            end
+            local winGuildLower = string.lower(winGuildName or "")
+
+            local function StopMatchesNativeGuild(cand)
+                if not cand then return false end
+                if winGid > 0 then
+                    return tonumber(cand.guildId) == winGid
                 end
+                if winGuildLower ~= "" then
+                    return string.lower(CleanStr(cand.guildName or "")) == winGuildLower
+                end
+                return true
+            end
+
+            local bannerStop = (self.bidCopilotBanner and self.bidCopilotBanner._activeStop) or nil
+            if bannerStop and not inFlight and not StopMatchesNativeGuild(bannerStop) then
+                bannerStop = nil
+            end
+
+            local function ResolveTargetStop(includeCapped)
+                if inFlight and inFlight.stop then
+                    return inFlight.stop
+                end
+                if bannerStop then
+                    return bannerStop
+                end
+                local npc = GetUnitName and GetUnitName("interact") or ""
+                local matches = self:FindMatchingUnplacedBidsForTrader(npc, includeCapped)
+                for _, m in ipairs(matches) do
+                    if StopMatchesNativeGuild(m) then
+                        return m
+                    end
+                end
+                return nil
             end
 
             if isSuccess then
-                local stop = (inFlight and inFlight.stop) or bannerStop
-                if not stop then
-                    local npc = GetUnitName and GetUnitName("interact") or ""
-                    local matches = self:FindMatchingUnplacedBidsForTrader(npc, false)
-                    stop = matches[1]
-                end
+                local stop = ResolveTargetStop(true)
                 if stop then
                     local wasRaise = (inFlight and inFlight.wasRaise == true)
                         or (stop.isBidRaise == true)
@@ -3927,27 +4000,49 @@ function FR:InitializeBidTrailEngine()
                             and tonumber(self._liveWeeklyBidsMade[stop.guildId])) or (tonumber(stop.guildActiveBids) or 0)
                         self:RecordLiveWeeklyBidsMade(stop.guildId, prevLive + 1, true)
                     end
+                    local placedAmt = (not inFlight and nativeAmt) or stop.amount
                     if self.RecordPlacedBid then
-                        self:RecordPlacedBid(stop.guildId, stop.trader, stop.amount)
+                        self:RecordPlacedBid(stop.guildId, stop.trader, placedAmt)
                     end
-                    self:CompleteBidStopAndAdvance(stop, false)
+                    if not inFlight and nativeAmt and stop.amount and nativeAmt < stop.amount then
+                        -- Partial manual raise below planned target: record live escrow and refresh delta without falsely checking off stop
+                        self:CollectBidTrailData()
+                        if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+                            self:UpdateBidsUI()
+                        end
+                        if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+                        local npc = GetUnitName and GetUnitName("interact") or ""
+                        if npc ~= "" then
+                            self:UpdateBidCopilotBannerForInteract(npc, self._inKioskBidWindow == true)
+                        end
+                    else
+                        if placedAmt and stop.amount and placedAmt > stop.amount then
+                            stop.amount = placedAmt
+                        end
+                        self:CompleteBidStopAndAdvance(stop, false)
+                    end
                 end
             else
                 local reasonText = (GetString and response ~= nil and GetString("SI_GUILDKIOSKRESULT", response)) or ""
                 if reasonText == "" then
                     reasonText = "Code " .. tostring(response)
                 end
-                local targetStop = (inFlight and inFlight.stop) or bannerStop
+                local targetStop = ResolveTargetStop(true)
                 local lowerReason = string.lower(reasonText)
                 local isTooMany = (GUILD_KIOSK_TOO_MANY_BIDS ~= nil and response == GUILD_KIOSK_TOO_MANY_BIDS)
                     or string.find(lowerReason, "maximum number of", 1, true) ~= nil
                     or string.find(lowerReason, "too many", 1, true) ~= nil
 
-                if isTooMany and targetStop and targetStop.guildId and targetStop.guildId > 0 then
+                local capGuildId = (targetStop and targetStop.guildId) or (not inFlight and winGid) or 0
+                if isTooMany and capGuildId and capGuildId > 0 then
                     local maxBids = self:GetMaxGuildKioskBids()
-                    self:RecordLiveWeeklyBidsMade(targetStop.guildId, maxBids, true)
+                    local capGuildName = (targetStop and targetStop.guildName)
+                        or (winGuildName ~= "" and winGuildName)
+                        or (GetGuildName and GetGuildName(capGuildId))
+                        or "Guild"
+                    self:RecordLiveWeeklyBidsMade(capGuildId, maxBids, true)
                     self.PrintChat(string.format("|cFF6633Guild Kiosk Bid Blocked (%s):|r %s reached |cFFD700%d/%d weekly bids|r - suppressing remaining stops for this guild!",
-                        reasonText, targetStop.guildName or "Guild", maxBids, maxBids))
+                        reasonText, capGuildName, maxBids, maxBids))
                     self:CollectBidTrailData()
                     if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
                         self:UpdateBidsUI()
