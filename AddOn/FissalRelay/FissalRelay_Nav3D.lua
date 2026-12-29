@@ -570,11 +570,15 @@ function FR:LookupTraderCurrentOwner(traderName)
     return "Unverified"
 end
 
+local IsPlayerInsideTargetZoneOrRefuge
+
 function FR:SetZoneNavTarget(spec)
     self._wayfinderGpsLastState = nil
     self._navZoneMatchCache = nil
     if not spec then
         self.zoneNavTarget = nil
+        self._zoneNavArrivedNotified = false
+        self._zoneNavArrivedSinceMs = nil
         if self.wayfinderMode == "zonenav" then
             self:HideWayfinder3DNav()
             self:UpdateWayfinderHUD(true)
@@ -619,7 +623,16 @@ function FR:SetZoneNavTarget(spec)
 
     local recStarted = false
     if not navHub.isOutlaw and self.StartNavCorridorRecording then
-        recStarted = self:StartNavCorridorRecording(navHub.hubKey, nil, navHub.city, false)
+        local curZoneId = 0
+        if GetUnitRawWorldPosition then
+            curZoneId = tonumber((GetUnitRawWorldPosition("player"))) or 0
+        elseif GetUnitWorldPosition then
+            curZoneId = tonumber((GetUnitWorldPosition("player"))) or 0
+        end
+        local inZone, isInsideRefuge = IsPlayerInsideTargetZoneOrRefuge(self, navHub, curZoneId)
+        if not isInsideRefuge then
+            recStarted = self:StartNavCorridorRecording(navHub.hubKey, nil, navHub.city, inZone == true)
+        end
     end
 
     local catLabel = (navHub.category == "outlaw" and "|cFF66CC[Outlaw]|r")
@@ -859,7 +872,7 @@ local function RefreshCurrentMapPinCache(self)
     return cache
 end
 
-local function IsPlayerInsideTargetZoneOrRefuge(self, hub, curZoneId)
+IsPlayerInsideTargetZoneOrRefuge = function(self, hub, curZoneId)
     if not hub then return false, false end
     local curMapId = GetCurrentMapId and GetCurrentMapId() or 0
     local hubKey = hub.hubKey or ((hub.zone or "") .. "|" .. (hub.city or ""))
@@ -874,14 +887,22 @@ local function IsPlayerInsideTargetZoneOrRefuge(self, hub, curZoneId)
     end
 
     local mapName = GetMapName and CleanEsoStr(GetMapName() or "") or ""
-    local mapNorm = NormKey(mapName)
+    local mapMatchesPlayerZone = true
+    if GetCurrentMapZoneIndex and GetUnitZoneIndex then
+        local mapZIdx = GetCurrentMapZoneIndex()
+        local plrZIdx = GetUnitZoneIndex("player")
+        if mapZIdx and plrZIdx and mapZIdx > 0 and plrZIdx > 0 and mapZIdx ~= plrZIdx then
+            mapMatchesPlayerZone = false
+        end
+    end
+    local mapNorm = mapMatchesPlayerZone and NormKey(mapName) or ""
     local unitZone = GetUnitZone and CleanEsoStr(GetUnitZone("player") or "") or ""
     local unitZoneNorm = NormKey(unitZone)
 
-    local mapContentDungeon = (GetMapContentType and MAP_CONTENT_DUNGEON and GetMapContentType() == MAP_CONTENT_DUNGEON) or false
+    local mapContentDungeon = mapMatchesPlayerZone and ((GetMapContentType and MAP_CONTENT_DUNGEON and GetMapContentType() == MAP_CONTENT_DUNGEON) or false) or false
     local isInsideRefuge = mapContentDungeon
-        or (string.find(mapNorm, "refuge", 1, true) ~= nil)
-        or (string.find(mapNorm, "thieves den", 1, true) ~= nil)
+        or (mapNorm ~= "" and ((string.find(mapNorm, "refuge", 1, true) ~= nil) or (string.find(mapNorm, "thieves den", 1, true) ~= nil)))
+        or (unitZoneNorm ~= "" and ((string.find(unitZoneNorm, "refuge", 1, true) ~= nil) or (string.find(unitZoneNorm, "thieves den", 1, true) ~= nil)))
 
     local inZone = false
     if curZoneId and curZoneId > 0 then
@@ -1203,7 +1224,7 @@ function FR:CreateWayfinder3DNav()
         -- Ground halo ring beneath target trader
         local halo = WINDOW_MANAGER:CreateControl("$(parent)_Halo", root, CT_TEXTURE)
         halo:Create3DRenderSpace()
-        halo:SetTexture("EsoUI/Art/MapPins/mapPin_rallyPoint.dds")
+        halo:SetTexture("/esoui/art/mappins/maprallypoint.dds")
         halo:Set3DLocalDimensions(1.65, 1.65)
         halo:Set3DRenderSpaceUsesDepthBuffer(false)
         halo:SetHidden(true)
@@ -1301,6 +1322,7 @@ function FR:UpdateWayfinderGPS()
     local inCombat = (self._inCombatHudHidden == true) or ((IsUnitInCombat and IsUnitInCombat("player")) == true)
     if mode == "status" or inCombat or not hud or hud:IsHidden() then
         self._wayfinderGpsLastState = nil
+        self._zoneNavArrivedSinceMs = nil
         _gpsTextCache.dist = nil
         _gpsTextCache.target = nil
         self:HideWayfinder3DNav()
@@ -1337,6 +1359,7 @@ function FR:UpdateWayfinderGPS()
 
     local prev = self._wayfinderGpsLastState
     if prev
+        and self._zoneNavArrivedSinceMs == nil
         and prev.mode == mode
         and prev.hasHub == hasHub
         and prev.hubRawKey == hubRawKey
@@ -1384,6 +1407,7 @@ function FR:UpdateWayfinderGPS()
     local target = self:ResolveNavTargetForHub(hub, curZoneId, pwx, pwy, pwz)
 
     if not hub or not target or not target.inZone or target.noCoords then
+        self._zoneNavArrivedSinceMs = nil
         if hud.gpsArrow then
             hud.gpsArrow:SetTextureRotation(0, 0.5, 0.5)
             hud.gpsArrow:SetColor(0.35, 0.38, 0.44, 0.45)
@@ -1471,7 +1495,7 @@ function FR:UpdateWayfinderGPS()
         if autoClear and isFullyApproached then
             local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
             local sinceMs = self._zoneNavArrivedSinceMs
-            if not sinceMs then
+            if not sinceMs or nowMs < sinceMs then
                 self._zoneNavArrivedSinceMs = nowMs
             elseif (nowMs - sinceMs) >= 800 and not (self._navRecorder and self._navRecorder.active) then
                 local arrivedLabel = self.zoneNavTarget.trader or self.zoneNavTarget.city or "Trader"
@@ -1483,6 +1507,8 @@ function FR:UpdateWayfinderGPS()
         else
             self._zoneNavArrivedSinceMs = nil
         end
+    else
+        self._zoneNavArrivedSinceMs = nil
     end
 
     local absRel = math.abs(relAngle)
@@ -1705,6 +1731,9 @@ end
 function FR:SetWayfinderMode(mode, forceShow)
     if mode ~= "status" and mode ~= "speedrun" and mode ~= "bidtrail" and mode ~= "zonenav" then
         mode = "status"
+    end
+    if mode ~= "zonenav" then
+        self._zoneNavArrivedSinceMs = nil
     end
     self.wayfinderMode = mode
     self._speedrunHudEnabled = (mode ~= "status")

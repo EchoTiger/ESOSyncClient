@@ -1524,10 +1524,7 @@ namespace RedfurSync
                                 _diskScanThrottle.Release();
                             }
 
-                            if (hasStaffContent)
-                            {
-                                pendingFissalStaffDigest = staffDigest;
-                            }
+                            pendingFissalStaffDigest = hasStaffContent ? staffDigest : string.Empty;
 
                             if (saleIds.Count > 0 && !job.Cts.Token.IsCancellationRequested)
                             {
@@ -1565,16 +1562,11 @@ namespace RedfurSync
                                     }
 
                                     bool staffUnchanged;
-                                    if (!hasStaffContent)
+                                    lock (_hashLock)
                                     {
-                                        staffUnchanged = true;
-                                    }
-                                    else
-                                    {
-                                        lock (_hashLock)
-                                        {
-                                            staffUnchanged = string.Equals(_lastFissalStaffDigest, staffDigest, StringComparison.Ordinal);
-                                        }
+                                        staffUnchanged = !hasStaffContent
+                                            ? string.IsNullOrEmpty(_lastFissalStaffDigest)
+                                            : string.Equals(_lastFissalStaffDigest, staffDigest, StringComparison.Ordinal);
                                     }
 
                                     if (salesDeltaOk && staffUnchanged && kioskStepOk)
@@ -1673,7 +1665,7 @@ namespace RedfurSync
                 // ever sees a finished job whose snapshot is still on disk.
                 if (success)
                 {
-                    if (!string.IsNullOrEmpty(pendingFissalStaffDigest) && job.SyncEpoch == Volatile.Read(ref _syncEpoch))
+                    if (pendingFissalStaffDigest != null && job.SyncEpoch == Volatile.Read(ref _syncEpoch))
                     {
                         lock (_hashLock)
                         {

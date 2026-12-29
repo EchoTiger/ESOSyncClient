@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.4.4"
+FR.version = "2.4.5"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -157,9 +157,12 @@ FR.PlayFissalSound = PlayFissalSound
 
 -- Shared canonical UTF-8 byte-boundary & ESO markup-safe string truncation
 -- Preserves valid UTF-8 sequences, ignores escaped ||, avoids splitting |cRRGGBB / |t...|t / |H...|h...|h tags,
--- tracks nested |c open depth, reserves 2 * openColorDepth bytes, and guarantees result <= maxBytes and balanced.
-local function FindUnescapedTag(str, tag, startIdx)
+-- tracks non-nesting |c active state (boolean inColor), reserves 2 bytes for a single trailing |r when active,
+-- and guarantees result <= maxBytes and balanced (breaking before unclosed |t / |H tags).
+local function FindUnescapedTag(str, tag, startIdx, caseInsensitive)
     local len = #str
+    local tagLen = #tag
+    local cmpTag = caseInsensitive and string.lower(tag) or tag
     local i = startIdx
     while i <= len do
         local p = str:find("|", i, true)
@@ -168,17 +171,19 @@ local function FindUnescapedTag(str, tag, startIdx)
         if b2 == 124 then
             -- Skip escaped ||
             i = p + 2
-        elseif str:sub(p, p + #tag - 1) == tag then
-            return p, p + #tag - 1
         else
+            local cand = str:sub(p, p + tagLen - 1)
+            if (caseInsensitive and string.lower(cand) or cand) == cmpTag then
+                return p, p + tagLen - 1
+            end
             i = p + 1
         end
     end
     return nil
 end
 
-local function CountColorDepthDelta(segment)
-    local delta = 0
+local function ApplyColorTagState(segment, inColor)
+    local state = (inColor == true)
     local len = #segment
     local i = 1
     while i <= len do
@@ -187,37 +192,41 @@ local function CountColorDepthDelta(segment)
         local b2 = string.byte(segment, p + 1)
         if b2 == 124 then
             i = p + 2
-        elseif b2 == 99 and segment:match("^|c%x%x%x%x%x%x", p) then
-            delta = delta + 1
+        elseif (b2 == 99 or b2 == 67) and segment:match("^|[cC]%x%x%x%x%x%x", p) then
+            state = true
             i = p + 8
-        elseif b2 == 114 then
-            delta = delta - 1
+        elseif b2 == 114 or b2 == 82 then
+            state = false
             i = p + 2
         else
             i = p + 1
         end
     end
-    return delta
+    return state
 end
 
 function FR:TruncateUtf8(str, maxBytes)
     if not str then return "" end
     str = tostring(str)
-    maxBytes = math.floor(tonumber(maxBytes) or 2048)
+    local rawMax = tonumber(maxBytes)
+    if not rawMax or rawMax ~= rawMax or rawMax == math.huge or rawMax == -math.huge then
+        rawMax = 2048
+    end
+    maxBytes = math.floor(rawMax)
     if maxBytes <= 0 then return "" end
     if #str <= maxBytes then return str end
 
     local len = #str
     local i = 1
-    local openColorDepth = 0
+    local inColor = false
     local bestCut = 0
-    local bestOpenColors = 0
+    local bestInColor = false
 
     while i <= len do
         local b = string.byte(str, i)
         local unitEnd = i
         local isColorOpen = false
-        local newOpenDepth = openColorDepth
+        local newInColor = inColor
 
         if b == 124 then -- '|'
             local b2 = string.byte(str, i + 1)
@@ -227,42 +236,38 @@ function FR:TruncateUtf8(str, maxBytes)
             elseif b2 == 124 then
                 -- Escaped literal '||'
                 unitEnd = i + 1
-            elseif b2 == 99 then
-                -- Color start '|cRRGGBB'
-                if str:match("^|c%x%x%x%x%x%x", i) then
+            elseif b2 == 99 or b2 == 67 then
+                -- Color start '|cRRGGBB' / '|CRRGGBB' (ESO color tags do NOT nest)
+                if str:match("^|[cC]%x%x%x%x%x%x", i) then
                     unitEnd = i + 7
-                    newOpenDepth = openColorDepth + 1
+                    newInColor = true
                     isColorOpen = true
                 else
                     unitEnd = i + 1
                 end
-            elseif b2 == 114 then
-                -- Color close '|r'
+            elseif b2 == 114 or b2 == 82 then
+                -- Color close '|r' / '|R'
                 unitEnd = i + 1
-                if newOpenDepth > 0 then
-                    newOpenDepth = newOpenDepth - 1
-                end
-            elseif b2 == 116 then
-                -- Texture tag '|t...|t' (atomic)
-                local _, closeEnd = FindUnescapedTag(str, "|t", i + 2)
+                newInColor = false
+            elseif b2 == 116 or b2 == 84 then
+                -- Texture tag '|t...|t' / '|T...|T' (atomic, case-insensitive closer)
+                local _, closeEnd = FindUnescapedTag(str, "|t", i + 2, true)
                 if not closeEnd then
                     break
                 end
                 unitEnd = closeEnd
             elseif b2 == 72 then
-                -- Hyperlink '|H...|h...|h' (atomic)
+                -- Hyperlink '|H...|h...|h' (atomic; break on unclosed link so we never emit dangling '|H...|h')
                 local _, h1End = FindUnescapedTag(str, "|h", i + 2)
                 if not h1End then
                     break
                 end
                 local _, h2End = FindUnescapedTag(str, "|h", h1End + 1)
-                if h2End then
-                    unitEnd = h2End
-                    local innerDelta = CountColorDepthDelta(str:sub(h1End + 1, h2End - 2))
-                    newOpenDepth = math.max(0, newOpenDepth + innerDelta)
-                else
-                    unitEnd = h1End
+                if not h2End then
+                    break
                 end
+                unitEnd = h2End
+                newInColor = ApplyColorTagState(str:sub(h1End + 1, h2End - 2), newInColor)
             else
                 -- Other 2-byte ESO pipe code (avoid splitting '|X')
                 unitEnd = i + 1
@@ -283,22 +288,202 @@ function FR:TruncateUtf8(str, maxBytes)
             unitEnd = i + charLen - 1
         end
 
-        local needed = unitEnd + (newOpenDepth * 2)
+        local needed = unitEnd + (newInColor and 2 or 0)
         if needed > maxBytes then
             break
         end
 
-        openColorDepth = newOpenDepth
+        inColor = newInColor
         if not isColorOpen then
             bestCut = unitEnd
-            bestOpenColors = openColorDepth
+            bestInColor = inColor
         end
         i = unitEnd + 1
     end
 
     local result = (bestCut > 0) and string.sub(str, 1, bestCut) or ""
-    if bestOpenColors > 0 then
-        result = result .. string.rep("|r", bestOpenColors)
+    if bestInColor then
+        result = result .. "|r"
+    end
+    return result
+end
+
+local function Utf8SeqBytes(str, idx, limit)
+    local b1 = string.byte(str, idx)
+    if not b1 then return 0, false end
+    if b1 < 0x80 then
+        return 1, true
+    elseif b1 < 0xC2 or b1 > 0xF4 then
+        return 1, false
+    elseif b1 < 0xE0 then
+        if idx + 1 > limit then return 0, false end
+        local b2 = string.byte(str, idx + 1)
+        if b2 < 0x80 or b2 > 0xBF then return 1, false end
+        return 2, true
+    elseif b1 < 0xF0 then
+        if idx + 2 > limit then return 0, false end
+        local b2, b3 = string.byte(str, idx + 1, idx + 2)
+        if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then return 1, false end
+        if (b1 == 0xE0 and b2 < 0xA0) or (b1 == 0xED and b2 > 0x9F) then return 1, false end
+        return 3, true
+    else
+        if idx + 3 > limit then return 0, false end
+        local b2, b3, b4 = string.byte(str, idx + 1, idx + 3)
+        if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then return 1, false end
+        if (b1 == 0xF0 and b2 < 0x90) or (b1 == 0xF4 and b2 > 0x8F) then return 1, false end
+        return 4, true
+    end
+end
+
+local function CountUtf8CodepointsRange(str, startIdx, endIdx)
+    local count = 0
+    local idx = startIdx or 1
+    local limit = endIdx or #str
+    local allValid = true
+    while idx <= limit do
+        local step, valid = Utf8SeqBytes(str, idx, limit)
+        if step == 0 then
+            return count, false
+        end
+        if not valid then
+            allValid = false
+        end
+        count = count + 1
+        idx = idx + step
+    end
+    return count, allValid
+end
+
+function FR:CountUtf8Chars(str)
+    if not str then return 0 end
+    str = tostring(str)
+    if str == "" then return 0 end
+    local count = CountUtf8CodepointsRange(str, 1, #str)
+    return count
+end
+
+-- Shared canonical UTF-8 codepoint-counted & ESO markup-safe string truncation (for codepoint-capped ESO fields
+-- such as MAX_GUILD_MOTD_LENGTH / zo_strlen, distinct from byte-capped FR:TruncateUtf8).
+function FR:TruncateUtf8Chars(str, maxChars)
+    if not str then return "" end
+    str = tostring(str)
+    local rawMax = tonumber(maxChars)
+    if not rawMax or rawMax ~= rawMax or rawMax == math.huge or rawMax == -math.huge then
+        rawMax = 2048
+    end
+    maxChars = math.floor(rawMax)
+    if maxChars <= 0 or str == "" then return "" end
+
+    local totalChars, completeUtf8 = CountUtf8CodepointsRange(str, 1, #str)
+    if completeUtf8 and totalChars <= maxChars then
+        return str
+    end
+
+    local len = #str
+    local i = 1
+    local charsUsed = 0
+    local inColor = false
+    local bestCut = 0
+    local bestInColor = false
+
+    while i <= len do
+        local b = string.byte(str, i)
+        local unitEnd = i
+        local unitChars = 1
+        local isColorOpen = false
+        local newInColor = inColor
+
+        if b == 124 then -- '|'
+            local b2 = string.byte(str, i + 1)
+            if not b2 then
+                -- Trailing lone unescaped pipe: stop before it
+                break
+            elseif b2 == 124 then
+                -- Escaped literal '||'
+                unitEnd = i + 1
+                unitChars = 2
+            elseif b2 == 99 or b2 == 67 then
+                -- Color start '|cRRGGBB' / '|CRRGGBB' (ESO color tags do NOT nest)
+                if str:match("^|[cC]%x%x%x%x%x%x", i) then
+                    unitEnd = i + 7
+                    unitChars = 8
+                    newInColor = true
+                    isColorOpen = true
+                else
+                    unitEnd = i + 1
+                    unitChars = 2
+                end
+            elseif b2 == 114 or b2 == 82 then
+                -- Color close '|r' / '|R'
+                unitEnd = i + 1
+                unitChars = 2
+                newInColor = false
+            elseif b2 == 116 or b2 == 84 then
+                -- Texture tag '|t...|t' / '|T...|T' (atomic, case-insensitive closer)
+                local _, closeEnd = FindUnescapedTag(str, "|t", i + 2, true)
+                if not closeEnd then
+                    break
+                end
+                local tagChars, tagOk = CountUtf8CodepointsRange(str, i, closeEnd)
+                if not tagOk then
+                    break
+                end
+                unitEnd = closeEnd
+                unitChars = tagChars
+            elseif b2 == 72 then
+                -- Hyperlink '|H...|h...|h' (atomic; break on unclosed link so we never emit dangling '|H...|h')
+                local _, h1End = FindUnescapedTag(str, "|h", i + 2)
+                if not h1End then
+                    break
+                end
+                local _, h2End = FindUnescapedTag(str, "|h", h1End + 1)
+                if not h2End then
+                    break
+                end
+                local linkChars, linkOk = CountUtf8CodepointsRange(str, i, h2End)
+                if not linkOk then
+                    break
+                end
+                unitEnd = h2End
+                unitChars = linkChars
+                newInColor = ApplyColorTagState(str:sub(h1End + 1, h2End - 2), newInColor)
+            else
+                -- Other ESO pipe sequence (avoid splitting '|X', including if X is multi-byte UTF-8)
+                local nextStep, nextValid = Utf8SeqBytes(str, i + 1, len)
+                if nextStep == 0 or not nextValid then
+                    break
+                end
+                unitEnd = i + nextStep
+                unitChars = 2
+            end
+        else
+            -- Valid UTF-8 character boundary
+            local charLen, charValid = Utf8SeqBytes(str, i, len)
+            if charLen == 0 or not charValid then
+                break
+            end
+            unitEnd = i + charLen - 1
+            unitChars = 1
+        end
+
+        local nextChars = charsUsed + unitChars
+        local neededChars = nextChars + (newInColor and 2 or 0)
+        if neededChars > maxChars then
+            break
+        end
+
+        charsUsed = nextChars
+        inColor = newInColor
+        if not isColorOpen then
+            bestCut = unitEnd
+            bestInColor = inColor
+        end
+        i = unitEnd + 1
+    end
+
+    local result = (bestCut > 0) and string.sub(str, 1, bestCut) or ""
+    if bestInColor then
+        result = result .. "|r"
     end
     return result
 end
@@ -1080,8 +1265,12 @@ function FR:AddKioskPurchase(event, guildId)
 end
 
 function FR:RecordPlacedBid(guildId, kioskName, amount)
-    local gId = tonumber(guildId) or 0
-    local amt = math.floor(tonumber(amount) or 0)
+    local rawGid = tonumber(guildId) or 0
+    local rawAmt = tonumber(amount) or 0
+    if rawGid ~= rawGid or rawGid == math.huge or rawGid == -math.huge then return false end
+    if rawAmt ~= rawAmt or rawAmt == math.huge or rawAmt == -math.huge or rawAmt > 1e11 then return false end
+    local gId = math.floor(rawGid)
+    local amt = math.floor(rawAmt)
     if gId <= 0 or amt <= 0 or not kioskName or kioskName == "" then return false end
     if not self.savedVars or not self.savedVars.staff then return false end
     if not self.savedVars.staff.bids then self.savedVars.staff.bids = {} end
@@ -1089,7 +1278,7 @@ function FR:RecordPlacedBid(guildId, kioskName, amount)
     local now = GetTimeStamp()
     local curWeekStart = self:GetTuesdayTradeWeek(now)
     local maxBids = (GetMaxKioskBids and tonumber(GetMaxKioskBids())) or MAX_GUILD_KIOSK_BIDS or 10
-    if not maxBids or maxBids <= 0 then maxBids = 10 end
+    if not maxBids or maxBids ~= maxBids or maxBids <= 0 or maxBids == math.huge then maxBids = 10 end
 
     local guildName = GetGuildName(gId) or "Guild"
     local bidder = (GetDisplayName and GetDisplayName()) or "Officer"
@@ -1277,7 +1466,7 @@ function FR:PruneExpiredData(isManual)
                     for k, tsVal in pairs(map) do
                         local cleanK = string.gsub(string.lower(tostring(k)), "^@", "")
                         local tsNum = tonumber(tsVal) or 0
-                        if tsNum >= firstSeenCutoff and cleanK ~= "" then
+                        if tsNum >= firstSeenCutoff and tsNum < math.huge and cleanK ~= "" then
                             if not normalized[cleanK] or tsNum < normalized[cleanK] then
                                 normalized[cleanK] = tsNum
                             end
@@ -1498,6 +1687,7 @@ function FR:RecordKioskObservation()
         timestamp = nowTs,
         observedBy = account,
     }
+    if self.InvalidateReconCache then self:InvalidateReconCache() end
 
     if isNewOrChanged and self.savedVars.settings.announceKioskRecon then
         PrintChat(string.format("Kiosk Recon: %s in %s (%s) -> %s",
@@ -1545,6 +1735,7 @@ function FR:ScanOwnedKiosks()
                     prevObs.timestamp = nowTs
                     prevObs.observedBy = GetDisplayName()
                 end
+                if self.InvalidateReconCache then self:InvalidateReconCache() end
             end
 
             -- Note: Do NOT prematurely mark pending bids as "Won" here just because we currently
@@ -3851,11 +4042,11 @@ function FR:ReplaceRaffleField(text, fieldLabel, newVal)
             if s then
                 idx = e + 1
             else
-                local rs, re = segment:find("^|r", idx)
+                local rs, re = segment:find("^|[rR]", idx)
                 if rs then
                     idx = re + 1
                 else
-                    local cs, ce = segment:find("^|c%x%x%x%x%x%x", idx)
+                    local cs, ce = segment:find("^|[cC]%x%x%x%x%x%x", idx)
                     if cs then
                         idx = ce + 1
                     else
@@ -3879,10 +4070,6 @@ function FR:ReplaceRaffleField(text, fieldLabel, newVal)
     return text, false, nil
 end
 
-local function ReplaceRaffleField(text, fieldLabel, newVal)
-    return FR:ReplaceRaffleField(text, fieldLabel, newVal)
-end
-
 function FR:ResolveGuildId(guildIndexOrId)
     local numGuilds = GetNumGuilds and GetNumGuilds() or 0
     if numGuilds <= 0 then return 0 end
@@ -3896,24 +4083,29 @@ function FR:ResolveGuildId(guildIndexOrId)
     if guildIndexOrId == nil then return FallbackSingleGuildId() end
 
     local n = tonumber(guildIndexOrId)
+    if type(guildIndexOrId) == "number" and (guildIndexOrId ~= guildIndexOrId or guildIndexOrId == math.huge or guildIndexOrId == -math.huge) then
+        return FallbackSingleGuildId()
+    end
     if n == 0 then
         return FallbackSingleGuildId()
     end
-    if n and n >= 1 and n <= numGuilds then
+    if n and n == n and n ~= math.huge and n ~= -math.huge and n == math.floor(n) and n >= 1 and n <= numGuilds then
         return GetGuildId(n) or 0
     end
-    if n then
+    if n and n == n and n ~= math.huge and n ~= -math.huge then
         for i = 1, numGuilds do
             if GetGuildId(i) == n then return n end
         end
     end
 
     local str = tostring(guildIndexOrId):lower()
-    for i = 1, numGuilds do
-        local gId = GetGuildId(i)
-        local gName = (GetGuildName(gId) or ""):lower()
-        if gName ~= "" and (gName:find(str, 1, true) or (str:find("post", 1, true) and gName:find("post", 1, true)) or (str:find("dealer", 1, true) and gName:find("dealer", 1, true)) or (str:find("caravan", 1, true) and gName:find("caravan", 1, true))) then
-            return gId
+    if str ~= "" then
+        for i = 1, numGuilds do
+            local gId = GetGuildId(i)
+            local gName = (GetGuildName(gId) or ""):lower()
+            if gName ~= "" and (gName:find(str, 1, true) or (str:find("post", 1, true) and gName:find("post", 1, true)) or (str:find("dealer", 1, true) and gName:find("dealer", 1, true)) or (str:find("caravan", 1, true) and gName:find("caravan", 1, true))) then
+                return gId
+            end
         end
     end
 
@@ -4815,7 +5007,7 @@ function FR:HandleSlashCommand(arg)
         elseif subCmd == "void" then
             local target = args[3]
             if not target or target == "" then
-                PrintChat("Usage: |cFF9900/fissal raffle void <@handle|depositId>|r")
+                PrintChat("Usage: |cFF9900/fissal raffle void <@handle / depositId>|r")
             else
                 if not self.savedVars.raffle then self.savedVars.raffle = {} end
                 if not self.savedVars.raffle.voided then self.savedVars.raffle.voided = { users = {}, entries = {} } end
@@ -4833,7 +5025,7 @@ function FR:HandleSlashCommand(arg)
         elseif subCmd == "unvoid" then
             local target = args[3]
             if not target or target == "" then
-                PrintChat("Usage: |cFF9900/fissal raffle unvoid <@handle|depositId>|r")
+                PrintChat("Usage: |cFF9900/fissal raffle unvoid <@handle / depositId>|r")
             else
                 if self.savedVars.raffle and self.savedVars.raffle.voided then
                     local clean = target:gsub("^@", ""):lower()
@@ -5239,8 +5431,11 @@ local function OnAddOnLoaded(eventCode, addOnName)
                     for k, tsVal in pairs(map) do
                         local cleanK = string.gsub(string.lower(tostring(k)), "^@", "")
                         local tsNum = tonumber(tsVal) or 0
-                        if cleanK ~= "" and (not deduped[cleanK] or tsNum < deduped[cleanK]) then
-                            deduped[cleanK] = tsNum
+                        if cleanK ~= "" and tsNum == tsNum and tsNum >= 0 and tsNum < math.huge then
+                            local prev = deduped[cleanK]
+                            if not prev or (tsNum > 0 and (prev <= 0 or tsNum < prev)) then
+                                deduped[cleanK] = tsNum
+                            end
                         end
                     end
                     FR.savedVars.autoWelcome.firstSeen[gId] = deduped

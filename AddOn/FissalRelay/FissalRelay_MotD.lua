@@ -166,7 +166,7 @@ local function ResolveLiveKioskLocation(guildId, guildName)
                 local ts = tonumber(data.timestamp) or 0
                 local matchesGuild = (guildId and tonumber(data.guildId) == guildId)
                     or (guildName and guildName ~= "" and data.guildName == guildName)
-                if matchesGuild and ts >= curWeekStart and curWeekStart > 0 and ts > bestTs then
+                if matchesGuild and ts >= curWeekStart and ts < math.huge and curWeekStart > 0 and ts > bestTs then
                     bestTrader, bestData, bestTs = trader, data, ts
                 end
             end
@@ -187,7 +187,7 @@ end
 local DEFAULT_PRESETS = {
     raffle_push = {
         name = "Weekly Raffle Push",
-        text = "|cFFD700* {guild_name} WEEKLY RAFFLE ({raffle_dates}) *|r\nPot: currently at |cFFD700{raffle_pot}|r |t16:16:EsoUI/Art/currency/currency_gold.dds|t\nPool: |c00FFCCtickets in pool|r |c00FFCC{raffle_tickets}|r |t16:16:EsoUI/Art/icons/quest_ticket.dds|t\nParticipants: |cFFFFFFentrants|r |cFFFFFF{raffle_entrants}|r |t16:16:EsoUI/Art/compass/compass_groupLeader.dds|t\n1st: |cFFD700{raffle_first}|r | 2nd: |cFFAA00{raffle_second}|r | 3rd: |cFF8800{raffle_third}|r\nDeposit 1,000g in guild bank for 1 ticket! Drawing {drawing_date}.\nKiosk: |c59E08A{kiosk_location}|r",
+        text = "|cFFD700* {guild_name} WEEKLY RAFFLE ({raffle_dates}) *|r\nPot: currently at |cFFD700{raffle_pot}|r |t16:16:EsoUI/Art/currency/currency_gold.dds|t\nPool: |c00FFCCtickets in pool|r |c00FFCC{raffle_tickets}|r |t16:16:/esoui/art/currency/currency_eventticket.dds|t\nParticipants: |cFFFFFFentrants|r |cFFFFFF{raffle_entrants}|r |t16:16:/esoui/art/compass/groupleader.dds|t\n1st: |cFFD700{raffle_first}|r | 2nd: |cFFAA00{raffle_second}|r | 3rd: |cFF8800{raffle_third}|r\nDeposit 1,000g in guild bank for 1 ticket! Drawing {drawing_date}.\nKiosk: |c59E08A{kiosk_location}|r",
     },
     winners = {
         name = "Winners Announcement",
@@ -531,9 +531,22 @@ function FR:ResolveMotDTokens(rawText, guildId)
     local kioskStr = ResolveLiveKioskLocation(guildId, guildName)
 
     local function FormatGoldVal(n)
-        n = tonumber(n) or 0
+        n = tonumber(n)
+        if not n or n ~= n or n == math.huge or n == -math.huge then
+            n = 0
+        end
         if ZO_LocalizeDecimalNumber then return ZO_LocalizeDecimalNumber(n) end
         return tostring(n)
+    end
+    local function SanitizeFiniteNonNeg(raw, maxVal)
+        local n = tonumber(raw)
+        if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
+            return 0
+        end
+        if maxVal and n > maxVal then
+            return maxVal
+        end
+        return n
     end
 
     local potStr, tixStr, entStr, entriesStr
@@ -557,23 +570,24 @@ function FR:ResolveMotDTokens(rawText, guildId)
         local pot, tickets, entrants, entries
 
         if cycle == "last" then
-            pot = raffleData and raffleData.pot or 0
-            tickets = raffleData and raffleData.tickets or 0
-            entrants = raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0
+            pot = SanitizeFiniteNonNeg(raffleData and raffleData.pot, 1e11)
+            tickets = SanitizeFiniteNonNeg(raffleData and raffleData.tickets, 1e9)
+            entrants = SanitizeFiniteNonNeg(raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0), 1e7)
             entries = entrants
             dateWeekStr = (raffleData and raffleData.weekLabel) or dateInfo.previousRange
         elseif cycle == "prev" then
-            pot = raffleData and raffleData.pot or 0
-            tickets = raffleData and raffleData.tickets or 0
-            entrants = raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0
+            pot = SanitizeFiniteNonNeg(raffleData and raffleData.pot, 1e11)
+            tickets = SanitizeFiniteNonNeg(raffleData and raffleData.tickets, 1e9)
+            entrants = SanitizeFiniteNonNeg(raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0), 1e7)
             entries = entrants
             dateWeekStr = (raffleData and raffleData.weekLabel) or dateInfo.prevPrevRange or dateInfo.previousRange
         else -- "live"
-            local isLiveBank = (liveMetrics and liveMetrics.totalGold > 0)
-            pot = isLiveBank and liveMetrics.totalGold or (raffleData and raffleData.pot or 0)
-            tickets = isLiveBank and liveMetrics.totalTickets or (raffleData and raffleData.tickets or 0)
-            entrants = isLiveBank and liveMetrics.entrants or (raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0) or 0)
-            entries = isLiveBank and liveMetrics.entries or 0
+            local liveGold = SanitizeFiniteNonNeg(liveMetrics and liveMetrics.totalGold, 1e11)
+            local isLiveBank = (liveGold > 0)
+            pot = isLiveBank and liveGold or SanitizeFiniteNonNeg(raffleData and raffleData.pot, 1e11)
+            tickets = isLiveBank and SanitizeFiniteNonNeg(liveMetrics and liveMetrics.totalTickets, 1e9) or SanitizeFiniteNonNeg(raffleData and raffleData.tickets, 1e9)
+            entrants = isLiveBank and SanitizeFiniteNonNeg(liveMetrics and liveMetrics.entrants, 1e7) or SanitizeFiniteNonNeg(raffleData and (raffleData.entrantCount or (type(raffleData.entrants) == "number" and raffleData.entrants) or 0), 1e7)
+            entries = isLiveBank and SanitizeFiniteNonNeg(liveMetrics and liveMetrics.entries, 1e7) or 0
             dateWeekStr = dateInfo.currentRange
         end
 
@@ -582,13 +596,13 @@ function FR:ResolveMotDTokens(rawText, guildId)
         entStr = tostring(entrants)
         entriesStr = tostring(entries)
 
-        local firstPrize = math.floor(pot * splits.first)
-        local secondPrize = math.floor(pot * splits.second)
-        local thirdPrize = math.floor(pot * splits.third)
+        local firstPrize = math.floor(pot * SanitizeFiniteNonNeg(splits.first, 1))
+        local secondPrize = math.floor(pot * SanitizeFiniteNonNeg(splits.second, 1))
+        local thirdPrize = math.floor(pot * SanitizeFiniteNonNeg(splits.third, 1))
         if cycle ~= "live" and raffleData and raffleData.prizes then
-            firstPrize = raffleData.prizes.first or firstPrize
-            secondPrize = raffleData.prizes.second or secondPrize
-            thirdPrize = raffleData.prizes.third or thirdPrize
+            firstPrize = (raffleData.prizes.first ~= nil) and SanitizeFiniteNonNeg(raffleData.prizes.first, 1e11) or firstPrize
+            secondPrize = (raffleData.prizes.second ~= nil) and SanitizeFiniteNonNeg(raffleData.prizes.second, 1e11) or secondPrize
+            thirdPrize = (raffleData.prizes.third ~= nil) and SanitizeFiniteNonNeg(raffleData.prizes.third, 1e11) or thirdPrize
         end
 
         firstStr = FormatGoldVal(firstPrize)
@@ -1264,15 +1278,16 @@ function FR:UpdateMotDStudioGauge()
         statusNote = string.format("|cFFCC00%d remaining (Near limit)|r", maxChars - resChars)
     end
 
+    local fmtBytes = ZO_LocalizeDecimalNumber and ZO_LocalizeDecimalNumber(resBytes) or tostring(resBytes)
     if hasTokens then
         local tagStatus = (charCount > maxChars and resChars <= maxChars)
             and "|c59E08A* Tags resolve within limit!|r"
             or (resChars <= maxChars and "|c59E08A* Ready to interpolate|r" or "|cFF5555^ Exceeds limit after tags|r")
         self.motdStudioGaugeLbl:SetText(string.format("Draft: |c888888%d chars|r | Live Push: |c%s%d / %d chars|r (|c888888%s bytes|r) | %s | %s",
-            charCount, colorCode, resChars, maxChars, ZO_LocalizeDecimalNumber(resBytes), statusNote, tagStatus))
+            charCount, colorCode, resChars, maxChars, fmtBytes, statusNote, tagStatus))
     else
         self.motdStudioGaugeLbl:SetText(string.format("Length: |c%s%d / %d characters|r (|c888888%s bytes|r) | %s",
-            colorCode, resChars, maxChars, ZO_LocalizeDecimalNumber(resBytes), statusNote))
+            colorCode, resChars, maxChars, fmtBytes, statusNote))
     end
 end
 
@@ -1349,7 +1364,7 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         modal:SetMovable(true)
         modal:SetDrawLayer(DL_CONTROLS)
         modal:SetDrawTier(DT_HIGH)
-        modal:SetDrawLevel(100)
+        modal:SetDrawLevel((self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.motdPushModal) or 9000)
 
         local bg = wm:CreateControl("$(parent)_Bg", modal, CT_BACKDROP)
         bg:SetAnchorFill()
@@ -1477,10 +1492,12 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
         modal.previewLbl = previewLbl
         modal.confirmBtn = confirmBtn
         if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(modal, DT_HIGH)
+            self:ApplyPopupDrawOrder(modal, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.motdPushModal) or 9000)
         end
         self.motdPushModal = modal
     end
+
+    if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
 
     local modal = self.motdPushModal
     local maxChars = GetEsoMotDLimit()
@@ -1499,9 +1516,8 @@ function FR:OpenMotDPushModal(guildId, guildName, resolved, charCount, byteCount
 
     modal:SetHidden(false)
     if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(modal, DT_HIGH)
-    end
-    if modal.BringWindowToTop then
+        self:ApplyPopupDrawOrder(modal, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.motdPushModal) or 9000)
+    elseif modal.BringWindowToTop then
         modal:BringWindowToTop()
     end
 end
@@ -1515,6 +1531,7 @@ function FR:BroadcastMotDToGuild(bypassConfirm, targetGuildId, verifiedResolved,
         return
     end
     local guildName = GetGuildName(guildId)
+    if not guildName or guildName == "" then guildName = "Guild" end
 
     local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
     if not (isGM or DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_SET_MOTD)) then
@@ -1569,6 +1586,7 @@ function FR:UpdateMotDUI(forceServerPull)
     local gIdx = self.selectedGuildIndex or 1
     local guildId = (self.ResolveGuildId and self:ResolveGuildId(gIdx)) or GetGuildId(gIdx)
     local guildName = GetGuildName(guildId)
+    if not guildName or guildName == "" then guildName = "Guild" end
 
     -- Update permission indicator (keep button clickable so unauthorized click surfaces permission alert)
     local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)

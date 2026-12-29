@@ -26,7 +26,7 @@ local CONSOLE_HEIGHT = 650
 FR.selectedGuildIndex = 1
 FR.activeConsoleTab = 1
 FR.consoleTabs = {}
-FR._nextPopupDrawLevel = 20
+FR._nextPopupDrawLevel = 0
 
 --[[ =========================================================================
      UTILITY & COLOR HELPERS
@@ -54,57 +54,248 @@ end
      POPUP Z-ORDER & CLOCKWORK MODAL ENGINE
 ========================================================================= ]]--
 
-function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
-    if not rootCtrl then return end
-    tier = tier or DT_HIGH
-    -- Keep popups strictly on DL_CONTROLS / DL_BACKGROUND with bounded draw levels so
-    -- InformationTooltip (DT_HIGH / DL_OVERLAY) always renders cleanly above every popup/drawer.
-    local MAX_SAFE_BASE = 180
-    local MAX_ROTATING_BASE = 120
-    local MIN_SAFE_BASE = 20
-    if not baseLevel then
-        local nextLvl = (self._nextPopupDrawLevel or MIN_SAFE_BASE) + 16
-        if nextLvl > MAX_ROTATING_BASE then
-            nextLvl = MIN_SAFE_BASE
+-- Monotonic, non-overlapping 1000-level draw-level bands on DT_HIGH matching EnsureEscCloseHook priority order.
+-- Rotating console drawers stay strictly in 1000..4000 (children <= 4998), beneath every fixed-level window/modal.
+-- Non-modal floating bars (bidCopilotBanner=5000, welcomeDispatchBar=6000) stay below bumperWindow (7000) and
+-- raffleMailWindow (8000) and are excluded from IsHigherPopupOpen so docked windows can BringWindowToTop cleanly.
+-- All popup controls sit on DL_CONTROLS via strict pre-order DFS (with CT_BUTTON direct CT_BACKDROP children at
+-- btnLvl - 1 and non-backdrop children > btnLvl) so root ZO_DefaultBackdrop/MungeOverlay plates never black out
+-- modal headers while remaining strictly beneath DL_TEXT and InformationTooltip (DT_HIGH / DL_OVERLAY).
+FR.POPUP_DRAW_LEVELS = {
+    rotatingMin = 1000,
+    rotatingMax = 4000,
+    rotatingStep = 1000,
+    bidCopilotBanner = 5000,
+    welcomeDispatchBar = 6000,
+    bumperWindow = 7000,
+    raffleMailWindow = 8000,
+    motdPushModal = 9000,
+    navExportModal = 10000,
+    bidImportModal = 11000,
+    bidTemplatesModal = 12000,
+    confirmModal = 13000,
+}
+
+function FR:IsHigherPopupOpen(minLevel, excludeCtrl)
+    local levels = self.POPUP_DRAW_LEVELS
+    if not levels then return false end
+    local threshold = tonumber(minLevel) or 0
+    local stack = {
+        { ctrl = self.confirmModal, lvl = levels.confirmModal },
+        { ctrl = self.bidTemplatesModal, lvl = levels.bidTemplatesModal },
+        { ctrl = self.bidImportModal, lvl = levels.bidImportModal },
+        { ctrl = self.navExportModal, lvl = levels.navExportModal },
+        { ctrl = self.motdPushModal, lvl = levels.motdPushModal },
+        { ctrl = self.raffleMailWindow, lvl = levels.raffleMailWindow },
+        { ctrl = self.bumperWindow, lvl = levels.bumperWindow },
+    }
+    for _, entry in ipairs(stack) do
+        if entry.ctrl and entry.ctrl ~= excludeCtrl and entry.lvl > threshold and entry.ctrl.IsHidden and (not entry.ctrl:IsHidden()) then
+            return true
         end
-        self._nextPopupDrawLevel = nextLvl
-        baseLevel = nextLvl
-    else
-        baseLevel = math.max(1, math.min(baseLevel, MAX_SAFE_BASE))
+    end
+    return false
+end
+
+local function ApplyPopupTreePreOrder(targetRoot, drawTier, bandBase, bandStep)
+    if not targetRoot then return end
+    local step = tonumber(bandStep) or 1000
+    -- Clamp descendants strictly inside [bandBase, bandBase + step - 2] so lower bands never bleed into higher bands.
+    -- Keep maxSeq at maxChildLvl - 2 so even at saturation CT_BUTTON reserves bgSlot (< btnLvl) and non-backdrop
+    -- children (> btnLvl) inside maxChildLvl.
+    local maxChildLvl = bandBase + step - 2
+    local maxSeq = math.max(bandBase, maxChildLvl - 2)
+    local seq = bandBase
+
+    local function nextSeq()
+        if seq < maxSeq then
+            seq = seq + 1
+        end
+        return seq
     end
 
-    local function ApplyRecursive(ctrl, depth, siblingIndex)
+    local function PinSubtree(ctrl, pinnedLvl)
+        if not ctrl then return end
+        if ctrl.SetDrawTier and drawTier ~= nil then ctrl:SetDrawTier(drawTier) end
+        if ctrl.SetDrawLayer and DL_CONTROLS ~= nil then ctrl:SetDrawLayer(DL_CONTROLS) end
+        if ctrl.SetDrawLevel then ctrl:SetDrawLevel(pinnedLvl) end
+        if ctrl.GetNumChildren and ctrl.GetChild then
+            local numCh = ctrl:GetNumChildren() or 0
+            for i = 1, numCh do
+                local ch = ctrl:GetChild(i)
+                if ch then
+                    PinSubtree(ch, pinnedLvl)
+                end
+            end
+        end
+    end
+
+    local function ApplyRecursive(ctrl, depth, minFloor)
         if not ctrl then return end
         local cType = ctrl.GetType and ctrl:GetType() or nil
-        if ctrl.SetDrawTier then ctrl:SetDrawTier(tier) end
-        local sibOff = math.min(siblingIndex or 0, 8)
-        local lvl = math.min(baseLevel + depth * 4 + sibOff, MAX_SAFE_BASE + 40)
+        if ctrl.SetDrawTier and drawTier ~= nil then ctrl:SetDrawTier(drawTier) end
+        -- Keep all popup controls/backdrops/textures on DL_CONTROLS so drawLevel strictly governs cross-window
+        -- stacking on DT_HIGH while staying beneath DL_TEXT and InformationTooltip (DT_HIGH / DL_OVERLAY).
+        if ctrl.SetDrawLayer and DL_CONTROLS ~= nil then ctrl:SetDrawLayer(DL_CONTROLS) end
 
-        if depth == 0 and cType == CT_TOPLEVELCONTROL then
-            if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_CONTROLS) end
-            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(baseLevel) end
-        elseif depth == 0 or cType == CT_BACKDROP or cType == CT_TEXTURE then
-            if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_BACKGROUND) end
-            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(lvl) end
-        else
-            if ctrl.SetDrawLayer then ctrl:SetDrawLayer(DL_CONTROLS) end
-            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(lvl + 1) end
+        if CT_BUTTON ~= nil and cType == CT_BUTTON then
+            local bgSlot = (depth == 0) and bandBase or math.max(nextSeq(), minFloor)
+            if bgSlot > maxChildLvl - 1 then
+                bgSlot = math.max(bandBase, maxChildLvl - 1)
+            end
+            local btnLvl = (depth == 0) and math.min(maxChildLvl, bandBase + 1) or math.max(nextSeq(), bgSlot + 1)
+            if btnLvl > maxChildLvl then
+                btnLvl = maxChildLvl
+                bgSlot = math.max(bandBase, btnLvl - 1)
+            end
+            if ctrl.SetDrawLevel then ctrl:SetDrawLevel(btnLvl) end
+
+            if ctrl.GetNumChildren and ctrl.GetChild then
+                local numCh = ctrl:GetNumChildren() or 0
+                local nonBgFloor = math.min(maxChildLvl, btnLvl + 1)
+                for i = 1, numCh do
+                    local ch = ctrl:GetChild(i)
+                    if ch then
+                        local chType = ch.GetType and ch:GetType() or nil
+                        if CT_BACKDROP ~= nil and chType == CT_BACKDROP then
+                            PinSubtree(ch, bgSlot)
+                        else
+                            ApplyRecursive(ch, depth + 1, nonBgFloor)
+                        end
+                    end
+                end
+            end
+            return
         end
+
+        local lvl
+        if depth == 0 then
+            lvl = bandBase
+        else
+            lvl = math.min(maxChildLvl, math.max(nextSeq(), minFloor))
+        end
+        if ctrl.SetDrawLevel then ctrl:SetDrawLevel(lvl) end
 
         if ctrl.GetNumChildren and ctrl.GetChild then
             local numCh = ctrl:GetNumChildren() or 0
             for i = 1, numCh do
                 local ch = ctrl:GetChild(i)
                 if ch then
-                    ApplyRecursive(ch, depth + 1, i - 1)
+                    ApplyRecursive(ch, depth + 1, minFloor)
                 end
             end
         end
     end
 
-    ApplyRecursive(rootCtrl, 0, 0)
-    if rootCtrl.GetType and rootCtrl:GetType() == CT_TOPLEVELCONTROL and rootCtrl.BringWindowToTop then
-        rootCtrl:BringWindowToTop()
+    ApplyRecursive(targetRoot, 0, bandBase + 1)
+end
+
+function FR:ApplyPopupDrawOrder(rootCtrl, tier, baseLevel)
+    if not rootCtrl then return end
+    tier = tier or DT_HIGH
+    local levels = self.POPUP_DRAW_LEVELS
+    local MAX_SAFE_BASE = levels.confirmModal
+    local MAX_ROTATING_BASE = levels.rotatingMax
+    local MIN_SAFE_BASE = levels.rotatingMin
+    local step = levels.rotatingStep
+
+    self._popupBaseLevels = self._popupBaseLevels or setmetatable({}, { __mode = "k" })
+    self._rotatingPopupOrder = self._rotatingPopupOrder or setmetatable({}, { __mode = "k" })
+
+    local isRotating = (baseLevel == nil)
+    if not isRotating then
+        local rawBase = tonumber(baseLevel)
+        if not rawBase or rawBase ~= rawBase or rawBase == math.huge or rawBase == -math.huge then
+            isRotating = true
+        else
+            baseLevel = math.max(1, math.min(math.floor(rawBase), MAX_SAFE_BASE))
+        end
+    end
+
+    if isRotating then
+        local seen = { [rootCtrl] = true }
+        local visibleOthers = {}
+        local seqFallback = 0
+
+        local function ConsiderRotatingPanel(panel)
+            if not panel or seen[panel] then return end
+            seen[panel] = true
+            if panel.IsHidden and not panel:IsHidden() then
+                seqFallback = seqFallback + 1
+                local curLvl = (panel.GetDrawLevel and tonumber(panel:GetDrawLevel()))
+                    or self._popupBaseLevels[panel]
+                    or 0
+                local touchOrder = self._rotatingPopupOrder[panel] or seqFallback
+                visibleOthers[#visibleOthers + 1] = {
+                    ctrl = panel,
+                    lvl = curLvl,
+                    order = touchOrder,
+                    idx = seqFallback,
+                }
+            end
+        end
+
+        ConsiderRotatingPanel(self.auditBatchProgressPanel)
+        ConsiderRotatingPanel(self.rankConfigDrawer)
+        ConsiderRotatingPanel(self.autoWelcomeDrawer)
+        ConsiderRotatingPanel(self.auditExclusionsDrawer)
+        for panel in pairs(self._rotatingPopupOrder) do
+            ConsiderRotatingPanel(panel)
+        end
+
+        local highestBase = tonumber(self._nextPopupDrawLevel) or (MIN_SAFE_BASE - step)
+        if highestBase < (MIN_SAFE_BASE - step) then
+            highestBase = MIN_SAFE_BASE - step
+        end
+        for _, entry in ipairs(visibleOthers) do
+            if entry.lvl >= MIN_SAFE_BASE and entry.lvl <= MAX_ROTATING_BASE and entry.lvl > highestBase then
+                highestBase = entry.lvl
+            end
+        end
+
+        local nextLvl = highestBase + step
+        if nextLvl > MAX_ROTATING_BASE then
+            if #visibleOthers > 0 then
+                table.sort(visibleOthers, function(a, b)
+                    if a.lvl ~= b.lvl then return a.lvl < b.lvl end
+                    if a.order ~= b.order then return a.order < b.order end
+                    return a.idx < b.idx
+                end)
+                local totalSlots = math.max(1, math.floor((MAX_ROTATING_BASE - MIN_SAFE_BASE) / step) + 1)
+                local maxOtherSlots = math.max(0, totalSlots - 1)
+                if maxOtherSlots > 0 then
+                    local dropOffset = math.max(0, #visibleOthers - maxOtherSlots)
+                    for i, entry in ipairs(visibleOthers) do
+                        local slotIdx = math.max(1, i - dropOffset)
+                        local slotLvl = MIN_SAFE_BASE + (slotIdx - 1) * step
+                        local pTier = (entry.ctrl.GetDrawTier and entry.ctrl:GetDrawTier()) or tier
+                        ApplyPopupTreePreOrder(entry.ctrl, pTier, slotLvl, step)
+                        self._popupBaseLevels[entry.ctrl] = slotLvl
+                    end
+                    nextLvl = MIN_SAFE_BASE + math.min(#visibleOthers, maxOtherSlots) * step
+                else
+                    nextLvl = MIN_SAFE_BASE
+                end
+            else
+                nextLvl = MIN_SAFE_BASE
+            end
+        end
+
+        self._rotatingTouchSeq = (self._rotatingTouchSeq or 0) + 1
+        self._rotatingPopupOrder[rootCtrl] = self._rotatingTouchSeq
+        self._nextPopupDrawLevel = nextLvl
+        baseLevel = nextLvl
+    else
+        self._rotatingPopupOrder[rootCtrl] = nil
+    end
+
+    ApplyPopupTreePreOrder(rootCtrl, tier, baseLevel, step)
+    self._popupBaseLevels[rootCtrl] = baseLevel
+
+    if CT_TOPLEVELCONTROL ~= nil and rootCtrl.GetType and rootCtrl:GetType() == CT_TOPLEVELCONTROL and rootCtrl.BringWindowToTop then
+        if not self:IsHigherPopupOpen(baseLevel, rootCtrl) then
+            rootCtrl:BringWindowToTop()
+        end
     end
 end
 
@@ -304,9 +495,16 @@ function FR:ShowConfirmModal(opts)
     if type(opts.titleColor) == "string" and opts.titleColor ~= "" then
         titleColorHex = opts.titleColor
     elseif type(opts.titleColor) == "table" then
-        local r = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[1]) or 1) * 255 + 0.5)))
-        local g = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[2]) or 0.8) * 255 + 0.5)))
-        local b = math.max(0, math.min(255, math.floor((tonumber(opts.titleColor[3]) or 0) * 255 + 0.5)))
+        local function ClampChan(v, fallback)
+            local n = tonumber(v)
+            if not n or n ~= n or n == math.huge or n == -math.huge then
+                n = fallback
+            end
+            return math.max(0, math.min(255, math.floor(n * 255 + 0.5)))
+        end
+        local r = ClampChan(opts.titleColor[1], 1)
+        local g = ClampChan(opts.titleColor[2], 0.8)
+        local b = ClampChan(opts.titleColor[3], 0)
         titleColorHex = string.format("%02X%02X%02X", r, g, b)
     end
     modal.titleLbl:SetText(ColorText(opts.title or "CONFIRM OPERATION", titleColorHex))
@@ -344,9 +542,11 @@ function FR:ShowConfirmModal(opts)
     end
 
     modal:SetHidden(false)
-    -- Always stack confirm modal above secondary drawers (rotating <=120, bidTemplatesModal=96, bidImportModal=95),
-    -- while remaining on DL_CONTROLS strictly beneath InformationTooltip (DL_OVERLAY).
-    self:ApplyPopupDrawOrder(modal, DT_HIGH, 160)
+    -- Always stack confirm modal above secondary drawers/modals (rotating 1000..4000, bidCopilotBanner=5000,
+    -- welcomeDispatchBar=6000, bumperWindow=7000, raffleMailWindow=8000, motdPushModal=9000,
+    -- navExportModal=10000, bidImportModal=11000, bidTemplatesModal=12000), while remaining on DL_CONTROLS
+    -- strictly beneath DL_TEXT and InformationTooltip (DL_OVERLAY).
+    self:ApplyPopupDrawOrder(modal, DT_HIGH, self.POPUP_DRAW_LEVELS.confirmModal)
 end
 
 --[[ =========================================================================

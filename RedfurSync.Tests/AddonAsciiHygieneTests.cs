@@ -15,8 +15,31 @@ public sealed class AddonAsciiHygieneTests
     {
         "FissalRelay_RaffleData.lua",
         "FissalRelay_KioskCoords3D.lua",
-        "FissalRelay_NavCorridors.lua",
     };
+
+    private static byte[] StripBakedNavCorridorsSection(byte[] data)
+    {
+        const string beginMarker = "-- BEGIN_STATIC_NAV_CORRIDORS";
+        const string endMarker = "-- END_STATIC_NAV_CORRIDORS";
+        string text = Encoding.UTF8.GetString(data);
+        int start = text.IndexOf(beginMarker, StringComparison.Ordinal);
+        if (start < 0) return data;
+        int end = text.IndexOf(endMarker, start, StringComparison.Ordinal);
+        if (end < 0) return data;
+        // Preserve newline count so reported line numbers match the real source file.
+        string skipped = text.Substring(start, end - start);
+        string blanks = new string('\n', skipped.Count(c => c == '\n'));
+        string stripped = text.Substring(0, start) + blanks + text.Substring(end + endMarker.Length);
+        return Encoding.UTF8.GetBytes(stripped);
+    }
+
+    private static byte[] ReadHygieneBytes(string path)
+    {
+        var raw = File.ReadAllBytes(path);
+        return string.Equals(Path.GetFileName(path), "FissalRelay_NavCorridors.lua", StringComparison.OrdinalIgnoreCase)
+            ? StripBakedNavCorridorsSection(raw)
+            : raw;
+    }
 
     private static readonly Regex EllipsisCall = new(
         @"(?:(?<recv>[A-Za-z_][\w\.\[\]""']*)\s*:\s*)?SetWrapMode\(\s*TEXT_WRAP_MODE_ELLIPSIS\s*\)",
@@ -49,12 +72,182 @@ public sealed class AddonAsciiHygieneTests
         var failures = new List<string>();
         foreach (var file in AddonLuaFiles(addonDir!))
         {
-            foreach (var (line, text) in FindNonAsciiInStrings(File.ReadAllBytes(file)))
+            foreach (var (line, text) in FindNonAsciiInStrings(ReadHygieneBytes(file)))
                 failures.Add($"{Path.GetFileName(file)}:{line}: {text}");
         }
 
         Assert.True(failures.Count == 0,
             "Non-ASCII bytes inside Lua string literals (render as tofu in ZoFontGame*):\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void LuaStringLiterals_HaveNoBarePipeLetterMarkup()
+    {
+        var addonDir = FindAddonDirectory();
+        Assert.True(addonDir != null, "Could not locate AddOn/FissalRelay/FissalRelay.txt above " + AppContext.BaseDirectory);
+
+        var failures = new List<string>();
+        foreach (var file in AddonLuaFiles(addonDir!))
+        {
+            foreach (var (line, text) in FindBarePipeLetterInStrings(ReadHygieneBytes(file)))
+                failures.Add($"{Path.GetFileName(file)}:{line}: {text}");
+        }
+
+        Assert.True(failures.Count == 0,
+            "Bare word|<letter> inside Lua string literals (ESO parses |<letter> as markup and swallows text):\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void NavCorridors_HasValidBakedSectionMarkers()
+    {
+        var addonDir = FindAddonDirectory();
+        Assert.True(addonDir != null, "Could not locate AddOn/FissalRelay/FissalRelay.txt above " + AppContext.BaseDirectory);
+
+        string text = File.ReadAllText(Path.Combine(addonDir!, "FissalRelay_NavCorridors.lua"), Encoding.UTF8);
+        const string beginMarker = "-- BEGIN_STATIC_NAV_CORRIDORS";
+        const string endMarker = "-- END_STATIC_NAV_CORRIDORS";
+        var beginMatches = Regex.Matches(text, Regex.Escape(beginMarker));
+        var endMatches = Regex.Matches(text, Regex.Escape(endMarker));
+        Assert.Single(beginMatches);
+        Assert.Single(endMatches);
+        Assert.True(beginMatches[0].Index < endMatches[0].Index,
+            "END_STATIC_NAV_CORRIDORS must appear after BEGIN_STATIC_NAV_CORRIDORS.");
+    }
+
+    private static readonly HashSet<string> VerifiedEsoTextures = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Every entry verified in TextureIt_TexturePaths_101031.lua (normalized leading '/' and lowercase).
+        "/esoui/art/buttons/large_downarrow_up.dds",
+        "/esoui/art/buttons/large_uparrow_up.dds",
+        "/esoui/art/compass/compass_waypoint.dds",
+        "/esoui/art/compass/groupleader.dds",
+        "/esoui/art/currency/currency_eventticket.dds",
+        "/esoui/art/currency/currency_gold.dds",
+        "/esoui/art/icons/servicemappins/servicepin_fence.dds",
+        "/esoui/art/icons/servicemappins/servicepin_guildkiosk.dds",
+        "/esoui/art/icons/servicemappins/servicepin_thievesguild.dds",
+        "/esoui/art/icons/servicetooltipicons/servicetooltipicon_guildkiosk.dds",
+        "/esoui/art/mainmenu/menubar_guilds_up.dds",
+        "/esoui/art/mappins/maprallypoint.dds",
+        "/esoui/art/mappins/ui-worldmapplayerpip.dds",
+        "/esoui/art/miscellaneous/eso_icon_warning.dds",
+        "/esoui/art/miscellaneous/locked_up.dds",
+        "/esoui/art/performance/statusmetermunge.dds",
+    };
+
+    private static readonly Regex DdsPathRegex = new(
+        @"(?i)(?:[/\\]?esoui[/\\][^\s""'|)\],<>]+\.dds|[^\s""'|:()\[\],<>]+\.dds)",
+        RegexOptions.Compiled);
+
+    private static string NormalizeEsoTexturePath(string rawPath)
+    {
+        string normalized = rawPath.Replace('\\', '/').TrimStart('/');
+        return "/" + normalized.ToLowerInvariant();
+    }
+
+    [Fact]
+    public void EsoTexturePaths_AreVerified()
+    {
+        var addonDir = FindAddonDirectory();
+        Assert.True(addonDir != null, "Could not locate AddOn/FissalRelay/FissalRelay.txt above " + AppContext.BaseDirectory);
+
+        var sourceFiles = Directory.EnumerateFiles(addonDir!, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(f => f.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)
+                || f.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        Assert.NotEmpty(sourceFiles);
+
+        var foundPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var failures = new List<string>();
+        foreach (var file in sourceFiles)
+        {
+            var lines = File.ReadAllLines(file, Encoding.UTF8);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                foreach (Match m in DdsPathRegex.Matches(lines[i]))
+                {
+                    string norm = NormalizeEsoTexturePath(m.Value);
+                    foundPaths.Add(norm);
+                    if (!VerifiedEsoTextures.Contains(norm))
+                        failures.Add($"{Path.GetFileName(file)}:{i + 1}: {m.Value} -> {norm}");
+                }
+            }
+        }
+
+        Assert.NotEmpty(foundPaths);
+        Assert.True(failures.Count == 0,
+            "Unverified .dds texture path(s) (missing from TextureIt_TexturePaths_101031.lua allow-list):\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void PipeScanner_FlagsBarePipeTokensButAllowsValidMarkupAndSeparators()
+    {
+        string lua = string.Join("\n", new[]
+        {
+            "local ok1 = \"|cFFD700Gold|r |t20:20:EsoUI/Art/icon.dds|t |H1:item:1|hLink|h\"",
+            "local ok2 = \"post | dealers | caravan | all\"",
+            "local t = { [\"auridon|vulkhel guard\"] = true }",
+            "local ok4 = \"|c%s%s|r\"",
+            "local bad1 = \"Usage: |cFF9900/fr void <@handle|depositId>|r\"",
+            "local bad2 = \"Usage: [post|dealers|caravan|all]\"",
+            "local bad3 = \"Mode: [on|off]\"",
+            "local ok5 = \"pat = '^|c%x%x%x%x%x%x'\"",
+            "local ok6 = \"esc = '[^|]+'\"",
+            "local bad4 = \"pat = '^|c%x%x%x%x%x%x' [on|off]\"",
+            "local bad5 = \"esc = '[^|]+' void|unvoid\"",
+            "local bad6 = \"void|unvoid\"",
+            "local bad7 = [[line1",
+            "line2 foo|bar]]",
+            "local bad8 = \"\\\"a|b\\\"\"",
+            "local ok7 = \"|T20:20:EsoUI/Art/icon.dds|T\"",
+            "local ok8 = \"|cFFD700Hi|rThere\"",
+            "local ok9 = \"%s|rSuffix\"",
+            "local ok10 = \"|H1:item:1|hLink|hText\"",
+            "local bad9 = \"Usage: [new|reset]\"",
+            "local bad10 = \"Mode: [raw|hex]\"",
+            "local bad11 = \"Show [on|next]\"",
+            "local bad12 = \"esc = '%%|bar'\"",
+            "local bad13 = \"|t20:20:broken [on|off] |t20:20:ok.dds|t\"",
+            "local bad14 = \"foo_|bar\"",
+            "local bad15 = \"foo|t123\"",
+            "local bad16 = \"Usage: %s|reset\"",
+            "local bad17 = \"Count: %d|raw\"",
+            "local bad18 = \"|H1:bad [raw|hex]\"",
+            "local bad19 = \"|H1:bad |h [foo|hex]\"",
+            "local bad20 = \" |off\"",
+            "local bad21 = \"[|off]\"",
+            "local bad22 = \"|void\"",
+            "local bad23 = \"|reset\"",
+            "local bad24 = \" |reset\"",
+            "local ok11 = \"|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]\"",
+            "local ok12 = \"|t[%d%.%%]+:[%d%.%%]+:[^|]-|t\"",
+            "local ok13 = \"|H%d+:[^|]-|h(.-)|h\"",
+            "local ok14 = \"|H%d+:[^|]-|h[^|]-|h\"",
+            "local ok15 = \"|H%d+:[^|]-|h\"",
+            "local ok16 = \"|h%d+:[^|]-|h([^|]*)|h\"",
+            "local ok17 = \"|[cC]%x%x%x%x%x%x\"",
+            "local ok18 = \"|[rR]\"",
+            "local ok19 = \"|t\"",
+            "local bad25 = \"|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT] |off\"",
+            "local bad26 = \"|H%d+:[^|]-|h |off\"",
+            "local bad27 = \"|h%d+:[^|]-|h([^|]*)|h |off\"",
+            "local bad28 = \"|t[%d%.%%]+:[%d%.%%]+:[^|]-|t [|off]\"",
+            "local bad29 = \"|cFFD700Ok|r |off\"",
+            "local bad30 = \"|H1:item:1|hLink|h |off\"",
+            "local ok20 = \"|[hH]%d+:[^|]-|[hH]\"",
+            "local bad31 = \"|[hH]%d+:[^|]-|[hH] |off\"",
+            "local bad32 = \"{|off}\"",
+            "local bad33 = \"Done.|off\"",
+            "local bad34 = \"x=|off\"",
+            "local bad35 = \"|c%xbad\"",
+            "local bad36 = [[|off]]",
+            "local bad37 = \"\\\"|off\\\"\"",
+        });
+
+        var hits = FindBarePipeLetterInStrings(Encoding.UTF8.GetBytes(lua)).Select(h => h.Line).ToArray();
+        Assert.Equal(new[] { 5, 6, 7, 10, 11, 12, 13, 15, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 58 }, hits);
     }
 
     [Fact]
@@ -282,6 +475,285 @@ public sealed class AddonAsciiHygieneTests
                 }
             }
 
+            i++;
+        }
+
+        return hits;
+    }
+
+    private static readonly Regex PureHubKeyRegex = new(@"^[a-z' -]+\|[a-z' -]+$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Scans Lua string literals (skipping comments) for bare <c>word|&lt;letter&gt;</c> patterns
+    /// such as <c>[on|off]</c>, <c>&lt;@handle|depositId&gt;</c>, or <c>[post|dealers|caravan|all]</c>,
+    /// while ignoring valid ESO markup (<c>|cRRGGBB</c>, <c>|r</c>, <c>|t...|t</c>, <c>|H...|h...|h</c>,
+    /// <c>||</c>), spaced <c> | </c> separators, Lua patterns, and pure <c>zone|city</c> lookup keys.
+    /// </summary>
+    internal static List<(int Line, string Text)> FindBarePipeLetterInStrings(byte[] data)
+    {
+        var hits = new List<(int, string)>();
+        string text = Encoding.UTF8.GetString(data);
+        int line = 1;
+        int i = 0;
+        int n = text.Length;
+
+        int LongBracketLevel(int pos)
+        {
+            if (pos >= n || text[pos] != '[') return -1;
+            int p = pos + 1;
+            int level = 0;
+            while (p < n && text[p] == '=') { level++; p++; }
+            return p < n && text[p] == '[' ? level : -1;
+        }
+
+        void InspectString(string s, int strLine, bool isBracketKey)
+        {
+            if (!s.Contains('|')) return;
+            if (isBracketKey && PureHubKeyRegex.IsMatch(s)) return;
+            bool inColor = false;
+            int hyperlinkClosesLeft = 0;
+            int p = 0;
+            while (p < s.Length)
+            {
+                int idx = s.IndexOf('|', p);
+                if (idx < 0) break;
+                // Skip Lua-pattern escaped '%|' only for odd runs of '%' (so '%%|bar' is still inspected)
+                int pctCount = 0;
+                for (int k = idx - 1; k >= 0 && s[k] == '%'; k--) pctCount++;
+                if (pctCount % 2 == 1)
+                {
+                    p = idx + 1;
+                    continue;
+                }
+                char next = idx + 1 < s.Length ? s[idx + 1] : '\0';
+                if (next == '|')
+                {
+                    p = idx + 2;
+                    continue;
+                }
+                if (next == 'r' || next == 'R')
+                {
+                    bool hasFollowingLetter = idx + 2 < s.Length && char.IsAsciiLetter(s[idx + 2]);
+                    bool isFormatSuffix = idx >= 2 && s[idx - 2] == '%' && (s[idx - 1] == 's' || s[idx - 1] == 'd')
+                        && !(idx + 2 < s.Length && char.IsAsciiLetterLower(s[idx + 2]));
+                    if (inColor || !hasFollowingLetter || isFormatSuffix)
+                    {
+                        inColor = false;
+                        p = idx + 2;
+                        continue;
+                    }
+                }
+                if (next == 'h')
+                {
+                    string hTail = idx + 2 < s.Length ? s.Substring(idx + 2) : string.Empty;
+                    var hPat = Regex.Match(hTail, @"^%d\+:(?:[^|\r\n]|\[\^\|\]-)*\|h(?:\(\[\^\|\]\*\)|\(\.\-\)|\[\^\|\]-)?\|h");
+                    if (hPat.Success)
+                    {
+                        p = idx + 2 + hPat.Length;
+                        continue;
+                    }
+                    bool hasFollowingLetter = idx + 2 < s.Length && char.IsAsciiLetter(s[idx + 2]);
+                    if (hyperlinkClosesLeft > 0 || !hasFollowingLetter)
+                    {
+                        if (hyperlinkClosesLeft > 0) hyperlinkClosesLeft--;
+                        p = idx + 2;
+                        continue;
+                    }
+                }
+                if (next == '[' && idx + 2 < s.Length)
+                {
+                    string bTail = s.Substring(idx + 1);
+                    if (Regex.IsMatch(bTail, @"^\[cC\]%x%x%x%x%x%x"))
+                    {
+                        inColor = true;
+                        p = idx + 5;
+                        continue;
+                    }
+                    if (Regex.IsMatch(bTail, @"^\[rR\]"))
+                    {
+                        inColor = false;
+                        p = idx + 4;
+                        continue;
+                    }
+                    if (Regex.IsMatch(bTail, @"^\[hH\]%d+:"))
+                    {
+                        p = idx + 5;
+                        continue;
+                    }
+                    var tClassFull = Regex.Match(bTail, @"^\[tT\](?:\[%d%.%%\]\+:\[%d%.%%\]\+:|\d+:\d+:)(?:[^|\r\n]|\[\^\|\]-)*\|\[tT\]");
+                    if (tClassFull.Success)
+                    {
+                        p = idx + 1 + tClassFull.Length;
+                        continue;
+                    }
+                    if (Regex.IsMatch(bTail, @"^\[tT\](?:\[%d%.%%\]\+:\[%d%.%%\]\+:|\d+:\d+:)"))
+                    {
+                        p = idx + 5;
+                        continue;
+                    }
+                }
+                if ((next == 'c' || next == 'C') && idx + 2 < s.Length)
+                {
+                    string tail = s.Substring(idx + 2);
+                    if (Regex.IsMatch(tail, @"^(?:[0-9a-fA-F]{6}|%s|%x%x%x%x%x%x)"))
+                    {
+                        inColor = true;
+                        p = idx + 2;
+                        continue;
+                    }
+                }
+                if (next == 't' || next == 'T')
+                {
+                    if (s.Length == 2 && idx == 0)
+                    {
+                        p = idx + 2;
+                        continue;
+                    }
+                    if (idx + 2 < s.Length)
+                    {
+                        string tail = s.Substring(idx + 2);
+                        var texMatch = Regex.Match(tail, @"^(?:[\d%.]+:[\d%.]+:[^|\r\n]*|%d\+:%d\+:(?:[^|\r\n]|\[\^\|\]-)*|\[%d%.%%\]\+:\[%d%.%%\]\+:(?:[^|\r\n]|\[\^\|\]-)*|\.-)\|[tT]", RegexOptions.IgnoreCase);
+                        if (texMatch.Success)
+                        {
+                            p = idx + 2 + texMatch.Length;
+                            continue;
+                        }
+                        // Allow standalone Lua pattern fragments like "|t%d+:%d+:" or "|t[%d%.%%]+:[%d%.%%]+:" without skipping past unclosed '|'
+                        if (Regex.IsMatch(tail, @"^(?:%d\+:%d\+:|\[%d%.%%\]\+:\[%d%.%%\]\+:)"))
+                        {
+                            p = idx + 2;
+                            continue;
+                        }
+                    }
+                }
+                if (next == 'H' && idx + 2 < s.Length)
+                {
+                    string tail = s.Substring(idx + 2);
+                    if (Regex.IsMatch(tail, @"^(?:\d|%d|\.-)(?:[^|\r\n]|\[\^\|\]-)*\|h.*\|h(?![a-z])"))
+                    {
+                        hyperlinkClosesLeft = 2;
+                        p = idx + 2;
+                        continue;
+                    }
+                    if (Regex.IsMatch(tail, @"^%d\+:(?:[^|\r\n]|\[\^\|\]-)*\|h"))
+                    {
+                        hyperlinkClosesLeft = 1;
+                        p = idx + 2;
+                        continue;
+                    }
+                }
+                if (char.IsAsciiLetter(next))
+                {
+                    bool isLeading = idx == 0;
+                    char prev = isLeading ? '\0' : s[idx - 1];
+                    if (isLeading
+                        || char.IsAsciiLetterOrDigit(prev)
+                        || char.IsWhiteSpace(prev)
+                        || prev == '_' || prev == '@' || prev == '>' || prev == '<'
+                        || prev == ']' || prev == '[' || prev == ')' || prev == '('
+                        || prev == '"' || prev == '\'' || prev == '/' || prev == '-'
+                        || prev == ':' || prev == ',' || prev == ';' || prev == '.'
+                        || prev == '=' || prev == '!' || prev == '?' || prev == '+'
+                        || prev == '*' || prev == '&' || prev == '{' || prev == '}'
+                        || prev == '~' || prev == '#' || prev == '$'
+                        || (prev == '%' && pctCount >= 2))
+                    {
+                        hits.Add((strLine, s.Replace("\n", "\\n").Trim()));
+                        return;
+                    }
+                }
+                p = idx + 2;
+            }
+        }
+
+        bool IsBracketedTableKey(int openPos, int afterClosePos)
+        {
+            int l = openPos - 1;
+            while (l >= 0 && (text[l] == ' ' || text[l] == '\t')) l--;
+            int r = afterClosePos;
+            while (r < n && (text[r] == ' ' || text[r] == '\t')) r++;
+            return l >= 0 && text[l] == '[' && r < n && text[r] == ']';
+        }
+
+        while (i < n)
+        {
+            char ch = text[i];
+            if (ch == '\n') { line++; i++; continue; }
+            if (ch == '-' && i + 1 < n && text[i + 1] == '-')
+            {
+                i += 2;
+                int level = LongBracketLevel(i);
+                if (level >= 0)
+                {
+                    i += level + 2;
+                    while (i < n)
+                    {
+                        if (text[i] == '\n') line++;
+                        if (text[i] == ']')
+                        {
+                            int p = i + 1;
+                            int eq = 0;
+                            while (p < n && text[p] == '=') { eq++; p++; }
+                            if (eq == level && p < n && text[p] == ']') { i = p + 1; break; }
+                        }
+                        i++;
+                    }
+                }
+                else
+                {
+                    while (i < n && text[i] != '\n') i++;
+                }
+                continue;
+            }
+            if (ch == '"' || ch == '\'')
+            {
+                int openPos = i;
+                char quote = ch;
+                int startLine = line;
+                var sb = new StringBuilder();
+                i++;
+                while (i < n && text[i] != quote && text[i] != '\n')
+                {
+                    if (text[i] == '\\' && i + 1 < n)
+                    {
+                        sb.Append(text[i]).Append(text[i + 1]);
+                        if (text[i + 1] == '\n') line++;
+                        i += 2;
+                        continue;
+                    }
+                    sb.Append(text[i]);
+                    i++;
+                }
+                if (i < n && text[i] == quote) i++;
+                InspectString(sb.ToString(), startLine, IsBracketedTableKey(openPos, i));
+                continue;
+            }
+            if (ch == '[')
+            {
+                int level = LongBracketLevel(i);
+                if (level >= 0)
+                {
+                    int openPos = i;
+                    int startLine = line;
+                    var sb = new StringBuilder();
+                    i += level + 2;
+                    while (i < n)
+                    {
+                        if (text[i] == ']')
+                        {
+                            int p = i + 1;
+                            int eq = 0;
+                            while (p < n && text[p] == '=') { eq++; p++; }
+                            if (eq == level && p < n && text[p] == ']') { i = p + 1; break; }
+                        }
+                        if (text[i] == '\n') line++;
+                        sb.Append(text[i]);
+                        i++;
+                    }
+                    InspectString(sb.ToString(), startLine, IsBracketedTableKey(openPos, i));
+                    continue;
+                }
+            }
             i++;
         }
 

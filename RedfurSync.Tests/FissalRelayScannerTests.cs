@@ -1,4 +1,7 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using RedfurSync;
 using Xunit;
 
@@ -372,5 +375,165 @@ FissalRelay_SavedVariables = {
         Assert.True(h1);
         Assert.True(h2);
         Assert.NotEqual(d1, d2);
+    }
+
+    [Fact]
+    public void ComputeNonSalesSyncDigest_DetectsNavCorridorsAndKioskWorldCoordsMutationsWithZeroSales_WhileSalesScannersSkipThem()
+    {
+        using var tempDir = new TemporaryDirectory();
+        string BuildNavLua(string navBody, string coordsBody) => $@"
+FissalRelay_SavedVariables = {{
+    [""Default""] = {{
+        [""@EchoTiger""] = {{
+            [""$AccountWide""] = {{
+                [""sales""] = {{}},
+                [""navCorridors""] = {{
+                    {navBody}
+                }},
+                [""kioskWorldCoords""] = {{
+                    {coordsBody}
+                }},
+            }},
+        }},
+    }},
+}}";
+
+        var emptyFile = tempDir.WriteFile("nav_empty.lua", BuildNavLua("", ""));
+        var nav1File = tempDir.WriteFile("nav_1.lua", BuildNavLua(
+            @"[""auridon|vulkhel guard""] = { [""zoneId""] = 381, [""pts""] = { { 100, 200, 300 } }, [""sales""] = { [""999901""] = { [""price""] = 500, [""timestamp""] = 1797966100 } } },",
+            ""));
+        var nav2File = tempDir.WriteFile("nav_2.lua", BuildNavLua(
+            @"[""auridon|vulkhel guard""] = { [""zoneId""] = 381, [""pts""] = { { 100, 200, 300 }, { 150, 200, 350 } } },",
+            ""));
+        var coords1File = tempDir.WriteFile("coords_1.lua", BuildNavLua(
+            @"[""auridon|vulkhel guard""] = { [""zoneId""] = 381, [""pts""] = { { 100, 200, 300 }, { 150, 200, 350 } } },",
+            @"[""Atazha""] = { [""z""] = 381, [""x""] = 12345, [""y""] = 678, [""w""] = 54321, [""sales""] = { [""999902""] = { [""price""] = 750, [""timestamp""] = 1797966200 } } },"));
+        var coords2File = tempDir.WriteFile("coords_2.lua", BuildNavLua(
+            @"[""auridon|vulkhel guard""] = { [""zoneId""] = 381, [""pts""] = { { 100, 200, 300 }, { 150, 200, 350 } } },",
+            @"[""Atazha""] = { [""z""] = 381, [""x""] = 12399, [""y""] = 678, [""w""] = 54321 },"));
+
+        var ct = TestContext.Current.CancellationToken;
+        var (hEmpty, dEmpty) = FissalRelayScanner.ComputeNonSalesSyncDigest(emptyFile, ct);
+        var (hNav1, dNav1) = FissalRelayScanner.ComputeNonSalesSyncDigest(nav1File, ct);
+        var (hNav2, dNav2) = FissalRelayScanner.ComputeNonSalesSyncDigest(nav2File, ct);
+        var (hCoords1, dCoords1) = FissalRelayScanner.ComputeNonSalesSyncDigest(coords1File, ct);
+        var (hCoords2, dCoords2) = FissalRelayScanner.ComputeNonSalesSyncDigest(coords2File, ct);
+
+        Assert.False(hEmpty);
+        Assert.Equal(string.Empty, dEmpty);
+
+        Assert.True(hNav1);
+        Assert.True(hNav2);
+        Assert.True(hCoords1);
+        Assert.True(hCoords2);
+        Assert.NotEqual(dNav1, dNav2);
+        Assert.NotEqual(dNav2, dCoords1);
+        Assert.NotEqual(dCoords1, dCoords2);
+
+        // ReadSaleIds and ReadSalesByIds must still skip navCorridors and kioskWorldCoords
+        Assert.Empty(FissalRelayScanner.ReadSaleIds(nav1File, cancellationToken: ct));
+        Assert.Empty(FissalRelayScanner.ReadSaleIds(coords1File, cancellationToken: ct));
+        Assert.Empty(FissalRelayScanner.ReadSalesByIds(nav1File, new HashSet<string> { "999901" }, ct));
+        Assert.Empty(FissalRelayScanner.ReadSalesByIds(coords1File, new HashSet<string> { "999902" }, ct));
+    }
+
+    [Fact]
+    public async Task FileWatcherService_UploadsOnNav3DMutationAndEmptyStaffDigestTransition_WithZeroNewSales()
+    {
+        using var tempDir = new TemporaryDirectory();
+        var savedVarsDir = tempDir.CreateDirectory("SavedVariables");
+        var fissalPath = Path.Combine(savedVarsDir, "FissalRelay.lua");
+        var spoolDir = tempDir.CreateDirectory("spool");
+
+        int fullUploads = 0;
+        int knownChecks = 0;
+
+        var uploadHandler = new FakeHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? string.Empty;
+            if (path.EndsWith("/sales/known", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref knownChecks);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"missingSaleIds\":[]}", Encoding.UTF8, "application/json")
+                });
+            }
+            if (path.EndsWith("/files", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref fullUploads);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+
+        var config = new AppConfig
+        {
+            ServerUrl = "https://relay.invalid/upload",
+            DeviceToken = "rfr_fixture_token",
+            DisplayName = "Fixture",
+        };
+        using var uploader = new UploadService(config, uploadHandler, FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+        using var watcher = new FileWatcherService(_ => { }, config, uploader, spoolDir, _ => { });
+
+        static string BuildSavedVars(string navBody, string coordsBody, int speedrunRev) => $@"
+FissalRelay_SavedVariables = {{
+    [""Default""] = {{
+        [""@EchoTiger""] = {{
+            [""$AccountWide""] = {{
+                [""sales""] = {{
+                    [""10001""] = {{ [""timestamp""] = 1797966100, [""guildId""] = 788815, [""price""] = 5000, [""seller""] = ""@EchoTiger"" }},
+                }},
+                [""speedrun""] = {{ [""rev""] = {speedrunRev} }},
+                [""navCorridors""] = {{ {navBody} }},
+                [""kioskWorldCoords""] = {{ {coordsBody} }},
+            }},
+        }},
+    }},
+}}";
+
+        static async Task WaitForJobCountDoneAsync(FileWatcherService svc, int expectedCount)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                var snap = svc.Jobs.ToArray();
+                if (snap.Length == expectedCount && snap.All(j => j.Status == UploadStatus.Done))
+                    return;
+                await Task.Delay(25);
+            }
+            Assert.Fail($"Timed out waiting for {expectedCount} completed jobs.");
+        }
+
+        // 1. Initial sync with navCorridors populated (0 new sales) -> must trigger full upload (#1)
+        File.WriteAllText(fissalPath, BuildSavedVars(@"[""deshaan|mournhold""] = { [""pts""] = { { 1, 2, 3 } } },", "", 1));
+        await watcher.EnqueueFileForTestAsync(fissalPath);
+        await WaitForJobCountDoneAsync(watcher, 1);
+        Assert.Equal(1, Volatile.Read(ref fullUploads));
+
+        // 2. Unchanged navCorridors/coords (only speedrun UI state mutated, 0 new sales) -> incremental shortcut, NO full upload
+        File.WriteAllText(fissalPath, BuildSavedVars(@"[""deshaan|mournhold""] = { [""pts""] = { { 1, 2, 3 } } },", "", 2));
+        await watcher.EnqueueFileForTestAsync(fissalPath);
+        await WaitForJobCountDoneAsync(watcher, 2);
+        Assert.Equal(1, Volatile.Read(ref fullUploads));
+        Assert.True(Volatile.Read(ref knownChecks) >= 2);
+
+        // 3. Mutate kioskWorldCoords on a 0-sale /fr navlearn run -> must trigger full upload (#2)
+        File.WriteAllText(fissalPath, BuildSavedVars(@"[""deshaan|mournhold""] = { [""pts""] = { { 1, 2, 3 } } },", @"[""Atazha""] = { [""z""] = 381, [""x""] = 100, [""y""] = 200, [""w""] = 300 },", 3));
+        await watcher.EnqueueFileForTestAsync(fissalPath);
+        await WaitForJobCountDoneAsync(watcher, 3);
+        Assert.Equal(2, Volatile.Read(ref fullUploads));
+
+        // 4. Clear the last non-sales sections (non-empty -> empty digest transition) -> must trigger full upload (#3)
+        File.WriteAllText(fissalPath, BuildSavedVars("", "", 4));
+        await watcher.EnqueueFileForTestAsync(fissalPath);
+        await WaitForJobCountDoneAsync(watcher, 4);
+        Assert.Equal(3, Volatile.Read(ref fullUploads));
+
+        // 5. Subsequent sync while still empty (only speedrun mutated) -> _lastFissalStaffDigest cleared, NO redundant upload
+        File.WriteAllText(fissalPath, BuildSavedVars("", "", 5));
+        await watcher.EnqueueFileForTestAsync(fissalPath);
+        await WaitForJobCountDoneAsync(watcher, 5);
+        Assert.Equal(3, Volatile.Read(ref fullUploads));
     }
 }

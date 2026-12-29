@@ -41,6 +41,8 @@ local function StripNoteColorCodes(note)
     local s = string.lower(tostring(note))
     s = string.gsub(s, "|c%x%x%x%x%x%x", "")
     s = string.gsub(s, "|r", "")
+    s = string.gsub(s, "|t[%d%.%%]+:[%d%.%%]+:[^|]-|t", " ")
+    s = string.gsub(s, "|h%d+:[^|]-|h([^|]*)|h", "%1")
     return s
 end
 
@@ -514,6 +516,12 @@ function FR:BuildAuditorUI(parent)
         EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditSearchDebounce")
         EVENT_MANAGER:RegisterForUpdate("FissalRelay_AuditSearchDebounce", 150, function()
             EVENT_MANAGER:UnregisterForUpdate("FissalRelay_AuditSearchDebounce")
+            if not self.consoleWindow or (self.consoleWindow.IsHidden and self.consoleWindow:IsHidden()) then
+                return
+            end
+            if self.activeConsoleTab ~= 3 then
+                return
+            end
             self:UpdateAuditorUI()
         end)
     end)
@@ -928,17 +936,17 @@ end
 function FR:SanitizeNote(note)
     if not note or note == "" then return "" end
     local s = tostring(note)
-    -- 1. Strip texture tags: |t...|t
-    s = string.gsub(s, "|t.-|t", "")
-    -- 2. Strip hyperlinks: |H...|h(.-)|h -> %1
-    s = string.gsub(s, "|H.-|h(.-)|h", "%1")
-    -- 3. Strip color codes: |c[0-9a-fA-F]{6} and |r
-    s = string.gsub(s, "|c%x%x%x%x%x%x", "")
-    s = string.gsub(s, "|r", "")
+    -- 1. Strip texture tags: |t<w>:<h>:<path>|t / |T...|T (bounded so plain text between two |t substrings survives)
+    s = string.gsub(s, "|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]", "")
+    -- 2. Strip hyperlinks: |H<type>:...|h(.-)|h -> %1
+    s = string.gsub(s, "|H%d+:[^|]-|h(.-)|h", "%1")
+    -- 3. Strip color codes: |c[0-9a-fA-F]{6} / |C... and |r / |R
+    s = string.gsub(s, "|[cC]%x%x%x%x%x%x", "")
+    s = string.gsub(s, "|[rR]", "")
     -- 4. Strip rogue pipes
     s = string.gsub(s, "|", "")
     -- 5. Flatten multiple whitespaces/newlines to single space
-    s = string.gsub(s, "[\r\n\t]+", " ")
+    s = string.gsub(s, "%s+", " ")
     -- 6. Trim edges
     s = string.gsub(s, "^%s+", "")
     s = string.gsub(s, "%s+$", "")

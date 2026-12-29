@@ -187,13 +187,24 @@ function FR:GetRaffleWeeks(guildKey)
         local seenKeys = {}
         local splits = GetRaffleSplitsSafe(guildKey) or { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
 
+        local function SanitizeFiniteNonNeg(raw, maxVal)
+            local n = tonumber(raw)
+            if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
+                return 0
+            end
+            if maxVal and n > maxVal then
+                return maxVal
+            end
+            return n
+        end
+
         local function ResolveEntrantCount(tbl)
             if not tbl then return 0 end
-            if type(tbl.entrantCount) == "number" then return tbl.entrantCount end
+            if type(tbl.entrantCount) == "number" then return SanitizeFiniteNonNeg(tbl.entrantCount, 1e7) end
             if type(tbl.entrants) == "table" then
                 return NonContiguousCount and NonContiguousCount(tbl.entrants) or 0
             end
-            return tonumber(tbl.entrants) or 0
+            return SanitizeFiniteNonNeg(tbl.entrants, 1e7)
         end
 
         -- 1. Official Sealed Draw Manifest (Authoritative, up to 4 recent sealed weeks synced from Discord bot)
@@ -213,8 +224,8 @@ function FR:GetRaffleWeeks(guildKey)
                 isSynced = true,
                 syncBadge = "|c59E08A[SYNCED OK]|r",
                 syncTooltip = "Sealed and verified with #raffle-announcements on Discord.",
-                pot = off.pot or 0,
-                tickets = off.tickets or 0,
+                pot = SanitizeFiniteNonNeg(off.pot, 1e11),
+                tickets = SanitizeFiniteNonNeg(off.tickets, 1e9),
                 entrants = entCnt,
                 entrantCount = entCnt,
                 entrantsMap = entMap,
@@ -242,12 +253,17 @@ function FR:GetRaffleWeeks(guildKey)
         -- 2. Live Active Cycle (from current bank deposits & metrics)
         local guildId = self.ResolveGuildId and self:ResolveGuildId(guildKey)
         local dateInfo = self.GetRaffleDateInfo and self:GetRaffleDateInfo(guildId)
+        local splitFirst = SanitizeFiniteNonNeg(splits.first, 1)
+        local splitSecond = SanitizeFiniteNonNeg(splits.second, 1)
+        local splitThird = SanitizeFiniteNonNeg(splits.third, 1)
+        local splitGuild = SanitizeFiniteNonNeg(splits.guild, 1)
+
         local liveMetrics = (guildId and self.CalculateRaffleMetrics) and self:CalculateRaffleMetrics(guildId, 7, 1000)
         local curLabel = dateInfo and dateInfo.currentRange or "Active Cycle"
         if not seenKeys[curLabel] then
-            local livePot = liveMetrics and liveMetrics.totalGold or 0
-            local liveTickets = liveMetrics and liveMetrics.totalTickets or 0
-            local liveEntrants = liveMetrics and liveMetrics.entrants or 0
+            local livePot = SanitizeFiniteNonNeg(liveMetrics and liveMetrics.totalGold, 1e11)
+            local liveTickets = SanitizeFiniteNonNeg(liveMetrics and liveMetrics.totalTickets, 1e9)
+            local liveEntrants = SanitizeFiniteNonNeg(liveMetrics and liveMetrics.entrants, 1e7)
             table.insert(weeks, {
                 guildKey = guildKey,
                 guildLabel = ResolveGuildLabel(guildKey),
@@ -262,10 +278,10 @@ function FR:GetRaffleWeeks(guildKey)
                 entrants = liveEntrants,
                 entrantCount = liveEntrants,
                 prizes = {
-                    first = math.floor(livePot * splits.first),
-                    second = math.floor(livePot * splits.second),
-                    third = math.floor(livePot * splits.third),
-                    guild = math.floor(livePot * splits.guild),
+                    first = math.floor(livePot * splitFirst),
+                    second = math.floor(livePot * splitSecond),
+                    third = math.floor(livePot * splitThird),
+                    guild = math.floor(livePot * splitGuild),
                 },
                 winners = {} -- Active cycle not yet drawn
             })
@@ -276,13 +292,19 @@ function FR:GetRaffleWeeks(guildKey)
         local isDebug = self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode
         if (isDebug or self.raffleSourceMode == "local") and RaffleGold and RaffleGold.db and RaffleGold.db.prizes then
             local p = RaffleGold.db.prizes
-            local rgGuild = RaffleGold.db.guild or ""
-            local isPost = string.find(rgGuild, "Post") ~= nil
-            local isDealers = string.find(rgGuild, "Dealer") ~= nil
+            local rgGuild = string.lower(tostring(RaffleGold.db.guild or ""))
+            local isPost = string.find(rgGuild, "post", 1, true) ~= nil
+            local isDealers = string.find(rgGuild, "dealer", 1, true) ~= nil
             local targetMatches = (guildKey == "post" and isPost) or (guildKey == "dealers" and isDealers)
-            if targetMatches and p.amtFrt and p.amtFrt > 0 and p.nameFrt then
+            local amtFrt = SanitizeFiniteNonNeg(p.amtFrt, 1e11)
+            if targetMatches and amtFrt > 0 and type(p.nameFrt) == "string" and p.nameFrt ~= "" then
                 local label = ResolveGuildLabel(guildKey) .. " (Local Roll)"
                 local weekLbl = RaffleGold.db.dateStart and string.format("%s - %s", RaffleGold.db.dateStart, RaffleGold.db.dateEnd or "") or "Local Roll"
+                local localPot = SanitizeFiniteNonNeg(p.tAmt, 1e11)
+                local localTickets = SanitizeFiniteNonNeg(p.eAmt, 1e9)
+                local localEntrants = SanitizeFiniteNonNeg(RaffleGold.db.totalEntries, 1e7)
+                local amtScd = SanitizeFiniteNonNeg(p.amtScd, 1e11)
+                local amtTrd = SanitizeFiniteNonNeg(p.amtTrd, 1e11)
                 local localEntry = {
                     guildKey = guildKey,
                     guildLabel = label,
@@ -292,20 +314,20 @@ function FR:GetRaffleWeeks(guildKey)
                     isSynced = false,
                     syncBadge = "|c00FFCC[LOCAL ROLL]|r",
                     syncTooltip = "Live in-game roll read directly from RaffleGold.db SavedVariables.",
-                    pot = tonumber(p.tAmt) or 0,
-                    tickets = tonumber(p.eAmt) or 0,
-                    entrants = tonumber(RaffleGold.db.totalEntries) or 0,
-                    entrantCount = tonumber(RaffleGold.db.totalEntries) or 0,
+                    pot = localPot,
+                    tickets = localTickets,
+                    entrants = localEntrants,
+                    entrantCount = localEntrants,
                     prizes = {
-                        first = tonumber(p.amtFrt) or 0,
-                        second = tonumber(p.amtScd) or 0,
-                        third = tonumber(p.amtTrd) or 0,
-                        guild = math.floor((tonumber(p.tAmt) or 0) * splits.guild),
+                        first = amtFrt,
+                        second = amtScd,
+                        third = amtTrd,
+                        guild = math.floor(localPot * splitGuild),
                     },
                     winners = {
-                        { place = 1, name = p.nameFrt, ticket = tonumber(p.numFrt) or 0, prize = tonumber(p.amtFrt) or 0 },
-                        { place = 2, name = p.nameScd, ticket = tonumber(p.numScd) or 0, prize = tonumber(p.amtScd) or 0 },
-                        { place = 3, name = p.nameTrd, ticket = tonumber(p.numTrd) or 0, prize = tonumber(p.amtTrd) or 0 },
+                        { place = 1, name = p.nameFrt, ticket = SanitizeFiniteNonNeg(p.numFrt, 1e9), prize = amtFrt },
+                        { place = 2, name = p.nameScd, ticket = SanitizeFiniteNonNeg(p.numScd, 1e9), prize = amtScd },
+                        { place = 3, name = p.nameTrd, ticket = SanitizeFiniteNonNeg(p.numTrd, 1e9), prize = amtTrd },
                     }
                 }
                 if self.raffleSourceMode == "local" then
@@ -331,8 +353,8 @@ function FR:GetRaffleWeeks(guildKey)
                     isSynced = true,
                     syncBadge = "|c59E08A[SYNCED OK]|r",
                     syncTooltip = "Sealed draw synced from Discord relay.",
-                    pot = sv.pot or 0,
-                    tickets = sv.tickets or 0,
+                    pot = SanitizeFiniteNonNeg(sv.pot, 1e11),
+                    tickets = SanitizeFiniteNonNeg(sv.tickets, 1e9),
                     entrants = ResolveEntrantCount(sv),
                     entrantCount = ResolveEntrantCount(sv),
                     entrantsMap = type(sv.entrants) == "table" and sv.entrants or nil,
@@ -358,8 +380,8 @@ function FR:GetRaffleWeeks(guildKey)
                         isSynced = true,
                         syncBadge = "|c00CCFF[ARCHIVE]|r",
                         syncTooltip = "Historical archive stored in SavedVariables.",
-                        pot = hist.pot or 0,
-                        tickets = hist.tickets or 0,
+                        pot = SanitizeFiniteNonNeg(hist.pot, 1e11),
+                        tickets = SanitizeFiniteNonNeg(hist.tickets, 1e9),
                         entrants = ResolveEntrantCount(hist),
                         entrantCount = ResolveEntrantCount(hist),
                         entrantsMap = type(hist.entrants) == "table" and hist.entrants or nil,
@@ -385,8 +407,8 @@ function FR:GetRaffleWeeks(guildKey)
                     isSynced = true,
                     syncBadge = "|c00CCFF[ARCHIVE]|r",
                     syncTooltip = "Archived draw preserved in Fissal Relay ledger.",
-                    pot = def.pot or 0,
-                    tickets = def.tickets or 0,
+                    pot = SanitizeFiniteNonNeg(def.pot, 1e11),
+                    tickets = SanitizeFiniteNonNeg(def.tickets, 1e9),
                     entrants = ResolveEntrantCount(def),
                     entrantCount = ResolveEntrantCount(def),
                     entrantsMap = type(def.entrants) == "table" and def.entrants or nil,
@@ -471,7 +493,8 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
     end
 
     local currentMotD = GetGuildMotD(guildId) or ""
-    local MAX_CHARS = (type(MAX_GUILD_MOTD_LENGTH) == "number" and MAX_GUILD_MOTD_LENGTH > 0) and MAX_GUILD_MOTD_LENGTH or 2048
+    local MAX_CHARS = (type(MAX_GUILD_MOTD_LENGTH) == "number" and MAX_GUILD_MOTD_LENGTH > 0 and MAX_GUILD_MOTD_LENGTH < math.huge)
+        and math.floor(MAX_GUILD_MOTD_LENGTH) or 2048
     local resolved = verifiedResolved
 
     if not (skipConfirm and type(resolved) == "string" and resolved ~= "") then
@@ -536,25 +559,27 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
         end
     end
 
-    local charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
+    local charCount = (zo_strlen and zo_strlen(resolved))
+        or (self.CountUtf8Chars and self:CountUtf8Chars(resolved))
+        or #resolved
     local byteCount = #resolved
 
     if charCount > MAX_CHARS then
-        if utf8 and utf8.offset then
-            local cutAt = utf8.offset(resolved, MAX_CHARS + 1)
-            if cutAt then
-                resolved = string.sub(resolved, 1, cutAt - 1)
-            end
-        elseif self.TruncateUtf8 then
-            resolved = self:TruncateUtf8(resolved, MAX_CHARS)
-        else
-            resolved = string.sub(resolved, 1, MAX_CHARS)
+        local overBy = charCount - MAX_CHARS
+        self.PrintChat(string.format(
+            "|cFF5555Error:|r Resulting MotD for %s exceeds ESO limit (%d / %d chars, +%d over, %d bytes). Push aborted to avoid truncating your live MotD - trim in /fr motd first.",
+            tostring(guildName or "Guild"), charCount, MAX_CHARS, overBy, byteCount
+        ))
+        if self.raffleMailStatusLabel then
+            self.raffleMailStatusLabel:SetText(string.format(
+                "|cFF5555MotD too long (%d / %d chars) - trim in /fr motd|r",
+                charCount, MAX_CHARS
+            ))
         end
-        if self.BalanceEsoColorTags then
-            resolved = self.BalanceEsoColorTags(resolved)
+        if self.PlayFissalSound then
+            self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR)
         end
-        charCount = (zo_strlen and zo_strlen(resolved)) or #resolved
-        byteCount = #resolved
+        return false
     end
 
     -- Idempotency Guard: Compare against live MotD to prevent unneeded writes
@@ -905,7 +930,13 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
         end
     end
 
-    local prize = math.floor(tonumber(winner.prize) or 0)
+    local rawPrize = tonumber(winner.prize)
+    if not rawPrize or rawPrize ~= rawPrize or rawPrize == math.huge or rawPrize == -math.huge or rawPrize > 1e11 then
+        self.PrintChat("|cFF5555[Error]|r Invalid raffle prize amount (must be a finite positive gold value). Aborting auto-fill.")
+        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
+        return
+    end
+    local prize = math.floor(rawPrize)
     if prize <= 0 then
         self.PrintChat("|cFF5555[Error]|r Invalid raffle prize amount (must be > 0g). Aborting auto-fill.")
         if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.GENERAL_ALERT_ERROR) end
@@ -1233,7 +1264,7 @@ function FR:CreateRaffleMailUI()
     win:SetMovable(true)
     win:SetDrawLayer(DL_CONTROLS)
     win:SetDrawTier(DT_HIGH)
-    win:SetDrawLevel(80)
+    win:SetDrawLevel((self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.raffleMailWindow) or 8000)
     win:SetHidden(true)
     if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
 
@@ -1688,7 +1719,7 @@ function FR:CreateRaffleMailUI()
     self.raffleMailResetBtn = resetBtn
 
     if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(win, DT_HIGH, 80)
+        self:ApplyPopupDrawOrder(win, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.raffleMailWindow) or 8000)
     end
     self.raffleMailWindow = win
     UpdateTabs()
@@ -1727,9 +1758,8 @@ function FR:CreateRaffleMailUI()
                 if ShouldAutoShowRaffleMail() then
                     win:SetHidden(false)
                     if self.ApplyPopupDrawOrder then
-                        self:ApplyPopupDrawOrder(win, DT_HIGH, 80)
-                    end
-                    if win.BringWindowToTop then
+                        self:ApplyPopupDrawOrder(win, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.raffleMailWindow) or 8000)
+                    elseif win.BringWindowToTop then
                         win:BringWindowToTop()
                     end
                     self:RefreshRaffleMailUI()
@@ -1993,9 +2023,8 @@ function FR:ToggleRaffleMailUI(show)
             self:ToggleConsole(false)
         end
         if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(self.raffleMailWindow, DT_HIGH, 80)
-        end
-        if self.raffleMailWindow.BringWindowToTop then
+            self:ApplyPopupDrawOrder(self.raffleMailWindow, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.raffleMailWindow) or 8000)
+        elseif self.raffleMailWindow.BringWindowToTop then
             self.raffleMailWindow:BringWindowToTop()
         end
         self:RefreshRaffleMailUI()

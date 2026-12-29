@@ -1094,7 +1094,11 @@ end
 FR.StripVacancyProvenanceTag = StripVacancyProvenanceTag
 
 local function FormatVacancyDurationShort(sec)
-    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    local rawSec = tonumber(sec)
+    if not rawSec or rawSec ~= rawSec or rawSec == math.huge or rawSec == -math.huge or rawSec <= 0 then
+        rawSec = 0
+    end
+    sec = math.floor(rawSec)
     if sec < 60 then return string.format("%ds", sec) end
     if sec < 3600 then return string.format("%dm", math.floor(sec / 60 + 0.5)) end
     local h = math.floor(sec / 3600)
@@ -1934,7 +1938,9 @@ function FR:OnActiveBidsResponse(guildId, result)
             if not exists then
                 local safeKiosk = cleanKioskLower:gsub("[^%w]+", "_"):gsub("^_+", ""):gsub("_+$", ""):sub(1, 32)
                 if safeKiosk == "" then safeKiosk = "kiosk" end
-                local synthId = string.format("active_%d_%d_%s_%d_%d", bidWeekStart, guildId, safeKiosk, math.floor(tonumber(bidAmount) or 0), idx)
+                local rawBidAmt = tonumber(bidAmount)
+                local safeBidAmt = (rawBidAmt and rawBidAmt == rawBidAmt and rawBidAmt > 0 and rawBidAmt <= 1e11) and math.floor(rawBidAmt) or 0
+                local synthId = string.format("active_%d_%d_%s_%d_%d", bidWeekStart, guildId, safeKiosk, safeBidAmt, idx)
                 self.savedVars.staff.bids[synthId] = {
                     id = synthId,
                     timestamp = bidTs,
@@ -3235,17 +3241,20 @@ function FR:InitializeKioskReconEngine()
                 self.savedVars.kiosks[k] = nil
             elseif obs.guildName == "Vacant" and (obs.source == "Guild Finder Sweep" or obs.source == "Guild ID Probe") then
                 -- Repair guild 536021 ("Available Trader Kiosk") previously misflagged as Vacant during sweep
-                obs.guildId = (tonumber(obs.guildId) and tonumber(obs.guildId) > 0) and tonumber(obs.guildId) or 536021
+                local gNum = tonumber(obs.guildId)
+                obs.guildId = (gNum and gNum == gNum and gNum > 0 and gNum < math.huge) and math.floor(gNum) or 536021
                 obs.guildName = self:NormalizeKioskGuildName(obs.guildName, obs.guildId, obs.source)
             elseif k ~= resolved.trader or obs.zone == "Owned Guild Stall" or obs.city == "Guild Ledger" or obs.city ~= resolved.city then
                 -- Upgrade "<Trader> in <City>" or outdated city/spelling to canonical TraderKiosks entry
                 self.savedVars.kiosks[k] = nil
                 local existing = self.savedVars.kiosks[resolved.trader]
                 if not existing or (tonumber(obs.timestamp) or 0) >= (tonumber(existing.timestamp) or 0) then
+                    local gNum = tonumber(obs.guildId)
+                    local cleanGid = (gNum and gNum == gNum and gNum > 0 and gNum < math.huge) and math.floor(gNum) or 0
                     self.savedVars.kiosks[resolved.trader] = {
                         trader = resolved.trader,
-                        guildId = tonumber(obs.guildId) or 0,
-                        guildName = self:NormalizeKioskGuildName(obs.guildName, obs.guildId, obs.source),
+                        guildId = cleanGid,
+                        guildName = self:NormalizeKioskGuildName(obs.guildName, cleanGid, obs.source),
                         zone = resolved.zone,
                         city = resolved.city,
                         x = obs.x or "0.0000",

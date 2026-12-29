@@ -17,6 +17,35 @@ local CANONICAL_GUILD_ALIASES = {
     ["rd"]      = { guildKey = "dealers", guildId = 865409, guildName = "Redfur Dealers",         shortName = "Dealers" },
 }
 
+local FRIENDLY_IKIIA_GUILD_IDS = {
+    [759181] = "I'kiia Home Goods",
+    [610555] = "I'kiia Home Furnishing",
+    [876787] = "I'kiia Home and Hearth",
+}
+
+local REDFUR_DEALERS_ID = 865409
+local REDFUR_POST_ID    = 788815
+local REDFUR_CARAVAN_ID = 822467
+
+local REDFUR_TIER_RANK = {
+    [865409] = 3, -- Dealers (HIGH)
+    [788815] = 2, -- Post (MID)
+    [822467] = 1, -- Caravan (LOW)
+}
+
+local REDFUR_SHORT_BY_ID = {
+    [865409] = "Dealers",
+    [788815] = "Post",
+    [822467] = "Caravan",
+}
+
+local WAR_ROOM_CODE_PRIORITY = {
+    IKIIA_FRIENDLY        = 1,
+    REDFUR_TIER_INVERSION = 2,
+    REDFUR_COLLISION      = 3,
+    TIE_BREAK_TRAP        = 4,
+}
+
 FR.bidPlanGuildFilter = FR.bidPlanGuildFilter or "ALL"
 FR.bidPlanRouteOrder  = FR.bidPlanRouteOrder  or "hub_priority" -- "hub_priority" (default), "strict_priority", or "guild"
 FR.bidTrailList       = FR.bidTrailList       or {}
@@ -42,11 +71,14 @@ function FR:GetCurrentTradeWeekBounds(ts)
 end
 
 local function NormalizeTimestampSec(val)
-    local n = tonumber(val) or 0
+    local n = tonumber(val)
+    if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
+        return 0
+    end
     if n > 100000000000 then
         n = math.floor(n / 1000)
     end
-    return n
+    return math.floor(n)
 end
 
 function FR:ResolveManifestTargetFlipTs(manifest)
@@ -87,7 +119,7 @@ end
 
 local function StripEsoMarkup(s)
     if not s or type(s) ~= "string" then return "" end
-    return (s:gsub("|H%d:.-|h(.-)|h", "%1"):gsub("|t%d+:%d+:[^|]-|t", ""):gsub("|c%x%x%x%x%x%x", ""):gsub("|r", ""))
+    return (s:gsub("|H%d+:[^|]-|h(.-)|h", "%1"):gsub("|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]", ""):gsub("|[cC]%x%x%x%x%x%x", ""):gsub("|[rR]", ""))
 end
 
 local function KioskNamesMatch(a, b)
@@ -154,8 +186,11 @@ function FR:ParseGoldAmount(raw)
 end
 
 function FR:ResolveBidGuildInfo(rawGuild, strict)
+    if type(rawGuild) == "number" and (rawGuild ~= rawGuild or rawGuild == math.huge or rawGuild == -math.huge or rawGuild <= 0 or rawGuild ~= math.floor(rawGuild)) then
+        return nil
+    end
     local numId = tonumber(rawGuild)
-    if numId and numId > 0 then
+    if numId and numId == numId and numId > 0 and numId < math.huge and numId == math.floor(numId) then
         local gName = (GetGuildName and GetGuildName(numId)) or nil
         for _, meta in pairs(CANONICAL_GUILD_ALIASES) do
             if meta.guildId == numId then
@@ -382,6 +417,16 @@ function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStar
     local entryTargetFlip = NormalizeTimestampSec(targetFlipOverride or raw.targetFlipTs)
     if entryTargetFlip <= 0 then entryTargetFlip = curWeekEnd end
 
+    local placedAmount = self:ParseGoldAmount(raw.placedAmount)
+    if placedAmount == nil then
+        local rawPlacedNum = tonumber(raw.placedAmount)
+        if rawPlacedNum and rawPlacedNum == rawPlacedNum and rawPlacedNum ~= math.huge and rawPlacedNum >= 0 then
+            placedAmount = math.floor(rawPlacedNum + 0.5)
+        elseif raw.alreadyPlaced == true then
+            placedAmount = amount
+        end
+    end
+
     local key = self:MakeBidStopKey(gInfo.guildId, trader)
     return {
         key = key,
@@ -400,6 +445,7 @@ function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStar
         notes = CleanStr(raw.notes or raw.note or ""),
         source = raw.source or "manual",
         alreadyPlaced = (raw.alreadyPlaced == true),
+        placedAmount = placedAmount,
         placedBy = CleanStr(raw.placedBy or ""),
         weekStart = entryWeekStart,
         targetFlipTs = entryTargetFlip,
@@ -824,6 +870,432 @@ end
      COLLECTION, LIVE BID DETECTION & ROUTE ORDERING
 ========================================================================= ]]--
 
+local function FormatGoldNum(n)
+    local num = tonumber(n) or 0
+    if num ~= num or num == math.huge or num == -math.huge then num = 0 end
+    if ZO_LocalizeDecimalNumber then
+        return ZO_LocalizeDecimalNumber(math.floor(num))
+    end
+    return tostring(math.floor(num))
+end
+
+local function IsFriendlyIkiiaGuild(guildId, guildName)
+    local gId = tonumber(guildId)
+    if gId and gId == gId and gId > 0 and gId < math.huge and FRIENDLY_IKIIA_GUILD_IDS[math.floor(gId)] then
+        return true
+    end
+    local gLow = string.lower(CleanStr(tostring(guildName or "")))
+    if gLow ~= "" and gLow:match("^i'kiia%f[%A]") then
+        return true
+    end
+    return false
+end
+
+local function BuildCurrentKioskHoldersMap(self)
+    local holders = {}
+    local function IngestTable(tbl, isLocal)
+        if type(tbl) ~= "table" then return end
+        for kName, rec in pairs(tbl) do
+            if type(rec) == "table" then
+                local rawName = CleanStr(rec.trader or kName or "")
+                if rawName ~= "" then
+                    local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawName, rec.city, rec.zone) or nil
+                    local canon = (res and res.matchedDirectory and res.trader) or rawName
+                    local key = string.lower(canon)
+                    local ts = NormalizeTimestampSec(rec.timestamp or rec.updatedAt)
+                    local prev = holders[key]
+                    local shouldUse = (not prev)
+                        or (ts > prev.ts)
+                        or (ts == prev.ts and isLocal and not prev.isLocal)
+                    if shouldUse then
+                        local gId = tonumber(rec.guildId) or 0
+                        if gId ~= gId or gId == math.huge or gId < 0 then gId = 0 else gId = math.floor(gId) end
+                        local gName = CleanStr(tostring(rec.guildName or ""))
+                        local gLow = string.lower(gName)
+                        local isVacant = (rec.isVacant == true) or (rec.isOpen == true)
+                            or (gId == 0 and (gLow == "" or gLow == "none" or gLow == "empty" or gLow == "open"
+                                or gLow == "vacant" or gLow == "unhired" or gLow == "unclaimed"
+                                or gLow == "open spot" or gLow == "none (open spot)"))
+                        holders[key] = {
+                            guildId = isVacant and 0 or gId,
+                            guildName = isVacant and "" or gName,
+                            ts = ts,
+                            isLocal = (isLocal == true),
+                            isVacant = isVacant,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    IngestTable(self.SpreadsheetKiosks or (self.savedVars and self.savedVars.spreadsheetKiosks), false)
+    IngestTable(self.savedVars and self.savedVars.kiosks, true)
+    return holders
+end
+
+local function ResolveEscrowedBidOnKiosk(kioskInfo, isInteractedTrader, liveMatch, localMark, entry)
+    local cExisting = (isInteractedTrader and kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true)
+        and (tonumber(kioskInfo.existingBidAmount) or 0) or 0
+    if cExisting ~= cExisting or cExisting == math.huge or cExisting < 0 then cExisting = 0 end
+    if cExisting > 0 then
+        return math.floor(cExisting)
+    end
+    local liveAmt = (liveMatch and tonumber(liveMatch.amount)) or 0
+    if liveAmt ~= liveAmt or liveAmt == math.huge or liveAmt < 0 then liveAmt = 0 end
+    local localAmt = (type(localMark) == "table" and localMark.simulated ~= true and tonumber(localMark.amount)) or 0
+    if localAmt ~= localAmt or localAmt == math.huge or localAmt < 0 then localAmt = 0 end
+    local manifestAmt = 0
+    if type(entry) == "table" then
+        local mRaw = tonumber(entry.placedAmount)
+        if mRaw and mRaw == mRaw and mRaw ~= math.huge and mRaw > 0 then
+            manifestAmt = mRaw
+        end
+    end
+    return math.floor(math.max(liveAmt, localAmt, manifestAmt))
+end
+
+local function AddWarRoomWarning(row, code, severity, shortTag, message)
+    if not row then return end
+    row.warRoomWarnings = row.warRoomWarnings or {}
+    table.insert(row.warRoomWarnings, {
+        code = code,
+        severity = severity,
+        shortTag = shortTag,
+        message = message,
+    })
+    row.hasWarRoomWarning = true
+    local newPrio = WAR_ROOM_CODE_PRIORITY[code] or 99
+    if not row._warRoomBestPrio or newPrio < row._warRoomBestPrio then
+        row._warRoomBestPrio = newPrio
+        row.warRoomPrimaryTag = shortTag
+        row.warRoomPrimaryCode = code
+        row.warRoomSummary = message
+    end
+    row._warRoomSeenCodes = row._warRoomSeenCodes or {}
+    if not row._warRoomSeenCodes[code] then
+        row._warRoomSeenCodes[code] = true
+        row._warRoomTagList = row._warRoomTagList or {}
+        table.insert(row._warRoomTagList, { prio = newPrio, tag = shortTag })
+        table.sort(row._warRoomTagList, function(a, b) return a.prio < b.prio end)
+        local tags = {}
+        for _, item in ipairs(row._warRoomTagList) do
+            table.insert(tags, item.tag)
+        end
+        row.warRoomBadgeStrip = table.concat(tags, " ")
+    end
+end
+
+local function BuildWarRoomContext(self, bt, liveBids)
+    local ctx = {
+        kioskHolders = BuildCurrentKioskHoldersMap(self),
+        redfurByTrader = {},
+        redfurMaxByGuild = {},
+        redfurInPlan = {},
+        guildStallsByAmount = {},
+        stallMetaByKey = {},
+    }
+
+    local function UpsertStall(gId, trader, amount, firstObservedTs, priority, isOutlaw, isPlanned)
+        gId = tonumber(gId) or 0
+        if gId <= 0 then return end
+        local cleanTrader = CleanStr(trader or "")
+        local traderLow = string.lower(cleanTrader)
+        if traderLow == "" then return end
+        local amt = tonumber(amount) or 0
+        if amt ~= amt or amt == math.huge or amt < 0 then amt = 0 end
+        amt = math.floor(amt)
+
+        local key = self:MakeBidStopKey(gId, cleanTrader)
+        local prev = ctx.stallMetaByKey[key]
+        if not prev then
+            prev = {
+                key = key,
+                guildId = gId,
+                trader = cleanTrader,
+                traderLower = traderLow,
+                amount = amt,
+                firstObservedTs = (firstObservedTs and firstObservedTs > 0) and firstObservedTs or 0,
+                priority = priority,
+                isOutlaw = (isOutlaw == true),
+                isPlanned = (isPlanned == true),
+            }
+            ctx.stallMetaByKey[key] = prev
+        else
+            if amt > prev.amount then prev.amount = amt end
+            if firstObservedTs and firstObservedTs > 0 then
+                if prev.firstObservedTs <= 0 or firstObservedTs < prev.firstObservedTs then
+                    prev.firstObservedTs = firstObservedTs
+                end
+            end
+            if priority ~= nil and (prev.priority == nil or priority < prev.priority) then
+                prev.priority = priority
+            end
+            if isOutlaw == true then prev.isOutlaw = true end
+            if isPlanned == true then prev.isPlanned = true end
+        end
+
+        if REDFUR_TIER_RANK[gId] then
+            if isPlanned then
+                ctx.redfurInPlan[gId] = true
+            end
+            if prev.amount > (ctx.redfurMaxByGuild[gId] or 0) then
+                ctx.redfurMaxByGuild[gId] = prev.amount
+            end
+            ctx.redfurByTrader[traderLow] = ctx.redfurByTrader[traderLow] or {}
+            ctx.redfurByTrader[traderLow][gId] = {
+                guildId = gId,
+                guildShort = REDFUR_SHORT_BY_ID[gId] or tostring(gId),
+                trader = prev.trader,
+                amount = prev.amount,
+            }
+        end
+    end
+
+    if type(liveBids) == "table" then
+        for _, lb in pairs(liveBids) do
+            if type(lb) == "table" and lb.guildId and lb.trader then
+                local dirInfo = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[lb.trader]) or {}
+                UpsertStall(lb.guildId, lb.trader, lb.amount, lb.firstObservedTs or lb.timestamp or 0, nil, dirInfo.isOutlaw == true, false)
+            end
+        end
+    end
+
+    if bt and type(bt.entries) == "table" then
+        for idx, e in ipairs(bt.entries) do
+            if type(e) == "table" then
+                UpsertStall(e.guildId, e.trader, e.amount, 0, tonumber(e.priority) or idx, e.isOutlaw == true, true)
+            end
+        end
+    end
+
+    for _, meta in pairs(ctx.stallMetaByKey) do
+        if meta.amount > 0 then
+            ctx.guildStallsByAmount[meta.guildId] = ctx.guildStallsByAmount[meta.guildId] or {}
+            local bucket = ctx.guildStallsByAmount[meta.guildId][meta.amount]
+            if not bucket then
+                bucket = {}
+                ctx.guildStallsByAmount[meta.guildId][meta.amount] = bucket
+            end
+            table.insert(bucket, meta)
+        end
+    end
+
+    for _, byAmt in pairs(ctx.guildStallsByAmount) do
+        for _, bucket in pairs(byAmt) do
+            if #bucket > 1 then
+                table.sort(bucket, function(a, b)
+                    local ta = (a.firstObservedTs > 0) and a.firstObservedTs or math.huge
+                    local tb = (b.firstObservedTs > 0) and b.firstObservedTs or math.huge
+                    if ta ~= tb then return ta < tb end
+                    return a.traderLower < b.traderLower
+                end)
+            end
+        end
+    end
+
+    return ctx
+end
+
+local function EvaluateRowWarRoomWarnings(row, ctx)
+    if not row or not ctx then return end
+    local traderLow = string.lower(CleanStr(row.trader or ""))
+    if traderLow == "" then return end
+    local gId = tonumber(row.guildId) or 0
+    local meta = ctx.stallMetaByKey[row.key]
+    local effectiveAmt = (meta and meta.amount) or (tonumber(row.amount) or 0)
+    local myFirstTs = (meta and meta.firstObservedTs) or 0
+    row.firstObservedTs = myFirstTs
+
+    -- 1. Friendly I'kiia Shield (non-blocking)
+    local holder = ctx.kioskHolders[traderLow]
+    if holder and not holder.isVacant and holder.guildId ~= gId and IsFriendlyIkiiaGuild(holder.guildId, holder.guildName) then
+        local hName = (holder.guildName ~= "" and holder.guildName) or FRIENDLY_IKIIA_GUILD_IDS[holder.guildId] or "I'kiia"
+        AddWarRoomWarning(
+            row,
+            "IKIIA_FRIENDLY",
+            "danger",
+            "|cFF66CC[I'KIIA]|r",
+            string.format("Friendly Shield: %s holds %s - avoid bidding against I'kiia!", hName, row.trader or "?")
+        )
+    end
+
+    -- 2. Redfur Self-Collision & Tier Inversion (865409 Dealers > 788815 Post > 822467 Caravan)
+    local myRank = REDFUR_TIER_RANK[gId]
+    if myRank then
+        local sameStallInversionWith = {}
+        local stallMap = ctx.redfurByTrader[traderLow]
+        if stallMap then
+            local otherGuilds = {}
+            for oGid, oInfo in pairs(stallMap) do
+                if oGid ~= gId then
+                    table.insert(otherGuilds, oInfo)
+                end
+            end
+            table.sort(otherGuilds, function(a, b)
+                return (REDFUR_TIER_RANK[a.guildId] or 0) > (REDFUR_TIER_RANK[b.guildId] or 0)
+            end)
+            for _, other in ipairs(otherGuilds) do
+                local otherRank = REDFUR_TIER_RANK[other.guildId] or 0
+                local myShort = REDFUR_SHORT_BY_ID[gId] or row.guildShort or "Redfur"
+                if myRank < otherRank and effectiveAmt >= other.amount then
+                    sameStallInversionWith[other.guildId] = true
+                    AddWarRoomWarning(
+                        row,
+                        "REDFUR_TIER_INVERSION",
+                        "danger",
+                        "|cFF5555[TIER!]|r",
+                        string.format("Tier Inversion + Collision: %s (%sg) >= %s (%sg) on %s (Dealers > Post > Caravan)!",
+                            myShort, FormatGoldNum(effectiveAmt), other.guildShort, FormatGoldNum(other.amount), row.trader or "?")
+                    )
+                elseif myRank > otherRank and other.amount >= effectiveAmt then
+                    sameStallInversionWith[other.guildId] = true
+                    AddWarRoomWarning(
+                        row,
+                        "REDFUR_TIER_INVERSION",
+                        "danger",
+                        "|cFF5555[TIER!]|r",
+                        string.format("Tier Inversion + Collision: %s (%sg) >= %s (%sg) on %s (Dealers > Post > Caravan)!",
+                            other.guildShort, FormatGoldNum(other.amount), myShort, FormatGoldNum(effectiveAmt), row.trader or "?")
+                    )
+                else
+                    AddWarRoomWarning(
+                        row,
+                        "REDFUR_COLLISION",
+                        "warn",
+                        "|cFF8833[COLLIDE]|r",
+                        string.format("Redfur Self-Collision: %s (%sg) and %s (%sg) both target %s!",
+                            myShort, FormatGoldNum(effectiveAmt), other.guildShort, FormatGoldNum(other.amount), row.trader or "?")
+                    )
+                end
+            end
+        end
+
+        -- Cross-stall tier inversion (Caravan >= Post top tier, or lower tier >= planned higher tier)
+        if gId == REDFUR_CARAVAN_ID and not sameStallInversionWith[REDFUR_POST_ID] then
+            local postMax = ctx.redfurMaxByGuild[REDFUR_POST_ID] or 0
+            if postMax > 0 and (ctx.redfurInPlan[REDFUR_POST_ID] or postMax > 10000) and effectiveAmt >= postMax then
+                AddWarRoomWarning(
+                    row,
+                    "REDFUR_TIER_INVERSION",
+                    "danger",
+                    "|cFF5555[TIER!]|r",
+                    string.format("Tier Inversion: Caravan (%sg) >= Post top bid (%sg) - Post outranks Caravan!",
+                        FormatGoldNum(effectiveAmt), FormatGoldNum(postMax))
+                )
+            end
+        end
+        if gId == REDFUR_CARAVAN_ID and not sameStallInversionWith[REDFUR_DEALERS_ID] then
+            local dealersMax = ctx.redfurMaxByGuild[REDFUR_DEALERS_ID] or 0
+            if dealersMax > 0 and ctx.redfurInPlan[REDFUR_DEALERS_ID] and effectiveAmt >= dealersMax then
+                AddWarRoomWarning(
+                    row,
+                    "REDFUR_TIER_INVERSION",
+                    "danger",
+                    "|cFF5555[TIER!]|r",
+                    string.format("Tier Inversion: Caravan (%sg) >= Dealers top bid (%sg) - Dealers outranks Caravan!",
+                        FormatGoldNum(effectiveAmt), FormatGoldNum(dealersMax))
+                )
+            end
+        end
+        if gId == REDFUR_POST_ID and not sameStallInversionWith[REDFUR_DEALERS_ID] then
+            local dealersMax = ctx.redfurMaxByGuild[REDFUR_DEALERS_ID] or 0
+            if dealersMax > 0 and ctx.redfurInPlan[REDFUR_DEALERS_ID] and effectiveAmt >= dealersMax then
+                AddWarRoomWarning(
+                    row,
+                    "REDFUR_TIER_INVERSION",
+                    "danger",
+                    "|cFF5555[TIER!]|r",
+                    string.format("Tier Inversion: Post (%sg) >= Dealers top bid (%sg) - Dealers outranks Post!",
+                        FormatGoldNum(effectiveAmt), FormatGoldNum(dealersMax))
+                )
+            end
+        end
+    end
+
+    -- 3. Chronological Tie-Break Trap (exact gold ties across stalls for the same guild)
+    local byAmt = ctx.guildStallsByAmount[gId]
+    local bucket = byAmt and effectiveAmt > 0 and byAmt[effectiveAmt] or nil
+    if bucket and #bucket > 1 then
+        local seenTieKey = {}
+        for _, other in ipairs(bucket) do
+            if other.traderLower ~= traderLow and not seenTieKey[other.traderLower] then
+                seenTieKey[other.traderLower] = true
+                if other.firstObservedTs > 0 and (myFirstTs == 0 or other.firstObservedTs < myFirstTs) then
+                    AddWarRoomWarning(
+                        row,
+                        "TIE_BREAK_TRAP",
+                        "warn",
+                        "|cFFCC33[TIE]|r",
+                        string.format("Tie-Break Trap (%sg): Earlier bid on %s beats %s chronologically - offset gold to protect order!",
+                            FormatGoldNum(effectiveAmt), other.trader, row.trader or "?")
+                    )
+                elseif myFirstTs > 0 and (other.firstObservedTs == 0 or myFirstTs < other.firstObservedTs) then
+                    AddWarRoomWarning(
+                        row,
+                        "TIE_BREAK_TRAP",
+                        "warn",
+                        "|cFFCC33[TIE]|r",
+                        string.format("Tie-Break Trap (%sg): Earlier bid on %s jumps ahead of %s on exact gold ties!",
+                            FormatGoldNum(effectiveAmt), row.trader or "?", other.trader)
+                    )
+                elseif myFirstTs > 0 and other.firstObservedTs > 0 and myFirstTs == other.firstObservedTs then
+                    AddWarRoomWarning(
+                        row,
+                        "TIE_BREAK_TRAP",
+                        "warn",
+                        "|cFFCC33[TIE]|r",
+                        string.format("Chrono Tie (%sg): Exact gold tie with %s - verify tie-break order or offset gold.",
+                            FormatGoldNum(effectiveAmt), other.trader)
+                    )
+                end
+            end
+        end
+    end
+end
+
+local function EvaluateRouteOrderTieBreakTraps(allRows, stats)
+    if type(allRows) ~= "table" or #allRows < 2 then return end
+    for i = 1, #allRows - 1 do
+        local r1 = allRows[i]
+        if r1 and not r1.isPlaced and (r1.firstObservedTs or 0) == 0 and (r1.amount or 0) > 0 then
+            for j = i + 1, #allRows do
+                local r2 = allRows[j]
+                if r2 and not r2.isPlaced and (r2.firstObservedTs or 0) == 0
+                    and r1.guildId == r2.guildId and r1.amount == r2.amount
+                    and string.lower(CleanStr(r1.trader or "")) ~= string.lower(CleanStr(r2.trader or ""))
+                then
+                    local prioInverted = (tonumber(r2.priority) or j) < (tonumber(r1.priority) or i)
+                    local outlawBeforeOverland = (r1.isOutlaw == true) and (r2.isOutlaw ~= true)
+                    if prioInverted or outlawBeforeOverland then
+                        local had1 = r1.hasWarRoomWarning == true
+                        local had2 = r2.hasWarRoomWarning == true
+                        AddWarRoomWarning(
+                            r1,
+                            "TIE_BREAK_TRAP",
+                            "warn",
+                            "|cFFCC33[TIE]|r",
+                            string.format("Tie-Break Order (%sg): Route visits %s before higher-priority %s - offset gold or bid %s first!",
+                                FormatGoldNum(r1.amount), r1.trader or "?", r2.trader or "?", r2.trader or "?")
+                        )
+                        AddWarRoomWarning(
+                            r2,
+                            "TIE_BREAK_TRAP",
+                            "warn",
+                            "|cFFCC33[TIE]|r",
+                            string.format("Tie-Break Order (%sg): Route visits %s earlier - it will win ties over %s unless gold is offset!",
+                                FormatGoldNum(r2.amount), r1.trader or "?", r2.trader or "?")
+                        )
+                        if stats then
+                            if not had1 then stats.warRoomWarningCount = (stats.warRoomWarningCount or 0) + 1 end
+                            if not had2 then stats.warRoomWarningCount = (stats.warRoomWarningCount or 0) + 1 end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 function FR:BuildCurrentWeekLiveBidsLookup()
     local liveMap = {}
     local curWeekStart = self.GetTuesdayTradeWeek and self:GetTuesdayTradeWeek(GetTimeStamp()) or 0
@@ -831,20 +1303,48 @@ function FR:BuildCurrentWeekLiveBidsLookup()
         return liveMap
     end
     for _, b in pairs(self.savedVars.staff.bids) do
-        local ts = tonumber(b.timestamp) or 0
-        if ts >= curWeekStart then
-            local statusStr = string.lower(tostring(b.status or ""))
-            if not string.find(statusStr, "refund", 1, true) then
-                local rawKiosk = CleanStr(b.kioskName or "")
-                local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawKiosk) or nil
-                local canonTrader = (res and res.matchedDirectory and res.trader) or rawKiosk
-                if canonTrader ~= "" and b.guildId then
-                    local key = self:MakeBidStopKey(b.guildId, canonTrader)
-                    liveMap[key] = {
-                        amount = tonumber(b.amount) or 0,
-                        timestamp = ts,
-                        bidder = b.bidder or "Officer",
-                    }
+        if type(b) == "table" then
+            local ts = NormalizeTimestampSec(b.timestamp)
+            if ts >= curWeekStart then
+                local statusStr = string.lower(tostring(b.status or ""))
+                if not string.find(statusStr, "refund", 1, true) then
+                    local rawKiosk = CleanStr(b.kioskName or "")
+                    local res = self.ResolveCanonicalKiosk and self:ResolveCanonicalKiosk(rawKiosk) or nil
+                    local canonTrader = (res and res.matchedDirectory and res.trader) or rawKiosk
+                    local gId = tonumber(b.guildId)
+                    if canonTrader ~= "" and gId and gId == gId and gId > 0 and gId < math.huge then
+                        gId = math.floor(gId)
+                        local rawAmt = tonumber(b.amount)
+                        local amt = (rawAmt and rawAmt == rawAmt and rawAmt > 0 and rawAmt < math.huge) and math.floor(rawAmt) or 0
+                        local bidder = CleanStr(tostring(b.bidder or "Officer"))
+                        if bidder == "" then bidder = "Officer" end
+                        local key = self:MakeBidStopKey(gId, canonTrader)
+                        local prev = liveMap[key]
+                        if not prev then
+                            liveMap[key] = {
+                                guildId = gId,
+                                trader = canonTrader,
+                                amount = amt,
+                                timestamp = ts,
+                                firstObservedTs = ts,
+                                bidder = bidder,
+                            }
+                        else
+                            local firstTs = prev.firstObservedTs or prev.timestamp or 0
+                            if ts > 0 and (firstTs <= 0 or ts < firstTs) then
+                                firstTs = ts
+                            end
+                            local shouldReplace = (amt > prev.amount)
+                                or (amt == prev.amount and ts > prev.timestamp)
+                                or (amt == prev.amount and ts == prev.timestamp and bidder < (prev.bidder or ""))
+                            if shouldReplace then
+                                prev.amount = amt
+                                prev.timestamp = ts
+                                prev.bidder = bidder
+                            end
+                            prev.firstObservedTs = firstTs
+                        end
+                    end
                 end
             end
         end
@@ -960,8 +1460,13 @@ function FR:GetGuildActiveBidCount(guildId, curWeekStart, liveBidsMap, bt)
 
     if bt and type(bt.entries) == "table" then
         for _, e in ipairs(bt.entries) do
-            if e and e.guildId == gId and e.alreadyPlaced == true then
-                AddTrader(e.trader)
+            if e and e.guildId == gId then
+                local mPlacedAmt = tonumber(e.placedAmount)
+                local hasManifestBid = (e.alreadyPlaced == true and (mPlacedAmt == nil or mPlacedAmt > 0))
+                    or (mPlacedAmt ~= nil and mPlacedAmt == mPlacedAmt and mPlacedAmt < math.huge and mPlacedAmt > 0)
+                if hasManifestBid then
+                    AddTrader(e.trader)
+                end
             end
         end
     end
@@ -979,6 +1484,7 @@ function FR:CollectBidTrailData()
     end
 
     local liveBids = self:BuildCurrentWeekLiveBidsLookup()
+    local warRoomCtx = BuildWarRoomContext(self, bt, liveBids)
     local travelCache = self.RefreshTravelCaches and self:RefreshTravelCaches(false) or nil
     local guildFilt = self.bidPlanGuildFilter or "ALL"
     local orderMode = bt.routeOrder or self.bidPlanRouteOrder or "hub_priority"
@@ -1002,6 +1508,7 @@ function FR:CollectBidTrailData()
         capped = 0,
         totalGold = 0,
         remainingGold = 0,
+        warRoomWarningCount = 0,
         byGuild = {},
     }
 
@@ -1015,13 +1522,42 @@ function FR:CollectBidTrailData()
     end
 
     for i, entry in ipairs(bt.entries) do
+        local entryAmt = tonumber(entry.amount) or 0
         local liveMatch = liveBids[entry.key]
+        local liveAmt = (liveMatch and tonumber(liveMatch.amount)) or 0
+        local liveCovers = (liveMatch ~= nil) and (liveAmt >= entryAmt)
+
         local localMark = bt.placedKeys[entry.key]
-        local manifestPlaced = (entry.alreadyPlaced == true)
-        local isPlaced = (liveMatch ~= nil) or (localMark ~= nil) or manifestPlaced
-        local placedSource = liveMatch and ("Live (" .. (liveMatch.bidder or "ESO") .. ")")
-            or (manifestPlaced and ("Placed (" .. ((entry.placedBy ~= "" and entry.placedBy) or "Relay") .. ")")
-            or (localMark and (localMark.simulated and "Dry-Run OK" or (localMark.manual and "Marked Done" or "Co-Pilot OK")) or nil))
+        local localCovers = false
+        if type(localMark) == "table" then
+            if localMark.manual == true then
+                localCovers = true
+            else
+                local localAmt = tonumber(localMark.amount)
+                if localAmt ~= nil and localAmt == localAmt and localAmt ~= math.huge then
+                    localCovers = (localAmt >= entryAmt)
+                else
+                    localCovers = true
+                end
+            end
+        end
+
+        local manifestPlacedAmt = tonumber(entry.placedAmount)
+        if not manifestPlacedAmt or manifestPlacedAmt ~= manifestPlacedAmt or manifestPlacedAmt == math.huge or manifestPlacedAmt < 0 then
+            manifestPlacedAmt = nil
+        end
+        local manifestCovers = (entry.alreadyPlaced == true) and (manifestPlacedAmt == nil or manifestPlacedAmt >= entryAmt)
+
+        local isPlaced = liveCovers or localCovers or manifestCovers
+        local placedSource = nil
+        if liveCovers then
+            placedSource = "Live (" .. (liveMatch.bidder or "ESO") .. ")"
+        elseif manifestCovers then
+            placedSource = "Placed (" .. ((entry.placedBy ~= "" and entry.placedBy) or "Relay") .. ")"
+        elseif localCovers then
+            placedSource = localMark.simulated and "Dry-Run OK"
+                or (localMark.manual and "Marked Done" or "Co-Pilot OK")
+        end
 
         local hubSpec = {
             hubKey = entry.hubKey,
@@ -1053,8 +1589,21 @@ function FR:CollectBidTrailData()
             activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
             capMeta.activeBids = activeBids
         end
+        local traderLow = string.lower(CleanStr(entry.trader or ""))
+        local inKnownTraders = (traderLow ~= "" and capMeta.knownTraders and capMeta.knownTraders[traderLow] == true) or false
+        local isLiveRaise = (liveMatch ~= nil) and (liveAmt > 0) and (liveAmt < entryAmt)
+        local isManifestRaise = (not isPlaced) and (manifestPlacedAmt ~= nil and manifestPlacedAmt > 0 and manifestPlacedAmt < entryAmt)
         local isBidRaise = (existingBidIsOnThisKiosk == true)
+            or isLiveRaise
+            or isManifestRaise
+            or ((not isPlaced) and inKnownTraders)
         local isGuildCapped = (not isPlaced) and (activeBids >= maxBids) and (not isBidRaise)
+
+        local escrowedBidAmount = ResolveEscrowedBidOnKiosk(kioskInfo, isInteractedTrader, liveMatch, localMark, entry)
+        local requiredBankGold = (isBidRaise and escrowedBidAmount > 0)
+            and math.max(0, entryAmt - escrowedBidAmount)
+            or entryAmt
+        local displayExistingBid = (escrowedBidAmount > 0) and escrowedBidAmount or existingBidAmount
 
         local row = {
             key = entry.key,
@@ -1069,37 +1618,51 @@ function FR:CollectBidTrailData()
             zoneDisplay = hubSpec.zoneDisplay,
             hubKey = entry.hubKey,
             isOutlaw = entry.isOutlaw == true,
-            amount = tonumber(entry.amount) or 0,
+            amount = entryAmt,
             priority = tonumber(entry.priority) or i,
             notes = entry.notes or "",
             source = entry.source or "manual",
             isPlaced = isPlaced,
+            isBidRaise = isBidRaise,
             isGuildCapped = isGuildCapped,
             guildActiveBids = activeBids,
             guildMaxBids = maxBids,
-            isLiveConfirmed = (liveMatch ~= nil),
+            isLiveConfirmed = liveCovers,
             placedSource = placedSource,
             liveAmount = liveMatch and liveMatch.amount or nil,
+            firstObservedTs = liveMatch and liveMatch.firstObservedTs or 0,
+            escrowedBidAmount = escrowedBidAmount,
+            requiredBankGold = requiredBankGold,
             teleport = primaryTp,
             altMethods = altMethods,
             bankGold = bankGold,
-            existingBidAmount = existingBidAmount,
+            existingBidAmount = displayExistingBid,
             existingBidKioskName = existingBidKioskName,
             existingBidIsOnThisKiosk = existingBidIsOnThisKiosk,
             hasBidPerm = hasPerm,
             candidates = hubSpec.candidates,
             bidEntry = entry,
+            warRoomWarnings = {},
+            hasWarRoomWarning = false,
+            warRoomPrimaryTag = nil,
+            warRoomBadgeStrip = nil,
+            warRoomSummary = nil,
         }
+
+        EvaluateRowWarRoomWarnings(row, warRoomCtx)
 
         stats.total = stats.total + 1
         stats.totalGold = stats.totalGold + row.amount
+        if row.hasWarRoomWarning then
+            stats.warRoomWarningCount = stats.warRoomWarningCount + 1
+        end
         if isPlaced then
             stats.placed = stats.placed + 1
         elseif isGuildCapped then
             stats.capped = stats.capped + 1
         else
             stats.remaining = stats.remaining + 1
-            stats.remainingGold = stats.remainingGold + row.amount
+            stats.remainingGold = stats.remainingGold + row.requiredBankGold
         end
 
         if not stats.byGuild[row.guildId] then
@@ -1129,7 +1692,7 @@ function FR:CollectBidTrailData()
         elseif isGuildCapped then
             gs.capped = gs.capped + 1
         else
-            gs.remainingGold = gs.remainingGold + row.amount
+            gs.remainingGold = gs.remainingGold + row.requiredBankGold
         end
 
         if guildFilt == "ALL" or row.guildId == guildFilt then
@@ -1203,6 +1766,8 @@ function FR:CollectBidTrailData()
         r.routeRank = idx
     end
 
+    EvaluateRouteOrderTieBreakTraps(allRows, stats)
+
     self.bidTrailList = allRows
     self.bidTrailStats = stats
     return allRows
@@ -1267,12 +1832,65 @@ function FR:PortToBidStop(stopRow, chosenMethod)
         self.PrintChat("Bid Trail: All planned bids are complete! No remaining stops.")
         return false
     end
+
+    local prevTargetKey = self._bidTrailTargetKey
+    local prevNavActive = self._bidNavigatorActive
+    local prevWayfinderMode = self.wayfinderMode
+    local prevHudEnabled = self._speedrunHudEnabled
+    local settings = self.savedVars and self.savedVars.settings
+    local prevShowHud = settings and settings.showHud
+    local prevShowHudConfigured = settings and settings.showHudConfigured
+    local prevHudCollapsed = settings and settings.hudCollapsed
+
+    self._bidPortSeq = (self._bidPortSeq or 0) + 1
+    local portSeq = self._bidPortSeq
+    local rolledBack = false
+    local modeApplied = false
+
+    local function RollbackWayfinderState()
+        if rolledBack or self._bidPortSeq ~= portSeq then
+            return
+        end
+        rolledBack = true
+        self._bidTrailTargetKey = prevTargetKey
+        self._bidNavigatorActive = prevNavActive
+        self._speedrunHudEnabled = prevHudEnabled
+        self.wayfinderMode = prevWayfinderMode
+        if modeApplied then
+            if settings then
+                settings.showHud = prevShowHud
+                settings.showHudConfigured = prevShowHudConfigured
+                settings.hudCollapsed = prevHudCollapsed
+            end
+            if self.SetWayfinderMode then
+                self:SetWayfinderMode(prevWayfinderMode or "status", false)
+                if prevWayfinderMode == nil then
+                    self.wayfinderMode = nil
+                end
+            elseif self.UpdateWayfinderHUD then
+                self:UpdateWayfinderHUD(true)
+            end
+        end
+    end
+
     self._bidTrailTargetKey = stopRow.key
     self._bidNavigatorActive = true
     self.wayfinderMode = "bidtrail"
-    local ok = self:ExecuteHubTeleport(stopRow, chosenMethod)
+
+    local ok = self:ExecuteHubTeleport(stopRow, chosenMethod, {
+        onAbort = function(reason)
+            RollbackWayfinderState(reason)
+        end,
+    })
     if ok then
-        self:SetWayfinderMode("bidtrail", true)
+        if not rolledBack and self._bidPortSeq == portSeq then
+            modeApplied = true
+            if self.SetWayfinderMode then
+                self:SetWayfinderMode("bidtrail", true)
+            end
+        end
+    else
+        RollbackWayfinderState("sync_failed")
     end
     return ok
 end
@@ -1435,13 +2053,6 @@ function FR:CreateBidCopilotBanner()
     ban:SetClampedToScreen(true)
     ban:SetMouseEnabled(true)
     ban:SetMovable(true)
-    if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(ban, DT_HIGH, 90)
-    else
-        if ban.SetDrawTier and DT_HIGH then ban:SetDrawTier(DT_HIGH) end
-        if ban.SetDrawLayer and DL_CONTROLS then ban:SetDrawLayer(DL_CONTROLS) end
-        if ban.SetDrawLevel then ban:SetDrawLevel(90) end
-    end
     ban:SetHidden(true)
 
     local bg = wm:CreateControl("$(parent)_Bg", ban, CT_BACKDROP)
@@ -1513,6 +2124,14 @@ function FR:CreateBidCopilotBanner()
         end
     end)
     ban.actionBtn = actionBtn
+
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(ban, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bidCopilotBanner) or 5000)
+    else
+        if ban.SetDrawTier and DT_HIGH then ban:SetDrawTier(DT_HIGH) end
+        if ban.SetDrawLayer and DL_CONTROLS then ban:SetDrawLayer(DL_CONTROLS) end
+        if ban.SetDrawLevel then ban:SetDrawLevel(5000) end
+    end
 
     self.bidCopilotBanner = ban
 end
@@ -1599,20 +2218,38 @@ function FR:SubmitPlannedGuildKioskBid(stop)
         self.PrintChat("|cFF5555Cannot bid: Guild ID could not be resolved.|r")
         return false
     end
+    local bidAmt = tonumber(stop.amount)
+    if not bidAmt or bidAmt ~= bidAmt or bidAmt == math.huge or bidAmt == -math.huge or bidAmt < 100 or bidAmt > 1e11 then
+        self.PrintChat("|cFF5555Cannot bid: Invalid bid amount.|r")
+        return false
+    end
+    bidAmt = math.floor(bidAmt)
+    stop.amount = bidAmt
     if DoesPlayerHaveGuildPermission and not DoesPlayerHaveGuildPermission(stop.guildId, GUILD_PERMISSION_GUILD_KIOSK_BID) then
         self.PrintChat(string.format("|cFF5555Permission Denied:|r You do not have kiosk bidding permission in %s.", stop.guildName))
         return false
     end
 
     local kioskInfo = self:GetVerifiedGuildKioskInfo(stop.guildId)
-    local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or (stop.existingBidIsOnThisKiosk == true)
     local bt, curWeekStart = self:EnsureBidTrailState()
     local liveBids = self:BuildCurrentWeekLiveBidsLookup()
-    local activeBids, maxBids = self:GetGuildActiveBidCount(stop.guildId, curWeekStart, liveBids, bt)
+    local activeBids, maxBids, knownTraders = self:GetGuildActiveBidCount(stop.guildId, curWeekStart, liveBids, bt)
     if kioskInfo and kioskInfo.weeklyBidsMade ~= nil then
         activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
     end
-    if activeBids >= maxBids and not existingBidIsOnThisKiosk then
+    local stopKey = stop.key or self:MakeBidStopKey(stop.guildId, stop.trader)
+    local liveMatch = liveBids[stopKey]
+    local liveAmt = (liveMatch and tonumber(liveMatch.amount)) or 0
+    local traderLow = string.lower(CleanStr(stop.trader or ""))
+    local inKnownTraders = (traderLow ~= "" and knownTraders and knownTraders[traderLow] == true) or false
+    local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true)
+        or (stop.existingBidIsOnThisKiosk == true)
+    local isBidRaise = existingBidIsOnThisKiosk
+        or (stop.isBidRaise == true)
+        or (liveAmt > 0 and liveAmt < bidAmt)
+        or inKnownTraders
+
+    if activeBids >= maxBids and not isBidRaise then
         self:RecordLiveWeeklyBidsMade(stop.guildId, maxBids, true)
         self.PrintChat(string.format("|cFF5555Guild Full (%d/%d):|r %s has already reached ESO's weekly bid cap - skipping %s!",
             activeBids, maxBids, stop.guildName, stop.trader))
@@ -1624,10 +2261,30 @@ function FR:SubmitPlannedGuildKioskBid(stop)
         return false
     end
 
+    local localMark = (bt and bt.placedKeys and stopKey) and bt.placedKeys[stopKey] or nil
+    local escrowedOnThisKiosk = ResolveEscrowedBidOnKiosk(kioskInfo, true, liveMatch, localMark, stop.bidEntry)
+    if escrowedOnThisKiosk <= 0 and isBidRaise then
+        local stopEscrow = tonumber(stop.escrowedBidAmount) or 0
+        if stopEscrow > 0 then
+            escrowedOnThisKiosk = math.floor(stopEscrow)
+        elseif stop.existingBidIsOnThisKiosk == true and (tonumber(stop.existingBidAmount) or 0) > 0 then
+            escrowedOnThisKiosk = math.floor(tonumber(stop.existingBidAmount))
+        end
+    end
+    local requiredBankGold = (isBidRaise and escrowedOnThisKiosk > 0)
+        and math.max(0, bidAmt - escrowedOnThisKiosk)
+        or bidAmt
+
     local bankGold = (kioskInfo and kioskInfo.bankGold) or self:GetVerifiedGuildBankGold(stop.guildId)
-    if bankGold ~= nil and bankGold < stop.amount then
-        self.PrintChat(string.format("|cFF5555Insufficient Guild Bank Gold:|r %s has %sg, need %sg for %s!",
-            stop.guildName, ZO_LocalizeDecimalNumber(bankGold), ZO_LocalizeDecimalNumber(stop.amount), stop.trader))
+    if bankGold ~= nil and bankGold < requiredBankGold then
+        if isBidRaise and escrowedOnThisKiosk > 0 then
+            self.PrintChat(string.format("|cFF5555Insufficient Guild Bank Gold:|r %s has %sg, need %sg delta (raise %sg -> %sg) for %s!",
+                stop.guildName, ZO_LocalizeDecimalNumber(bankGold), ZO_LocalizeDecimalNumber(requiredBankGold),
+                ZO_LocalizeDecimalNumber(escrowedOnThisKiosk), ZO_LocalizeDecimalNumber(bidAmt), stop.trader))
+        else
+            self.PrintChat(string.format("|cFF5555Insufficient Guild Bank Gold:|r %s has %sg, need %sg for %s!",
+                stop.guildName, ZO_LocalizeDecimalNumber(bankGold), ZO_LocalizeDecimalNumber(bidAmt), stop.trader))
+        end
         return false
     end
 
@@ -1636,24 +2293,27 @@ function FR:SubmitPlannedGuildKioskBid(stop)
         return false
     end
 
-    self._bidSubmitInFlight = {
+    local inFlightReq = {
         stop = stop,
         submittedAt = GetTimeStamp(),
-        wasRaise = existingBidIsOnThisKiosk,
+        wasRaise = isBidRaise,
     }
+    self._bidSubmitInFlight = inFlightReq
     self.PrintChat(string.format("|cFFD700Submitting Bid:|r |cFFFFFF%s|r -> |cFFD700%sg|r on |c00FFCC%s|r...",
         stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), stop.trader))
 
     local ok, err = pcall(GuildKioskBid, stop.guildId, stop.amount)
     if not ok then
-        self._bidSubmitInFlight = nil
+        if self._bidSubmitInFlight == inFlightReq then
+            self._bidSubmitInFlight = nil
+        end
         self.PrintChat("|cFF5555Bid submission error:|r " .. tostring(err))
         return false
     end
 
-    -- Safety timeout to release in-flight lock if ESO swallows result event
+    -- Safety timeout to release only this request's in-flight lock if ESO swallows result event
     zo_callLater(function()
-        if self._bidSubmitInFlight and self._bidSubmitInFlight.stop and self._bidSubmitInFlight.stop.key == stop.key then
+        if self._bidSubmitInFlight == inFlightReq then
             self._bidSubmitInFlight = nil
         end
     end, 6000)
@@ -1756,28 +2416,47 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         ban._activeStop = stop
         local kioskInfo = isBidWindowOpen and self:GetVerifiedGuildKioskInfo(stop.guildId) or nil
         local liveBankGold = (kioskInfo and kioskInfo.bankGold) or stop.bankGold
-        local existingBidAmount = (kioskInfo and kioskInfo.existingBidAmount) or stop.existingBidAmount or 0
+        local cExistingAmt = (kioskInfo and tonumber(kioskInfo.existingBidAmount)) or 0
         local existingBidKioskName = (kioskInfo and kioskInfo.existingBidKioskName) or stop.existingBidKioskName or ""
         local existingBidIsOnThisKiosk = (kioskInfo and kioskInfo.existingBidIsOnThisKiosk == true) or (stop.existingBidIsOnThisKiosk == true)
+        local isBidRaise = existingBidIsOnThisKiosk or (stop.isBidRaise == true)
+        local escrowedOnThisKiosk = 0
+        if existingBidIsOnThisKiosk and cExistingAmt > 0 then
+            escrowedOnThisKiosk = math.floor(cExistingAmt)
+        elseif isBidRaise then
+            escrowedOnThisKiosk = math.floor(math.max(tonumber(stop.escrowedBidAmount) or 0, tonumber(stop.liveAmount) or 0))
+        end
+        local existingBidAmount = (escrowedOnThisKiosk > 0) and escrowedOnThisKiosk
+            or ((cExistingAmt > 0) and math.floor(cExistingAmt) or (tonumber(stop.existingBidAmount) or 0))
         local hasExistingBid = (existingBidAmount > 0)
+        local requiredBankGold = (isBidRaise and escrowedOnThisKiosk > 0)
+            and math.max(0, (stop.amount or 0) - escrowedOnThisKiosk)
+            or (stop.amount or 0)
 
         local activeBids = tonumber(stop.guildActiveBids) or 0
         local maxBids = tonumber(stop.guildMaxBids) or self:GetMaxGuildKioskBids()
         if kioskInfo and kioskInfo.weeklyBidsMade ~= nil then
             activeBids = math.max(activeBids, tonumber(kioskInfo.weeklyBidsMade) or 0)
         end
-        local isCappedNow = (activeBids >= maxBids) and (not existingBidIsOnThisKiosk)
+        local isCappedNow = (activeBids >= maxBids) and (not isBidRaise)
 
         local bankTxt = liveBankGold and (ZO_LocalizeDecimalNumber(liveBankGold) .. "g") or "--"
-        local lowFunds = (liveBankGold ~= nil and liveBankGold < stop.amount)
+        local lowFunds = (liveBankGold ~= nil and liveBankGold < requiredBankGold)
         local extraTxt = (#matches > 1) and string.format(" (+%d more guild here)", #matches - 1) or ""
+        local hasWarWarn = (stop.hasWarRoomWarning == true)
+        local warTagPrefix = (hasWarWarn and stop.warRoomPrimaryTag) and (stop.warRoomPrimaryTag .. " ") or ""
+        local warNoteLine = (hasWarWarn and stop.warRoomSummary and stop.warRoomSummary ~= "")
+            and ("|cFFAA33[!] " .. stop.warRoomSummary .. "|r")
+            or nil
 
         if isDryRun then
             ban.bg:SetEdgeColor(0.0, 0.90, 0.95, 1.0)
-            ban.titleLbl:SetText(string.format("|c00FFCC[OK] EXACT MATCH [DRY-RUN 0g]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+            ban.titleLbl:SetText(string.format("%s|c00FFCC[OK] EXACT MATCH [DRY-RUN 0g]:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
             ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Bank: %s",
                 stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-            ban.subLbl:SetText("|c88CCDDPractice mode active (0g spent). Click Simulate Bid to test trail & auto-port!|r")
+            ban.subLbl:SetText(warNoteLine
+                and (warNoteLine .. "\n|c88CCDDPractice mode active (0g spent). Click Simulate Bid to test!|r")
+                or "|c88CCDDPractice mode active (0g spent). Click Simulate Bid to test trail & auto-port!|r")
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
             ban.actionBtn:SetText("Simulate Bid OK")
@@ -1790,9 +2469,20 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         elseif lowFunds or not stop.hasBidPerm then
             ban.bg:SetEdgeColor(1.0, 0.30, 0.25, 1.0)
             ban.titleLbl:SetText(string.format("|cFF5555[!] BID GUARD BLOCKED:|r |cFFFFFF%s|r (%s)", stop.trader, stop.city))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  |  Planned Bid: |cFFD700%sg|r  |  Bank: |cFF5555%s|r",
-                stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-            ban.subLbl:SetText(lowFunds and "|cFF7777Insufficient guild bank gold for planned bid!|r" or "|cFF7777Missing guild kiosk bid permission!|r")
+            if isBidRaise and escrowedOnThisKiosk > 0 then
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  |  Raise: |cFFD700%sg|r (Delta: |cFFD700%sg|r)  |  Bank: |cFF5555%s|r",
+                    stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(requiredBankGold), bankTxt))
+            else
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r  |  Planned Bid: |cFFD700%sg|r  |  Bank: |cFF5555%s|r",
+                    stop.guildName, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+            end
+            local blockReason = lowFunds
+                and ((isBidRaise and escrowedOnThisKiosk > 0)
+                    and string.format("|cFF7777Need %sg delta (raise %sg -> %sg) from guild bank!|r",
+                        ZO_LocalizeDecimalNumber(requiredBankGold), ZO_LocalizeDecimalNumber(escrowedOnThisKiosk), ZO_LocalizeDecimalNumber(stop.amount))
+                    or "|cFF7777Insufficient guild bank gold for planned bid!|r")
+                or "|cFF7777Missing guild kiosk bid permission!|r"
+            ban.subLbl:SetText(blockReason)
             ban.actionBtn:SetHidden(true)
         elseif isBidWindowOpen then
             -- Never auto-submit GuildKioskBid without a direct user hardware click:
@@ -1805,32 +2495,67 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             if not nativeSynced then
                 local selNote = (selName and selName ~= "") and (" (" .. selName .. ")") or ""
                 ban.bg:SetEdgeColor(1.0, 0.35, 0.18, 1.0)
-                ban.titleLbl:SetText(string.format("|cFF6633[!] NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r  |  Native UI%s NOT prefilled!",
-                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), selNote))
-                ban.subLbl:SetText("|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) - do NOT press native Confirm!|r")
+                ban.titleLbl:SetText(string.format("%s|cFF6633[!] NATIVE DROPDOWN MISMATCH:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+                local deltaNote = (isBidRaise and escrowedOnThisKiosk > 0)
+                    and string.format(" (Delta: |c59E08A%sg|r)", ZO_LocalizeDecimalNumber(requiredBankGold))
+                    or ""
+                ban.detailLbl:SetText(string.format("Target: |c00FFCC%s|r (%d/%d) -> |cFFD700%sg|r%s  |  Native UI%s NOT prefilled!",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), deltaNote, selNote))
+                ban.subLbl:SetText(warNoteLine
+                    and (warNoteLine .. "\n|cFF8866Click Fissal [Bid] ONLY (targets exact Guild ID) - NOT native Confirm!|r")
+                    or "|cFF8866Click Fissal [Bid] button ONLY (targets exact Guild ID) - do NOT press native Confirm!|r")
             elseif hasExistingBid then
                 local existingLoc = (existingBidKioskName ~= "") and (" on " .. existingBidKioskName) or ""
                 ban.bg:SetEdgeColor(1.0, 0.72, 0.12, 1.0)
-                ban.titleLbl:SetText(string.format("|cFFBB22[!] EXISTING BID (%sg):|r |cFFFFFF%s|r (%s)%s",
-                    ZO_LocalizeDecimalNumber(existingBidAmount), stop.trader, stop.city, extraTxt))
-                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Existing: |cFFAA22%sg%s|r  |  Bank: %s",
-                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
-                ban.subLbl:SetText("|cFFBB33Notice: Guild already has an existing bid! Click Fissal [Bid] button only to raise/overwrite.|r")
+                ban.titleLbl:SetText(string.format("%s|cFFBB22[!] EXISTING BID (%sg):|r |cFFFFFF%s|r (%s)%s",
+                    warTagPrefix, ZO_LocalizeDecimalNumber(existingBidAmount), stop.trader, stop.city, extraTxt))
+                if isBidRaise and escrowedOnThisKiosk > 0 then
+                    ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Raise: |cFFD700%sg|r (Delta: |c59E08A%sg|r)  |  Bank: %s",
+                        stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(requiredBankGold), bankTxt))
+                else
+                    ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned: |cFFD700%sg|r  |  Existing: |cFFAA22%sg%s|r  |  Bank: %s",
+                        stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
+                end
+                ban.subLbl:SetText(warNoteLine
+                    and (warNoteLine .. "\n|cFFBB33Notice: Existing bid active - click [Bid] only to raise/overwrite.|r")
+                    or "|cFFBB33Notice: Guild already has an existing bid! Click Fissal [Bid] button only to raise/overwrite.|r")
             else
-                ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
-                ban.titleLbl:SetText(string.format("|c59E08A[OK] EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
+                if hasWarWarn then
+                    if stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
+                        ban.bg:SetEdgeColor(1.0, 0.35, 0.75, 1.0)
+                    else
+                        ban.bg:SetEdgeColor(1.0, 0.62, 0.14, 1.0)
+                    end
+                else
+                    ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
+                end
+                ban.titleLbl:SetText(string.format("%s|c59E08A[OK] EXACT TRADER MATCH [1-CLICK]:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
                 ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Bid: |cFFD700%sg|r  |  Bank: |c59E08A%s|r",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-                ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
+                if warNoteLine then
+                    ban.subLbl:SetText(warNoteLine .. "\n|cFFD7001-Click Co-Pilot Armed (non-blocking):|r Click [Bid] to proceed.")
+                else
+                    ban.subLbl:SetText("|cFFD7001-Click Co-Pilot Armed:|r Click [Bid] button (or native Confirm) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
+                end
             end
         else
             -- In NPC chatter before clicking "Bid on Trader"
-            ban.bg:SetEdgeColor(0.95, 0.72, 0.16, 1.0)
-            ban.titleLbl:SetText(string.format("|c59E08A[OK] MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", stop.trader, stop.city, extraTxt))
-            ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned Bid: |cFFD700%sg|r  |  Bank: %s",
-                stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
-            ban.subLbl:SetText("|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
+            if hasWarWarn and stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
+                ban.bg:SetEdgeColor(1.0, 0.35, 0.75, 1.0)
+            else
+                ban.bg:SetEdgeColor(0.95, 0.72, 0.16, 1.0)
+            end
+            ban.titleLbl:SetText(string.format("%s|c59E08A[OK] MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+            if isBidRaise and escrowedOnThisKiosk > 0 then
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Raise: |cFFD700%sg|r (Delta: |c59E08A%sg|r)  |  Bank: %s",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(requiredBankGold), bankTxt))
+            else
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned Bid: |cFFD700%sg|r  |  Bank: %s",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+            end
+            ban.subLbl:SetText(warNoteLine
+                and (warNoteLine .. "\n|cE6C387Click 'Bid on Trader' to open the bid window & verify.|r")
+                or "|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
             ban.actionBtn:SetHidden(true)
         end
 
@@ -2107,10 +2832,13 @@ function FR:ShowBidPlanImportModal()
 
     if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
     self.bidImportModal:SetHidden(false)
+    local impLvl = (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bidImportModal) or 11000
     if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(self.bidImportModal, DT_HIGH, 95)
+        self:ApplyPopupDrawOrder(self.bidImportModal, DT_HIGH, impLvl)
     end
-    if self.bidImportModal.editBox then
+    local blockedByHigher = (self.IsHigherPopupOpen and self:IsHigherPopupOpen(impLvl, self.bidImportModal))
+        or (self.confirmModal and (not self.confirmModal:IsHidden()))
+    if self.bidImportModal.editBox and not blockedByHigher then
         self.bidImportModal.editBox:TakeFocus()
     end
 end
@@ -2190,7 +2918,7 @@ function FR:EnsureBidTemplatesState()
     local cutoff = now - (TEMPLATE_TOMBSTONE_DAYS * 86400)
     for slug, ts in pairs(self.savedVars.bidTemplateDeleted) do
         local nTs = tonumber(ts) or 0
-        if nTs <= 0 or nTs < cutoff then
+        if nTs ~= nTs or nTs == math.huge or nTs <= 0 or nTs < cutoff then
             self.savedVars.bidTemplateDeleted[slug] = nil
         end
     end
@@ -2259,6 +2987,7 @@ function FR:ReconcileSyncedBidTemplates()
         table.sort(keys, function(a, b) return a.ts > b.ts end)
         for i = MAX_BID_TEMPLATES + 1, #keys do
             localTpls[keys[i].id] = nil
+            merged = merged + 1
         end
     end
 
@@ -2328,7 +3057,11 @@ function FR:SaveCurrentBidPlanAsTemplate(rawName)
                 break
             end
         end
-        if resolved then slug = resolved end
+        if resolved then
+            slug = resolved
+        else
+            return false, "Too many similarly named templates. Pick a more distinct name."
+        end
     end
 
     local normEntries = NormalizeTemplateEntriesList(bt.entries)
@@ -2456,9 +3189,12 @@ function FR:DeleteBidTemplate(slug)
         return false, "Template not found."
     end
     local oldName = tpls[slug].name or slug
+    local prevUpdatedAt = NormalizeTimestampSec(tpls[slug].updatedAt)
     tpls[slug] = nil
     if deletedMap then
-        deletedMap[slug] = GetTimeStamp and GetTimeStamp() or 0
+        local prevDeletedAt = NormalizeTimestampSec(deletedMap[slug])
+        local now = GetTimeStamp and GetTimeStamp() or 0
+        deletedMap[slug] = math.max(now, prevUpdatedAt, prevDeletedAt)
     end
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_template_delete") end
     return true, oldName
@@ -2480,7 +3216,8 @@ function FR:BuildBidPlanExportText(entries, title, formatMode)
     local guildOrder = {}
     local guildTotals = {}
     for _, e in ipairs(list) do
-        local amt = math.floor(tonumber(e.amount) or 0)
+        local rawAmt = tonumber(e.amount)
+        local amt = (rawAmt and rawAmt == rawAmt and rawAmt > 0 and rawAmt <= 1e11) and math.floor(rawAmt) or 0
         totalGold = totalGold + amt
         local gShort = e.guildShort or "Post"
         if not guildTotals[gShort] then
@@ -2505,7 +3242,8 @@ function FR:BuildBidPlanExportText(entries, title, formatMode)
     if mode == "pipe" then
         local out = { "# " .. cleanTitle .. string.format(" (%d stops, %s gold)", #list, FormatGoldShort(totalGold)) }
         for _, e in ipairs(list) do
-            local amt = math.floor(tonumber(e.amount) or 0)
+            local rawAmt = tonumber(e.amount)
+            local amt = (rawAmt and rawAmt == rawAmt and rawAmt > 0 and rawAmt <= 1e11) and math.floor(rawAmt) or 0
             local shortAmt = FormatGoldShort(amt):lower()
             local amtStr = (self:ParseGoldAmount(shortAmt) == amt) and shortAmt or tostring(amt)
             local noteStr = EscapeMarkdownCell(e.notes)
@@ -2535,7 +3273,9 @@ function FR:BuildBidPlanExportText(entries, title, formatMode)
 
     for i, e in ipairs(list) do
         local loc = string.format("%s (%s)", EscapeMarkdownCell(e.city or "Tamriel"), EscapeMarkdownCell(e.zone or "TAMRIEL"))
-        local bidFormatted = string.format("%s (%sg)", FormatGoldShort(e.amount), ZO_LocalizeDecimalNumber(math.floor(tonumber(e.amount) or 0)))
+        local rawAmt = tonumber(e.amount)
+        local safeAmt = (rawAmt and rawAmt == rawAmt and rawAmt > 0 and rawAmt <= 1e11) and math.floor(rawAmt) or 0
+        local bidFormatted = string.format("%s (%sg)", FormatGoldShort(safeAmt), ZO_LocalizeDecimalNumber(safeAmt))
         local noteCell = EscapeMarkdownCell(e.notes)
         if noteCell == "" then noteCell = "-" end
         table.insert(md, string.format("| %d | %s | %s | %s | %s | %s |",
@@ -2978,7 +3718,7 @@ function FR:ShowBidTemplatesModal(initialMode)
     if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
     self.bidTemplatesModal:SetHidden(false)
     if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(self.bidTemplatesModal, DT_HIGH, 96)
+        self:ApplyPopupDrawOrder(self.bidTemplatesModal, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bidTemplatesModal) or 12000)
     end
     self:RefreshBidTemplatesModal()
 end
@@ -3179,7 +3919,9 @@ function FR:InitializeBidTrailEngine()
                     stop = matches[1]
                 end
                 if stop then
-                    local wasRaise = (inFlight and inFlight.wasRaise == true) or (stop.existingBidIsOnThisKiosk == true)
+                    local wasRaise = (inFlight and inFlight.wasRaise == true)
+                        or (stop.isBidRaise == true)
+                        or (stop.existingBidIsOnThisKiosk == true)
                     if not wasRaise and stop.guildId and stop.guildId > 0 then
                         local prevLive = (self._liveWeeklyBidsWeek == select(1, self:GetCurrentTradeWeekBounds())
                             and tonumber(self._liveWeeklyBidsMade[stop.guildId])) or (tonumber(stop.guildActiveBids) or 0)

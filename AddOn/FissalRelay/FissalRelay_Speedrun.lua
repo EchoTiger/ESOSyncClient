@@ -1316,7 +1316,7 @@ function FR:ResolveBestHubTeleport(hub, prebuiltCache)
             label = string.format("|c00FFCC[Player]|r %s", onlinePlayer.displayName),
             shortLabel = string.format("Port -> %s", onlinePlayer.displayName),
             cost = 0,
-            hint = string.format("Free port to %s (%s) in %s", onlinePlayer.displayName, onlinePlayer.playerType, onlinePlayer.zoneName or hub.zone),
+            hint = string.format("Free port to %s (%s) in %s", onlinePlayer.displayName or "Player", onlinePlayer.playerType or "guild", onlinePlayer.zoneName or hub.zone or "?"),
         }
     end
 
@@ -1378,32 +1378,56 @@ end
 
 local TELEPORT_LOCK_MONITOR = "FissalRelay_TeleportLockMonitor"
 
-function FR:ClearTeleportInFlightLock()
+function FR:ClearTeleportInFlightLock(reason)
     self._teleportInFlightUntilMs = 0
+    -- Invalidate any pending 250ms deferred DispatchTeleportCall so a cancelled port never fires later.
+    self._teleportAttemptSeq = (self._teleportAttemptSeq or 0) + 1
+    self._teleportLastCancelReason = reason or "cancelled"
     EVENT_MANAGER:UnregisterForUpdate(TELEPORT_LOCK_MONITOR)
+    if (reason == "moving" or reason == "combat" or reason == "dead") and self.CancelPendingNavPortIfUnmoved then
+        self:CancelPendingNavPortIfUnmoved()
+    end
 end
 
-function FR:ExecuteHubTeleport(hub, chosenMethod)
-    if not hub then return false end
+function FR:ExecuteHubTeleport(hub, chosenMethod, opts)
+    local onAbort = (type(opts) == "table" and type(opts.onAbort) == "function") and opts.onAbort or nil
+    local abortNotified = false
+    local function NotifyAbort(reason)
+        if abortNotified then return end
+        abortNotified = true
+        if onAbort then
+            onAbort(reason)
+        end
+    end
+
+    if not hub then
+        NotifyAbort("no_hub")
+        return false
+    end
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
     if self._teleportInFlightUntilMs and nowMs < self._teleportInFlightUntilMs then
+        NotifyAbort("in_flight")
         return false
     end
 
     if IsUnitInCombat and IsUnitInCombat("player") then
         self.PrintChat("|cFF5555Cannot fast-travel while in combat!|r")
+        NotifyAbort("combat")
         return false
     end
     if IsUnitDead and IsUnitDead("player") then
         self.PrintChat("|cFF5555Cannot fast-travel while dead!|r")
+        NotifyAbort("dead")
         return false
     end
     if IsPlayerMoving and IsPlayerMoving() then
         self.PrintChat("|cFFAA00Stand still briefly to initiate fast-travel!|r")
+        NotifyAbort("moving")
         return false
     end
     if CanLeaveCurrentLocationViaTeleport and not CanLeaveCurrentLocationViaTeleport() then
         self.PrintChat("|cFFAA00Cannot fast-travel from your current location (e.g. Cyrodiil/Battleground/instance).|r")
+        NotifyAbort("cannot_leave_location")
         return false
     end
 
@@ -1411,6 +1435,7 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
     local method = chosenMethod or primary
     if not method or method.kind == "locked" then
         self.PrintChat(string.format("|cFFAA00No unlocked port available for %s (%s).|r", hub.city or "?", hub.zone or "?"))
+        NotifyAbort("locked")
         return false
     end
 
@@ -1429,6 +1454,7 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
             method = fallback
         else
             self.PrintChat("|cFFAA00Cannot jump to player housing from your current location.|r")
+            NotifyAbort("cannot_jump_house")
             return false
         end
     end
@@ -1443,62 +1469,218 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
             local needed = liveCost > 0 and liveCost or (tonumber(method.cost) or 0)
             self.PrintChat(string.format("|cFFAA00Not enough gold to recall to %s (%sg needed). Walk to a wayshrine for free travel or right-click for a 0g port.|r",
                 method.name or "Wayshrine", ZO_LocalizeDecimalNumber(needed)))
+            NotifyAbort("insufficient_gold")
             return false
         end
-        if not FastTravelToNode then return false end
+        if not FastTravelToNode then
+            NotifyAbort("api_unavailable")
+            return false
+        end
     elseif method.kind == "house_out" then
-        if not RequestJumpToHouse then return false end
-    elseif method.kind ~= "player" then
+        if not RequestJumpToHouse then
+            NotifyAbort("api_unavailable")
+            return false
+        end
+    elseif method.kind == "player" then
+        local hasJumpFn = (method.playerType == "group" and JumpToGroupMember)
+            or (method.playerType == "friend" and JumpToFriend)
+            or JumpToGuildMember
+        if not hasJumpFn then
+            self.PrintChat("|cFFAA00Fast-travel aborted: player jump API unavailable.|r")
+            NotifyAbort("player_jump_unavailable")
+            return false
+        end
+    else
+        NotifyAbort("unsupported_method")
         return false
     end
 
-    -- Engage 4.5s single-flight teleport lock (released early on zone arrival, combat, or player movement)
+    -- Engage 4.5s single-flight teleport lock (released early on zone arrival, combat, death, or player movement)
     self._teleportInFlightUntilMs = nowMs + 4500
     EVENT_MANAGER:UnregisterForUpdate(TELEPORT_LOCK_MONITOR)
     EVENT_MANAGER:RegisterForUpdate(TELEPORT_LOCK_MONITOR, 400, function()
         local curMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
         if not self._teleportInFlightUntilMs or curMs >= self._teleportInFlightUntilMs then
-            self:ClearTeleportInFlightLock()
+            self:ClearTeleportInFlightLock("timeout")
             return
         end
-        if (IsPlayerMoving and IsPlayerMoving()) or (IsUnitInCombat and IsUnitInCombat("player")) then
-            self:ClearTeleportInFlightLock()
+        if IsUnitInCombat and IsUnitInCombat("player") then
+            self:ClearTeleportInFlightLock("combat")
+        elseif IsUnitDead and IsUnitDead("player") then
+            self:ClearTeleportInFlightLock("dead")
+        elseif IsPlayerMoving and IsPlayerMoving() then
+            self:ClearTeleportInFlightLock("moving")
         end
     end)
 
-    local function DispatchTeleportCall()
+    -- Guard deferred 250ms callback against newer port requests; arm pre-jump coordinates right before pcall
+    -- and roll back cleanly if dispatch fails.
+    self._teleportAttemptSeq = (self._teleportAttemptSeq or 0) + 1
+    self._teleportLastCancelReason = "superseded"
+    local attemptSeq = self._teleportAttemptSeq
+
+    local function ArmBeforeDispatch()
+        local snap = {
+            navPending = self._navPendingPort,
+            targetHubKey = self.speedrunTargetHubKey,
+            pendingHubKey = self._speedrunPortPendingHubKey,
+            arrivedHubKey = self._speedrunArrivedHubKey,
+        }
+        if self.NotifyNavTeleportStarted then
+            self:NotifyNavTeleportStarted(hub.hubKey, method)
+        end
+        self.speedrunTargetHubKey = hub.hubKey
+        self._speedrunPortPendingHubKey = hub.hubKey
+        self._speedrunArrivedHubKey = nil
+        return snap
+    end
+
+    local function RollbackArmedDispatch(snap)
+        if self.StopNavIntraZonePortWatcher then
+            self:StopNavIntraZonePortWatcher()
+        end
+        if snap then
+            self._navPendingPort = snap.navPending
+            self.speedrunTargetHubKey = snap.targetHubKey
+            self._speedrunPortPendingHubKey = snap.pendingHubKey
+            self._speedrunArrivedHubKey = snap.arrivedHubKey
+        end
+    end
+
+    local function FinalizeDispatched(isDeferred)
+        if self.PlayFissalSound then self.PlayFissalSound() end
+        if isDeferred and self.ShowSpeedrunHUD then
+            self:ShowSpeedrunHUD()
+        end
+    end
+
+    local function DispatchTeleportCall(isDeferred)
+        if self._teleportAttemptSeq ~= attemptSeq then
+            if isDeferred then
+                local cancelReason = (self._teleportLastCancelReason and self._teleportLastCancelReason ~= "") and self._teleportLastCancelReason or "cancelled"
+                if cancelReason ~= "superseded" and cancelReason ~= "activated" and cancelReason ~= "deactivated" then
+                    self.PrintChat("|cFFAA00Fast-travel cancelled before launch (" .. cancelReason .. ").|r")
+                end
+                NotifyAbort(cancelReason)
+            end
+            return false
+        end
         if IsUnitInCombat and IsUnitInCombat("player") then
-            self:ClearTeleportInFlightLock()
-            return
+            self:ClearTeleportInFlightLock("combat")
+            if isDeferred then
+                self.PrintChat("|cFF5555Fast-travel aborted: entered combat!|r")
+            end
+            NotifyAbort("combat")
+            return false
+        end
+        if IsUnitDead and IsUnitDead("player") then
+            self:ClearTeleportInFlightLock("dead")
+            if isDeferred then
+                self.PrintChat("|cFF5555Fast-travel aborted: you are dead!|r")
+            end
+            NotifyAbort("dead")
+            return false
+        end
+        if IsPlayerMoving and IsPlayerMoving() then
+            self:ClearTeleportInFlightLock("moving")
+            if isDeferred then
+                self.PrintChat("|cFFAA00Fast-travel aborted: stand still briefly to port!|r")
+            end
+            NotifyAbort("moving")
+            return false
+        end
+        if CanLeaveCurrentLocationViaTeleport and not CanLeaveCurrentLocationViaTeleport() then
+            self:ClearTeleportInFlightLock("cannot_leave_location")
+            if isDeferred then
+                self.PrintChat("|cFFAA00Fast-travel aborted: cannot leave current location.|r")
+            end
+            NotifyAbort("cannot_leave_location")
+            return false
         end
         if method.kind == "house_out" then
+            if CanJumpToHouseFromCurrentLocation and not CanJumpToHouseFromCurrentLocation() then
+                self:ClearTeleportInFlightLock("cannot_jump_house")
+                if isDeferred then
+                    self.PrintChat("|cFFAA00Fast-travel aborted: cannot jump to housing from your current location.|r")
+                end
+                NotifyAbort("cannot_jump_house")
+                return false
+            end
+            local snap = ArmBeforeDispatch()
+            local ok, err = pcall(RequestJumpToHouse, method.houseId, true)
+            if not ok then
+                RollbackArmedDispatch(snap)
+                self:ClearTeleportInFlightLock("teleport_error")
+                self.PrintChat("|cFF5555Teleport error:|r " .. tostring(err))
+                NotifyAbort("teleport_error")
+                return false
+            end
             self.PrintChat(string.format("Speedrun Teleport -> |c59E08A%s [Outside]|r for |c00FFCC%s|r (%s)",
                 method.name or "House", hub.city or "?", method.hint or ""))
-            RequestJumpToHouse(method.houseId, true)
+            FinalizeDispatched(isDeferred)
+            return true
         elseif method.kind == "wayshrine" then
+            if isDeferred then
+                local atShrineNow = (GetInteractionType and INTERACTION_FAST_TRAVEL and GetInteractionType() == INTERACTION_FAST_TRAVEL) or false
+                liveCost = (not atShrineNow and GetRecallCost) and (tonumber(GetRecallCost()) or 0) or 0
+                local moneyNow = GetCurrentMoney and (tonumber(GetCurrentMoney()) or 0) or nil
+                if liveCost > 0 and moneyNow ~= nil and moneyNow < liveCost then
+                    self:ClearTeleportInFlightLock("insufficient_gold")
+                    self.PrintChat(string.format("|cFFAA00Fast-travel aborted: not enough gold to recall (%sg needed).|r",
+                        ZO_LocalizeDecimalNumber(liveCost)))
+                    NotifyAbort("insufficient_gold")
+                    return false
+                end
+            end
             local costTxt = (liveCost > 0) and (ZO_LocalizeDecimalNumber(liveCost) .. "g") or "Free"
+            local snap = ArmBeforeDispatch()
+            local ok, err = pcall(FastTravelToNode, method.nodeIndex)
+            if not ok then
+                RollbackArmedDispatch(snap)
+                self:ClearTeleportInFlightLock("teleport_error")
+                self.PrintChat("|cFF5555Teleport error:|r " .. tostring(err))
+                NotifyAbort("teleport_error")
+                return false
+            end
             self.PrintChat(string.format("Speedrun Teleport -> |cFFD700%s|r (%s) for |c00FFCC%s|r",
                 method.name or "Wayshrine", costTxt, hub.city or "?"))
-            FastTravelToNode(method.nodeIndex)
+            FinalizeDispatched(isDeferred)
+            return true
         elseif method.kind == "player" then
-            local jumped = false
+            local jumpFn = nil
             if method.playerType == "group" and JumpToGroupMember then
-                JumpToGroupMember(method.displayName)
-                jumped = true
+                jumpFn = JumpToGroupMember
             elseif method.playerType == "friend" and JumpToFriend then
-                JumpToFriend(method.displayName)
-                jumped = true
+                jumpFn = JumpToFriend
             elseif JumpToGuildMember then
-                JumpToGuildMember(method.displayName)
-                jumped = true
+                jumpFn = JumpToGuildMember
             end
-            if not jumped then
-                self:ClearTeleportInFlightLock()
-                return
+            if not jumpFn then
+                self:ClearTeleportInFlightLock("player_jump_unavailable")
+                self.PrintChat("|cFFAA00Fast-travel aborted: player jump API unavailable.|r")
+                NotifyAbort("player_jump_unavailable")
+                return false
+            end
+            local snap = ArmBeforeDispatch()
+            local ok, err = pcall(jumpFn, method.displayName)
+            if not ok then
+                RollbackArmedDispatch(snap)
+                self:ClearTeleportInFlightLock("teleport_error")
+                self.PrintChat("|cFF5555Teleport error:|r " .. tostring(err))
+                NotifyAbort("teleport_error")
+                return false
             end
             self.PrintChat(string.format("Speedrun Teleport -> |c00FFCC%s|r (%s in %s) for |c00FFCC%s|r",
-                method.displayName, method.playerType or "guild", hub.zone or "?", hub.city or "?"))
+                method.displayName or "Player", method.playerType or "guild", hub.zone or "?", hub.city or "?"))
+            FinalizeDispatched(isDeferred)
+            return true
         end
+        self:ClearTeleportInFlightLock("unsupported_method")
+        if isDeferred then
+            self.PrintChat("|cFFAA00Fast-travel aborted: unsupported teleport method.|r")
+        end
+        NotifyAbort("unsupported_method")
+        return false
     end
 
     -- Cleanly exit active NPC chatter / kiosk dialogue before dispatching recall (250ms breather)
@@ -1517,18 +1699,14 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
         if SCENE_MANAGER and SCENE_MANAGER.ShowBaseScene then
             pcall(function() SCENE_MANAGER:ShowBaseScene() end)
         end
-        zo_callLater(DispatchTeleportCall, 250)
+        zo_callLater(function()
+            DispatchTeleportCall(true)
+        end, 250)
     else
-        DispatchTeleportCall()
+        if not DispatchTeleportCall(false) then
+            return false
+        end
     end
-
-    if self.PlayFissalSound then self.PlayFissalSound() end
-    if self.NotifyNavTeleportStarted then
-        self:NotifyNavTeleportStarted(hub.hubKey, method)
-    end
-    self.speedrunTargetHubKey = hub.hubKey
-    self._speedrunPortPendingHubKey = hub.hubKey
-    self._speedrunArrivedHubKey = nil
 
     if SCENE_MANAGER and SCENE_MANAGER.Hide then
         pcall(function() SCENE_MANAGER:Hide("worldMap") end)
@@ -1540,7 +1718,7 @@ function FR:ExecuteHubTeleport(hub, chosenMethod)
             self.consoleWindow:SetHidden(true)
         end
     end
-    if self.ShowSpeedrunHUD then
+    if not isNonShrineInteraction and self.ShowSpeedrunHUD then
         self:ShowSpeedrunHUD()
     end
     return true
@@ -2172,8 +2350,11 @@ function FR:GetDisplaySpeedrunHub()
 end
 
 function FR:OnSpeedrunPlayerActivated(initial)
+    if self.StopNavIntraZonePortWatcher then
+        self:StopNavIntraZonePortWatcher()
+    end
     if self.ClearTeleportInFlightLock then
-        self:ClearTeleportInFlightLock()
+        self:ClearTeleportInFlightLock("activated")
     end
     if self._travelCache then
         self._travelCache.builtAt = 0
@@ -2975,8 +3156,11 @@ function FR:InitializeSpeedrunEngine()
     end
     if EVENT_PLAYER_DEACTIVATED then
         EVENT_MANAGER:RegisterForEvent(self.name .. "_SpeedrunZoneLeave", EVENT_PLAYER_DEACTIVATED, function()
+            if self.StopNavIntraZonePortWatcher then
+                self:StopNavIntraZonePortWatcher()
+            end
             if self.ClearTeleportInFlightLock then
-                self:ClearTeleportInFlightLock()
+                self:ClearTeleportInFlightLock("deactivated")
             end
             if self.HideWayfinder3DNav then self:HideWayfinder3DNav() end
         end)

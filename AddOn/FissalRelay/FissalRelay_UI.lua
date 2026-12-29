@@ -27,7 +27,7 @@ end
 
 -- Helper: Format seconds into a friendly ETA string
 local function FormatETA(seconds)
-    if not seconds or seconds < 0 then return "" end
+    if not seconds or seconds ~= seconds or seconds == math.huge or seconds < 0 then return "" end
     if seconds < 60 then
         return string.format("~%ds", math.max(1, math.floor(seconds)))
     elseif seconds < 3600 then
@@ -1033,30 +1033,46 @@ function FR:UpdateHUD()
     end
 
     -- 3c. Kiosk Sweep Live Status Row
+    local function SafeSweepInt(raw, fallback)
+        local n = tonumber(raw)
+        if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
+            return fallback or 0
+        end
+        return math.floor(n)
+    end
+    local safeTotalDir = SafeSweepInt(totalDir, 0)
+    local safeWeekKiosks = SafeSweepInt(weekKiosks, 0)
     if self.hudElements.sweepVal then
         if kt and kt.active then
             local pulse = (GetTimeStamp() % 2 == 0) and "|cFFD700~|r" or "|c00FFCC~|r"
             if kt.phase == "guild_finder" then
                 local passLbl = (kt.currentPassLabel and kt.currentPassLabel ~= "") and kt.currentPassLabel or "Searching"
+                local passIdx = SafeSweepInt(kt.passIndex, 1)
+                local totalPasses = SafeSweepInt(kt.totalPasses, 0)
+                local harvested = SafeSweepInt(kt.kiosksHarvested, 0)
                 self.hudElements.sweepVal:SetText(string.format("%s |cFFD700Pass %d/%d|r |c888888(%s)|r | |c00FFCC%d|r",
-                    pulse, kt.passIndex, kt.totalPasses, passLbl, kt.kiosksHarvested))
+                    pulse, passIdx, totalPasses, passLbl, harvested))
             else
-                local pct = kt.totalProbes > 0 and math.floor((kt.probeIndex / kt.totalProbes) * 100) or 0
-                local etaStr = kt.etaSeconds > 0 and (" " .. FormatETA(kt.etaSeconds)) or ""
+                local probeIdx = SafeSweepInt(kt.probeIndex, 0)
+                local totalProbes = SafeSweepInt(kt.totalProbes, 0)
+                local pct = totalProbes > 0 and math.min(100, math.floor((probeIdx / totalProbes) * 100)) or 0
+                local etaNum = tonumber(kt.etaSeconds)
+                local etaStr = (etaNum and etaNum == etaNum and etaNum < math.huge and etaNum > 0) and (" " .. FormatETA(etaNum)) or ""
                 self.hudElements.sweepVal:SetText(string.format("%s |c00FFCCProbe %d/%d|r (|cFFD700%d%%|r)%s",
-                    pulse, kt.probeIndex, kt.totalProbes, pct, etaStr))
+                    pulse, probeIdx, totalProbes, pct, etaStr))
             end
         elseif kt then
+            local ktWeekCount = SafeSweepInt(kt.weekCount, 0)
             if kt.lastCompletedTs and kt.lastCompletedTs > 0 then
                 local elapsed = math.max(0, GetTimeStamp() - kt.lastCompletedTs)
                 local agoStr = elapsed < 60 and "just now" or (elapsed < 3600 and string.format("%dm ago", math.floor(elapsed / 60)) or string.format("%dh ago", math.floor(elapsed / 3600)))
                 self.hudElements.sweepVal:SetText(string.format("|c59E08AOK %d/%d wk|r | |c00FFCCSwept %s|r",
-                    kt.weekCount, totalDir, agoStr))
-            elseif kt.weekCount > 0 then
+                    ktWeekCount, safeTotalDir, agoStr))
+            elseif ktWeekCount > 0 then
                 self.hudElements.sweepVal:SetText(string.format("|c59E08A* %d/%d wk|r | |cFF9900[Click to Sweep]|r",
-                    kt.weekCount, totalDir))
+                    ktWeekCount, safeTotalDir))
             else
-                self.hudElements.sweepVal:SetText(string.format("|cFFCC00o 0/%d wk|r | |cFF9900[Click to Sweep]|r", totalDir))
+                self.hudElements.sweepVal:SetText(string.format("|cFFCC00o 0/%d wk|r | |cFF9900[Click to Sweep]|r", safeTotalDir))
             end
         else
             self.hudElements.sweepVal:SetText("|c888888Standby|r")
@@ -1066,12 +1082,16 @@ function FR:UpdateHUD()
     -- 3d. Update Sweep / Coverage Progress Bar Fill
     if self.hudElements.sweepProgTrack and self.hudElements.sweepProgFill then
         local trackW = math.max(0, (self.hudElements.sweepProgTrack:GetWidth() or 356) - 2)
-        local frac = math.min(1, math.max(0, weekKiosks / totalDir))
+        local frac = (safeTotalDir > 0) and math.min(1, math.max(0, safeWeekKiosks / safeTotalDir)) or 0
         if kt and kt.active then
-            if kt.phase == "guild_finder" and (kt.totalPasses or 0) > 0 then
-                frac = math.min(1, math.max(0.03, (kt.passIndex or 1) / kt.totalPasses * 0.35))
-            elseif (kt.totalProbes or 0) > 0 then
-                frac = math.min(1, 0.35 + ((kt.probeIndex or 0) / kt.totalProbes * 0.65))
+            local totalPasses = tonumber(kt.totalPasses) or 0
+            local passIndex = tonumber(kt.passIndex) or 1
+            local totalProbes = tonumber(kt.totalProbes) or 0
+            local probeIndex = tonumber(kt.probeIndex) or 0
+            if kt.phase == "guild_finder" and totalPasses > 0 and totalPasses < math.huge and passIndex == passIndex then
+                frac = math.min(1, math.max(0.03, passIndex / totalPasses * 0.35))
+            elseif totalProbes > 0 and totalProbes < math.huge and probeIndex == probeIndex then
+                frac = math.min(1, math.max(0.35, 0.35 + (probeIndex / totalProbes * 0.65)))
             end
             self.hudElements.sweepProgFill:SetColor(1.0, 0.78, 0.20, 0.98)
         else
@@ -1116,9 +1136,10 @@ function FR:UpdateHUD()
     -- 6. Heartbeat & Listener Health
     local isListening = self.isReady and (NonContiguousCount(self.processors or {}) > 0)
     if kt and kt.active then
-        local etaStr = kt.etaSeconds > 0 and (" | " .. FormatETA(kt.etaSeconds)) or ""
+        local etaNum = tonumber(kt.etaSeconds)
+        local etaStr = (etaNum and etaNum == etaNum and etaNum < math.huge and etaNum > 0) and (" | " .. FormatETA(etaNum)) or ""
         self.hudElements.footer:SetText(string.format("|cFFD700~|r Sweeping Kiosks (%d/%d wk)%s | Click Sweep to Stop",
-            kt.weekCount, totalDir, etaStr))
+            SafeSweepInt(kt.weekCount, 0), safeTotalDir, etaStr))
     elseif pendingEvents > 0 then
         local etaStr = FormatETA(timeLeft)
         self.hudElements.footer:SetText(string.format("|cFFCC00*|r Catching Up %s | /fissal", etaStr))
@@ -1674,7 +1695,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
     -- Live manual (~2s) vs automated (4m) cooldown readout (persisted across /reloadui)
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or (GetTimeStamp() * 1000)
     local minManualMs = (GetGuildHistoryRequestMinCooldownMs and tonumber(GetGuildHistoryRequestMinCooldownMs())) or 2000
-    if minManualMs <= 0 then minManualMs = 2000 end
+    if minManualMs ~= minManualMs or minManualMs == math.huge or minManualMs <= 0 then minManualMs = 2000 end
     local manualRemMs = self._lastManualHistoryResponseMs and math.max(0, minManualMs - (nowMs - self._lastManualHistoryResponseMs)) or 0
     local manualTxt = (manualRemMs > 100)
         and string.format("|cFFD700Cooling %.1fs|r", manualRemMs / 1000)
@@ -1694,6 +1715,7 @@ function FR:UpdateHistorySyncDock(fromLinkEvent)
 
     -- Context-aware 1-line next-action guide (100% ESO ZoFont-safe glyphs + Page > 1 guidance)
     local curPage = (GUILD_HISTORY_KEYBOARD and tonumber(GUILD_HISTORY_KEYBOARD.currentPage)) or 1
+    if curPage ~= curPage or curPage == math.huge then curPage = 1 end
     if allLinked then
         dock.guideLbl:SetText(string.format("|c59E08A[OK] All %d/%d channels 100%% linked!|r", linkedCount, total))
     elseif viewingRow and not viewingRow.linked then
@@ -1798,7 +1820,7 @@ function FR:CreateBumperUI()
     bumper:SetMovable(true)
     bumper:SetDrawLayer(DL_CONTROLS)
     bumper:SetDrawTier(DT_HIGH)
-    bumper:SetDrawLevel(75)
+    bumper:SetDrawLevel((self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bumperWindow) or 7000)
 
     -- Initially hidden so it doesn't pop up on login/world entry
     bumper:SetHidden(true)
@@ -2158,7 +2180,7 @@ function FR:CreateBumperUI()
 
     -- 18. Guild Store Scene Fragment Integration (ZO_HUDFadeSceneFragment strictly on TRADING_HOUSE_SCENE)
     if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(bumper, DT_HIGH, 75)
+        self:ApplyPopupDrawOrder(bumper, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bumperWindow) or 7000)
     end
     self.bumperWindow = bumper
 
@@ -2183,12 +2205,18 @@ function FR:CreateBumperUI()
             if newState == SCENE_SHOWING then
                 if self._bumperManualPreview or (self.savedVars.settings.showBumper and TamrielTradeCentre ~= nil) then
                     local curPos = self.savedVars.settings.bumperPos
-                    if not (curPos and (curPos.x ~= 0 or curPos.y ~= 0)) and ZO_TradingHouse then
+                    local hasValidPos = curPos
+                        and type(curPos.x) == "number" and type(curPos.y) == "number"
+                        and curPos.x == curPos.x and curPos.y == curPos.y
+                        and curPos.x ~= math.huge and curPos.x ~= -math.huge
+                        and curPos.y ~= math.huge and curPos.y ~= -math.huge
+                        and (curPos.x ~= 0 or curPos.y ~= 0)
+                    if not hasValidPos and ZO_TradingHouse then
                         self.bumperWindow:ClearAnchors()
                         self.bumperWindow:SetAnchor(TOPRIGHT, ZO_TradingHouse, TOPLEFT, -16, 48)
                     end
                     if self.ApplyPopupDrawOrder then
-                        self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, 75)
+                        self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bumperWindow) or 7000)
                     end
                     self:UpdateBumperUI()
                 end
@@ -2263,7 +2291,7 @@ function FR:UpdateBumperUI(customStatus)
         if customStatus then
             self.bumperStatusText:SetText(customStatus)
         elseif self.isBumping then
-            local entry = self.bumpQueue and self.bumpQueue[self.currentBumpIndex]
+            local entry = self.bumpQueue and self.bumpQueue[self.currentBumpIndex or 1]
             local name = entry and entry.name or "Guild"
             self.bumperStatusText:SetText(string.format("|cFFCC00Bumping %s...|r", name))
         elseif self.isWaitingForLibHistoireReload then
@@ -2370,9 +2398,8 @@ function FR:ToggleBumperUI(show)
     self.bumperWindow:SetHidden(not show)
     if show then
         if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, 75)
-        end
-        if self.bumperWindow.BringWindowToTop then
+            self:ApplyPopupDrawOrder(self.bumperWindow, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.bumperWindow) or 7000)
+        elseif self.bumperWindow.BringWindowToTop then
             self.bumperWindow:BringWindowToTop()
         end
         self:UpdateBumperUI()
@@ -2590,6 +2617,9 @@ function FR:CreateSettingsMenu()
             getFunc = function() return FR.savedVars.settings.showBumper end,
             setFunc = function(value)
                 FR.savedVars.settings.showBumper = value
+                if FR.bumperFragment and FR.bumperFragment.Refresh then
+                    pcall(function() FR.bumperFragment:Refresh() end)
+                end
                 if not value and FR.bumperWindow then FR.bumperWindow:SetHidden(true) end
             end,
             default = true,
@@ -2838,6 +2868,7 @@ function FR:CreateSettingsMenu()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
         local guildName = GetGuildName(guildId)
+        if not guildName or guildName == "" then guildName = "Guild " .. tostring(i) end
         local hasTrader = DoesGuildHavePrivilege and DoesGuildHavePrivilege(guildId, GUILD_PRIVILEGE_TRADING_HOUSE)
 
         local traderStatus
@@ -2882,7 +2913,8 @@ function FR:CreateSettingsMenu()
     numGuilds = GetNumGuilds()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        local guildName = GetGuildName(guildId) or ("Guild " .. tostring(i))
+        local guildName = GetGuildName(guildId)
+        if not guildName or guildName == "" then guildName = "Guild " .. tostring(i) end
         local hasPrivilege = DoesGuildHavePrivilege and DoesGuildHavePrivilege(guildId, GUILD_PRIVILEGE_BANK_DEPOSIT)
         local hasPermission = DoesPlayerHaveGuildPermission and GUILD_PERMISSION_BANK_VIEW_GOLD and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_BANK_VIEW_GOLD)
         local isGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
@@ -2933,7 +2965,8 @@ function FR:CreateSettingsMenu()
     numGuilds = GetNumGuilds()
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
-        local guildName = GetGuildName(guildId) or ("Guild " .. tostring(i))
+        local guildName = GetGuildName(guildId)
+        if not guildName or guildName == "" then guildName = "Guild " .. tostring(i) end
         local isRedfur = FR.IsRedfurGuild and FR:IsRedfurGuild(guildId) or false
         local rosterTag = isRedfur and "|cFFD700(Redfur Default)|r" or "|c888888(Optional)|r"
 

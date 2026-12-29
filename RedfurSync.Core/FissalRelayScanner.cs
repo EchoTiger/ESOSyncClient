@@ -64,14 +64,27 @@ namespace RedfurSync
             "autoRanks",
             "autoWelcome",
             "categorySync",
+            "navCorridors",
+            "kioskWorldCoords",
         };
 
-        private static readonly HashSet<string> SkippedLargeSections = new(StringComparer.Ordinal)
+        private static readonly HashSet<string> SkippedSalesScanSections = new(StringComparer.Ordinal)
         {
             "sales",
             "kiosks",
             "kioskWorldCoords",
             "navCorridors",
+            "postFlipVacancies",
+            "knownTradingGuilds",
+            "bidTrail",
+            "speedrun",
+            "audit",
+        };
+
+        private static readonly HashSet<string> SkippedDigestSections = new(StringComparer.Ordinal)
+        {
+            "sales",
+            "kiosks",
             "postFlipVacancies",
             "knownTradingGuilds",
             "bidTrail",
@@ -130,7 +143,7 @@ namespace RedfurSync
                                 tok.NextToken();
                                 continue;
                             }
-                            if (SkippedLargeSections.Contains(key) && !string.Equals(key, "sales", StringComparison.Ordinal))
+                            if (SkippedSalesScanSections.Contains(key) && !string.Equals(key, "sales", StringComparison.Ordinal))
                             {
                                 tok.SkipTableBody();
                                 tok.NextToken();
@@ -274,7 +287,7 @@ namespace RedfurSync
                                 tok.NextToken();
                                 continue;
                             }
-                            if (SkippedLargeSections.Contains(key))
+                            if (SkippedSalesScanSections.Contains(key))
                             {
                                 tok.SkipTableBody();
                                 tok.NextToken();
@@ -512,8 +525,10 @@ namespace RedfurSync
 
         /// <summary>
         /// Computes a deterministic SHA-256 digest of server-ingested non-sales/non-kiosk sections
-        /// (bankDeposits, bids, bidRefunds, rosterSnapshots, autoRanks, autoWelcome, categorySync)
-        /// across ESO Live single-line minified, Allman multi-line, K&amp;R, and inline table formats.
+        /// (bankDeposits, bids, bidRefunds, rosterSnapshots, rosterEvents, memberJoinDates,
+        /// bidTemplates, bidTemplateDeleted, autoRanks, autoWelcome, categorySync, navCorridors,
+        /// kioskWorldCoords) across ESO Live single-line minified, Allman multi-line, K&amp;R, and
+        /// inline table formats.
         /// </summary>
         public static (bool HasStaffContent, string Digest) ComputeNonSalesSyncDigest(
             string filePath,
@@ -535,7 +550,7 @@ namespace RedfurSync
                     {
                         if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            if (SkippedLargeSections.Contains(key))
+                            if (SkippedDigestSections.Contains(key))
                             {
                                 tok.SkipTableBody();
                                 tok.NextToken();

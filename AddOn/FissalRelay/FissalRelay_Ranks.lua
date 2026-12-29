@@ -37,8 +37,8 @@ local function StripRankNoteColors(note)
     local s = string.lower(tostring(note))
     s = string.gsub(s, "|c%x%x%x%x%x%x", "")
     s = string.gsub(s, "|r", "")
-    s = string.gsub(s, "|t.-|t", " ")
-    s = string.gsub(s, "|h[^|]*|h([^|]*)|h", "%1")
+    s = string.gsub(s, "|t[%d%.%%]+:[%d%.%%]+:[^|]-|t", " ")
+    s = string.gsub(s, "|h%d+:[^|]-|h([^|]*)|h", "%1")
     return s
 end
 
@@ -133,8 +133,171 @@ local function ClassifyDnrMigrationNote(note)
     return allowPromote and "nodemote" or "ignore", hasDnrTag
 end
 
+local function PickUnusedSentinels(line)
+    local chosen = {}
+    local candidates = {
+        1, 2, 3, 4, 5, 6, 7, 8, 11, 12,
+        14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25, 26, 27, 28, 29, 30, 31, 127,
+    }
+    for _, b in ipairs(candidates) do
+        local ch = string.char(b)
+        if not string.find(line, ch, 1, true) then
+            chosen[#chosen + 1] = ch
+            if #chosen == 2 then
+                return chosen[1], chosen[2]
+            end
+        end
+    end
+    return nil, nil
+end
+
+-- Left-to-right ESO markup tokenizer using collision-free control-byte sentinels.
+-- Shields escaped || pipes, |t...|t textures, |H...|h...|h hyperlinks (incl. nested color/texture tags),
+-- |cRRGGBB color opens, and |r color closes so DNR matching/trimming never corrupts markup.
+local function ShieldEsoMarkup(line)
+    if not string.find(line, "|", 1, true) then
+        return line, nil, nil, nil
+    end
+    local open, close = PickUnusedSentinels(line)
+    if not open then
+        return nil, nil, nil, nil
+    end
+
+    local tags = {}
+    local out = {}
+    local len = #line
+    local i = 1
+
+    local function pushTag(kind, tok)
+        tags[#tags + 1] = tok
+        out[#out + 1] = open .. kind .. #tags .. close
+    end
+
+    while i <= len do
+        local nextPipe = string.find(line, "|", i, true)
+        if not nextPipe then
+            out[#out + 1] = string.sub(line, i)
+            break
+        end
+        if nextPipe > i then
+            out[#out + 1] = string.sub(line, i, nextPipe - 1)
+            i = nextPipe
+        end
+
+        local nxt = string.sub(line, i + 1, i + 1)
+        if nxt == "|" then
+            pushTag("P", "||")
+            i = i + 2
+        elseif nxt == "t" or nxt == "T" then
+            local ts, te = string.find(line, "^|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]", i)
+            if ts then
+                pushTag("#", string.sub(line, ts, te))
+                i = te + 1
+            else
+                out[#out + 1] = "|"
+                i = i + 1
+            end
+        elseif nxt == "h" or nxt == "H" then
+            local hs, he = string.find(line, "^|[hH]%d+:[^|]-|[hH]", i)
+            if hs then
+                local j = he + 1
+                local closePos = nil
+                while j <= len do
+                    if string.sub(line, j, j) == "|" then
+                        local n2 = string.sub(line, j + 1, j + 1)
+                        if n2 == "|" then
+                            j = j + 2
+                        elseif n2 == "h" or n2 == "H" then
+                            if string.find(line, "^|[hH]%d+:", j) then
+                                break
+                            end
+                            closePos = j + 1
+                            break
+                        elseif (n2 == "c" or n2 == "C") and string.find(line, "^|[cC]%x%x%x%x%x%x", j) then
+                            j = j + 8
+                        elseif n2 == "r" or n2 == "R" then
+                            j = j + 2
+                        elseif n2 == "t" or n2 == "T" then
+                            local _, te2 = string.find(line, "^|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]", j)
+                            j = te2 and (te2 + 1) or (j + 1)
+                        else
+                            j = j + 1
+                        end
+                    else
+                        j = j + 1
+                    end
+                end
+                if closePos then
+                    pushTag("#", string.sub(line, i, closePos))
+                    i = closePos + 1
+                else
+                    pushTag("#", string.sub(line, i, he))
+                    i = he + 1
+                end
+            else
+                out[#out + 1] = "|"
+                i = i + 1
+            end
+        elseif (nxt == "c" or nxt == "C") and string.find(line, "^|[cC]%x%x%x%x%x%x", i) then
+            pushTag("C", string.sub(line, i, i + 7))
+            i = i + 8
+        elseif nxt == "r" or nxt == "R" then
+            pushTag("R", string.sub(line, i, i + 1))
+            i = i + 2
+        else
+            out[#out + 1] = "|"
+            i = i + 1
+        end
+    end
+
+    return table.concat(out), tags, open, close
+end
+
+local function RestoreEsoMarkup(line, tags, open, close)
+    if not open or not close or not tags then return line end
+    return (line:gsub(open .. "[#CRP](%d+)" .. close, function(idxStr)
+        local idx = tonumber(idxStr)
+        return (idx and tags[idx]) or ""
+    end))
+end
+
+local function BalanceColorTagsLocal(str)
+    if not str or str == "" then return "" end
+    local inColor = false
+    local i = 1
+    local len = #str
+    while i <= len do
+        if string.sub(str, i, i) == "|" then
+            local nxt = string.sub(str, i + 1, i + 1)
+            if nxt == "|" then
+                i = i + 2
+            elseif (nxt == "c" or nxt == "C") and string.match(string.sub(str, i + 2, i + 7), "^%x%x%x%x%x%x$") then
+                inColor = true
+                i = i + 8
+            elseif nxt == "r" or nxt == "R" then
+                inColor = false
+                i = i + 2
+            else
+                i = i + 1
+            end
+        else
+            i = i + 1
+        end
+    end
+    local trailing = #(string.match(str, "|*$") or "")
+    if trailing % 2 == 1 then
+        str = string.sub(str, 1, -2)
+    end
+    if inColor then
+        str = str .. "|r"
+    end
+    return str
+end
+
 -- Surgically removes DNR tags/clauses from a member's guild note while preserving
--- all unrelated text (donation history, "Do not kick", signatures, VIP flags).
+-- all unrelated text (donation history, "Do not kick", signatures, VIP flags) and
+-- keeping ESO markup (|c/|r/|t/|H) intact and balanced.
 -- Returns: cleanedNote (string), changed (bool)
 local function StripDnrFromMemberNote(rawNote)
     local src = tostring(rawNote or "")
@@ -164,40 +327,108 @@ local function StripDnrFromMemberNote(rawNote)
             if #kept > 0 and kept[#kept] ~= "" and not prevStrippedBlankDnr then
                 table.insert(kept, "")
             end
-        elseif prevStrippedBlankDnr and (string.match(string.lower(trimmed), "^unless%s+") ~= nil or string.match(string.lower(trimmed), "^higher%s+") ~= nil) then
+        elseif prevStrippedBlankDnr and (
+            string.match(string.lower(trimmed), "^unless%f[%A]") ~= nil
+            or string.match(string.lower(trimmed), "^except%f[%A]") ~= nil
+            or string.match(string.lower(trimmed), "^to%s+higher%f[%A]") ~= nil
+            or string.match(string.lower(trimmed), "^only%s+promot") ~= nil
+            or string.match(string.lower(trimmed), "^higher%f[%A]") ~= nil
+        ) then
             changed = true
             prevStrippedBlankDnr = false
         else
-            local s = origLine
-            -- 1. Strip conditional DNR phrases first (only when immediately adjacent to DNR)
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Uu][Nn][Ll][Ee][Ss][Ss]%f[%A][^;,\n|]*", "")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Tt][Oo]%s+[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A][^;,\n|]*", "")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][ \t%p]*[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A][^;,\n|]*", "")
-            -- 2. Strip bracketed/parenthesized DNR markers (e.g. "(DNR)", "[DNR 2025]")
-            s = s:gsub("%(%s*[Dd][Nn][Rr][^)%a]*%)", "")
-            s = s:gsub("%[%s*[Dd][Nn][Rr][^%]]*%]", "")
-            -- 3. Strip DNR + year/range (e.g. "DNR 2025-26", "DNR2026", "DNR '26")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][%s:%-/]*%d%d%d?%d?[%s%-/]*%d*", "")
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A][%s:%-/]*'%d%d", "")
-            -- 4. Strip remaining standalone DNR / "do not rank"
-            s = s:gsub("%f[%a][Dd][Nn][Rr]%f[%A]", "")
-            s = s:gsub("%f[%a][Dd][Oo]%s+[Nn][Oo][Tt]%s+[Rr][Aa][Nn][Kk]%f[%A][%s:%-/]*%d*%s*[%-%d]*", "")
-
-            if s ~= origLine then
-                changed = true
-                s = s:gsub("%s+", " ")
-                s = s:gsub("^%s*[%-/:;|,]+%s*", "")
-                s = s:gsub("%s*[%-/:;|,]+%s*$", "")
-                s = s:gsub("^%s+", ""):gsub("%s+$", "")
-                if s == "" then
-                    prevStrippedBlankDnr = true
-                else
-                    prevStrippedBlankDnr = false
-                    table.insert(kept, s)
-                end
-            else
+            local shielded, tags, open, close = ShieldEsoMarkup(origLine)
+            if not shielded then
                 prevStrippedBlankDnr = false
                 table.insert(kept, origLine)
+            else
+                local s = shielded
+                local condStop = open and ("[^;,\n|" .. open .. "]*") or "[^;,\n|]*"
+                -- 1. Strip conditional DNR phrases first (only when immediately adjacent to DNR; stop before markup sentinels)
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][ \t%p]*[Uu][Nn][Ll][Ee][Ss][Ss]%f[%A]" .. condStop, "")
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][ \t%p]*[Ee][Xx][Cc][Ee][Pp][Tt]%f[%A]" .. condStop, "")
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][ \t%p]*[Tt][Oo]%s+[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A]" .. condStop, "")
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][ \t%p]*[Hh][Ii][Gg][Hh][Ee][Rr]%f[%A]" .. condStop, "")
+                -- 2. Strip bracketed/parenthesized DNR markers (e.g. "(DNR)", "[DNR 2025]")
+                s = s:gsub("%(%s*[Dd][Nn][Rr][^)%a]*%)", "")
+                s = s:gsub("%[%s*[Dd][Nn][Rr][^%]]*%]", "")
+                -- 3. Strip DNR + year/range (e.g. "DNR 2025-26", "DNR2026", "DNR '26")
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][%s:%-/]*%d%d%d?%d?[%s%-/]*%d*", "")
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A][%s:%-/]*'%d%d", "")
+                -- 4. Strip remaining standalone DNR / "do not rank"
+                s = s:gsub("%f[%w][Dd][Nn][Rr]%f[%A]", "")
+                s = s:gsub("%f[%w][Dd][Oo]%s+[Nn][Oo][Tt]%s+[Rr][Aa][Nn][Kk]%f[%A][%s:%-/]*%d*%s*[%-%d]*", "")
+
+                if s ~= shielded then
+                    changed = true
+                    local cOpenPat = open and (open .. "C%d+" .. close) or nil
+                    local cClosePat = open and (open .. "R%d+" .. close) or nil
+                    local cPipePat = open and (open .. "P%d+" .. close) or nil
+                    local hadEmptyParen = (shielded:find("%(%s*%)") ~= nil)
+                    local hadEmptyBracket = (shielded:find("%[%s*%]") ~= nil)
+                    local startsWithCloseColor = (cClosePat ~= nil) and (shielded:find("^%s*" .. cClosePat) ~= nil)
+
+                    -- Convergent cleanup: collapse stacked/empty color spans, empty parens/brackets,
+                    -- leading stray |r, duplicate middle separators, and orphan separators (incl. edge ||)
+                    -- at outer edges or immediately inside leading open / trailing close color sentinels.
+                    while true do
+                        local nextS = s:gsub("%s+", " ")
+                        if cOpenPat and cClosePat then
+                            nextS = nextS:gsub(cOpenPat .. "%s*(" .. cOpenPat .. ")", "%1")
+                            nextS = nextS:gsub("%(%s*" .. cOpenPat .. "%s*" .. cClosePat .. "%s*%)", "")
+                            nextS = nextS:gsub("%[%s*" .. cOpenPat .. "%s*" .. cClosePat .. "%s*%]", "")
+                            nextS = nextS:gsub(cOpenPat .. "%s*" .. cClosePat, "")
+                            if not startsWithCloseColor then
+                                nextS = nextS:gsub("^%s*" .. cClosePat, "")
+                            end
+                        end
+                        if not hadEmptyParen then
+                            nextS = nextS:gsub("%(%s*%)", "")
+                        end
+                        if not hadEmptyBracket then
+                            nextS = nextS:gsub("%[%s*%]", "")
+                        end
+                        nextS = nextS:gsub("%s+", " ")
+                        nextS = nextS:gsub("^%s*[%-/:;,|]+%s*", "")
+                        nextS = nextS:gsub("%s*[%-/:;,|]+%s*$", "")
+                        if cPipePat then
+                            nextS = nextS:gsub("^%s*" .. cPipePat .. "%s+", "")
+                            nextS = nextS:gsub("%s+" .. cPipePat .. "%s*$", "")
+                        end
+                        if cOpenPat and cClosePat then
+                            nextS = nextS:gsub("^(" .. cOpenPat .. ")%s*[%-/:;,|]+%s*", "%1")
+                            nextS = nextS:gsub("%s*[%-/:;,|]+%s*(" .. cClosePat .. ")$", "%1")
+                            if cPipePat then
+                                nextS = nextS:gsub("^(" .. cOpenPat .. ")%s*" .. cPipePat .. "%s+", "%1")
+                                nextS = nextS:gsub("%s+" .. cPipePat .. "%s*(" .. cClosePat .. ")$", "%1")
+                            end
+                            nextS = nextS:gsub("^(" .. cOpenPat .. ")%s+", "%1")
+                            nextS = nextS:gsub("%s+(" .. cClosePat .. ")$", "%1")
+                        end
+                        nextS = nextS:gsub("([%-/,;|])%s+%1", "%1")
+                        nextS = nextS:gsub("^%s+", ""):gsub("%s+$", "")
+                        if nextS == s then break end
+                        s = nextS
+                    end
+
+                    if cOpenPat and cClosePat then
+                        local visible = s:gsub(cOpenPat, ""):gsub(cClosePat, ""):gsub("%s+", "")
+                        if visible == "" then
+                            s = ""
+                        end
+                    end
+
+                    s = RestoreEsoMarkup(s, tags, open, close)
+                    if s == "" then
+                        prevStrippedBlankDnr = true
+                    else
+                        prevStrippedBlankDnr = false
+                        table.insert(kept, s)
+                    end
+                else
+                    prevStrippedBlankDnr = false
+                    table.insert(kept, origLine)
+                end
             end
         end
     end
@@ -210,6 +441,10 @@ local function StripDnrFromMemberNote(rawNote)
     end
 
     local result = table.concat(kept, "\n")
+    if changed and result ~= "" then
+        local balancer = FR.BalanceEsoColorTags or BalanceColorTagsLocal
+        result = balancer(result)
+    end
     if result == src then
         return src, false
     end
@@ -224,11 +459,47 @@ FR._TestDnrHelpers = {
         { input = "DNR unless higher", expected = "" },
         { input = "DNR, don't kick unless 30d inactive", expected = "don't kick unless 30d inactive" },
         { input = "DNR - paid higher raffle", expected = "paid higher raffle" },
+        { input = "|cFF00FFDNR|r", expected = "" },
+        { input = "|cFFD700DNR|r - Founder", expected = "Founder" },
+        { input = "|cFFD700DNR - Founder|r", expected = "|cFFD700Founder|r" },
+        { input = "|c00FFCCFounder - DNR|r", expected = "|c00FFCCFounder|r" },
+        { input = "|CFF00FFDNR|R", expected = "" },
+        { input = "|CFF00FFDNR|R - |C00FFCCFounder|R", expected = "|C00FFCCFounder|R" },
+        { input = "|cFFD700DNR|r - |t16:16:EsoUI/Art/currency/currency_gold.dds|t 5k", expected = "|t16:16:EsoUI/Art/currency/currency_gold.dds|t 5k" },
+        { input = "|cFFD700|t16:16:EsoUI/Art/currency/currency_gold.dds|t DNR|r", expected = "|cFFD700|t16:16:EsoUI/Art/currency/currency_gold.dds|t|r" },
+        { input = "|H1:display:@Echo|h@Echo|h - DNR", expected = "|H1:display:@Echo|h@Echo|h" },
+        { input = "DNR - |H1:display:@Echo|h@Echo|h", expected = "|H1:display:@Echo|h@Echo|h" },
+        { input = "|H1:display:@DNR|h@DNR|h - Founder", expected = "|H1:display:@DNR|h@DNR|h - Founder" },
+        { input = "|cFFD700DNR unless higher|r", expected = "" },
+        { input = "|cFFD700DNR unless higher|r - Founder", expected = "Founder" },
+        { input = "|cFFD700Founder|r", expected = "|cFFD700Founder|r" },
+        { input = "|cFFD700DNR - Founder", expected = "|cFFD700Founder|r" },
+        { input = "|cFFD700DNR|r\n|c00FFCCFounder|r", expected = "|c00FFCCFounder|r" },
+        { input = "|cFFD700Founder - |r|cFF00FFDNR|r", expected = "|cFFD700Founder|r" },
+        { input = "|cFFD700DNR|r |c00FFCC - Founder|r", expected = "|c00FFCCFounder|r" },
+        { input = "Founder - |cFF00FFDNR|r - VIP", expected = "Founder - VIP" },
+        { input = "|cFFD700Founder - DNR - VIP|r", expected = "|cFFD700Founder - VIP|r" },
+        { input = "(|cFFD700DNR|r) Founder", expected = "Founder" },
+        { input = "[|cFFD700DNR|r]", expected = "" },
+        { input = "|cFFD700|cFF00FFDNR|r - Founder", expected = "Founder" },
+        { input = "|cFFD700DNR|r|r - Founder", expected = "Founder" },
+        { input = "|cFFD700DNR\n|c00FFCCFounder|r", expected = "|c00FFCCFounder|r" },
+        { input = "|H1:item:1|h|cFFD700DNR Ring|r|h - Founder", expected = "|H1:item:1|h|cFFD700DNR Ring|r|h - Founder" },
+        { input = "|h1:display:@DNR|h@DNR|h - Founder", expected = "|h1:display:@DNR|h@DNR|h - Founder" },
+        { input = "||cFFD700DNR||r", expected = "||cFFD700DNR||r" },
+        { input = "|||cFFD700DNR|r", expected = "||" },
+        { input = "|cFFD700Founder - DNR||r", expected = "|cFFD700Founder - ||r|r" },
+        { input = "Founder || DNR", expected = "Founder" },
+        { input = "100% || Founder - DNR", expected = "100% || Founder" },
     },
 }
 
 local function FormatWelcomeDurationShort(secs)
-    secs = math.max(0, math.floor(tonumber(secs) or 0))
+    local n = tonumber(secs)
+    if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
+        n = 0
+    end
+    secs = math.floor(n)
     if secs >= 86400 then
         local days = math.floor(secs / 86400)
         if days >= 7 then
@@ -270,7 +541,27 @@ local WELCOME_WEEK_STEPS = { 0, 1, 2, 3, 4, 6, 8 }
 local SALES_STEPS = { 0, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000 }
 local COUNT_STEPS = { 0, 1, 2, 3, 5, 10, 20, 50, 100 }
 local DUES_STEPS = { 0, 8, 500, 1000, 2500, 5000, 10000, 20000, 25000, 50000, 100000 }
-local MODES = { "OR", "SUM", "AND" }
+
+local function SanitizeNonNegInt(raw, maxVal)
+    local cap = maxVal or 1e11
+    local n
+    if type(raw) == "string" then
+        local cleaned = raw:gsub(",", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if cleaned == "" or cleaned:match("^[%+%-]?0[xX]") then
+            return 0
+        end
+        n = tonumber(cleaned)
+    else
+        n = tonumber(raw)
+    end
+    if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
+        return 0
+    end
+    if n > cap then
+        n = cap
+    end
+    return math.floor(n)
+end
 
 --[[ =========================================================================
      STATE & CONFIGURATION
@@ -2046,9 +2337,9 @@ function FR:BuildAutoRanksUI(parent)
     local filters = {
         { id = "all", label = "All", width = 42 },
         { id = "changes", label = "Changes", width = 62 },
-        { id = "promote", label = "|t14:14:EsoUI/Art/Buttons/pointsplus_up.dds|t Promote", width = 78 },
-        { id = "demote", label = "|t14:14:EsoUI/Art/Buttons/pointsplus_down.dds|t Demote", width = 74 },
-        { id = "exempt", label = "|t14:14:EsoUI/Art/Campaign/overview_guildOwner_icon.dds|t Exempt", width = 74 },
+        { id = "promote", label = "|t14:14:EsoUI/Art/Buttons/large_uparrow_up.dds|t Promote", width = 78 },
+        { id = "demote", label = "|t14:14:EsoUI/Art/Buttons/large_downarrow_up.dds|t Demote", width = 74 },
+        { id = "exempt", label = "|t14:14:/esoui/art/miscellaneous/locked_up.dds|t Exempt", width = 74 },
     }
     self.autoRankFilterBtns = {}
 
@@ -2958,19 +3249,19 @@ function FR:CommitRankConfigEditBoxes(guildId)
         local rCfg = gConfig.ranks[r]
         if rCtrl and rCfg and not rCtrl:IsHidden() and not rCfg.isOfficer and not rCfg.isIgnored and not rCfg.isWelcome then
             if rCtrl.sEdit and not rCtrl.sEditBg:IsHidden() then
-                local v = math.max(0, math.floor(tonumber(rCtrl.sEdit:GetText()) or 0))
+                local v = SanitizeNonNegInt(rCtrl.sEdit:GetText(), 1e11)
                 rCfg.minSales = v
                 rCtrl.sEdit:SetText(tostring(v))
                 if rCtrl.sEdit.LoseFocus then rCtrl.sEdit:LoseFocus() end
             end
             if rCtrl.cEdit and not rCtrl.cEditBg:IsHidden() then
-                local v = math.max(0, math.floor(tonumber(rCtrl.cEdit:GetText()) or 0))
+                local v = SanitizeNonNegInt(rCtrl.cEdit:GetText(), 1e6)
                 rCfg.minSalesCount = v
                 rCtrl.cEdit:SetText(tostring(v))
                 if rCtrl.cEdit.LoseFocus then rCtrl.cEdit:LoseFocus() end
             end
             if rCtrl.dEdit and not rCtrl.dEditBg:IsHidden() then
-                local v = math.max(0, math.floor(tonumber(rCtrl.dEdit:GetText()) or 0))
+                local v = SanitizeNonNegInt(rCtrl.dEdit:GetText(), 1e11)
                 rCfg.minDues = v
                 rCtrl.dEdit:SetText(tostring(v))
                 if rCtrl.dEdit.LoseFocus then rCtrl.dEdit:LoseFocus() end
@@ -3310,7 +3601,7 @@ function FR:RefreshRankConfigDrawer()
 
                 -- Wire editbox lost focus / enter
                 rCtrl.sEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
+                    local val = SanitizeNonNegInt(edit:GetText(), 1e11)
                     rCfg.minSales = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)
@@ -3323,7 +3614,7 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.sEdit:SetHandler("OnEnter", function(edit) edit:LoseFocus() end)
 
                 rCtrl.cEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
+                    local val = SanitizeNonNegInt(edit:GetText(), 1e6)
                     rCfg.minSalesCount = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)
@@ -3336,7 +3627,7 @@ function FR:RefreshRankConfigDrawer()
                 rCtrl.cEdit:SetHandler("OnEnter", function(edit) edit:LoseFocus() end)
 
                 rCtrl.dEdit:SetHandler("OnFocusLost", function(edit)
-                    local val = math.max(0, math.floor(tonumber(edit:GetText()) or 0))
+                    local val = SanitizeNonNegInt(edit:GetText(), 1e11)
                     rCfg.minDues = val
                     edit:SetText(tostring(val))
                     self:StampGuildRankConfigUpdated(gId)
@@ -3542,7 +3833,7 @@ function FR:RefreshAutoRanksGrid(keepScrollPos)
     end
 
     if self.autoRanksSummaryLbl then
-        self.autoRanksSummaryLbl:SetText(string.format("Evaluated: |cFFFFFF%d|r  |  |t12:12:EsoUI/Art/Buttons/pointsplus_up.dds|t |c59E08A%d|r  |  |t12:12:EsoUI/Art/Buttons/pointsplus_down.dds|t |cFF6666%d|r  |  |c888888Kept: %d|r  |  |t12:12:EsoUI/Art/Campaign/overview_guildOwner_icon.dds|t |c00FFCC%d|r",
+        self.autoRanksSummaryLbl:SetText(string.format("Evaluated: |cFFFFFF%d|r  |  |t12:12:EsoUI/Art/Buttons/large_uparrow_up.dds|t |c59E08A%d|r  |  |t12:12:EsoUI/Art/Buttons/large_downarrow_up.dds|t |cFF6666%d|r  |  |c888888Kept: %d|r  |  |t12:12:/esoui/art/miscellaneous/locked_up.dds|t |c00FFCC%d|r",
             #self.autoRankResults, pCount, dCount, kCount, xCount))
     end
 
@@ -3604,18 +3895,18 @@ function FR:BindAutoRankRow(row, item, idx)
     end
     row.curRank:SetText(string.format("|cCCCCCC%s|r", item.currentRankName))
 
-    local tgtColor = (item.action == "PROMOTE" and "|t14:14:EsoUI/Art/Buttons/pointsplus_up.dds|t |c59E08A")
-        or (item.action == "DEMOTE" and "|t14:14:EsoUI/Art/Buttons/pointsplus_down.dds|t |cFF6666")
+    local tgtColor = (item.action == "PROMOTE" and "|t14:14:EsoUI/Art/Buttons/large_uparrow_up.dds|t |c59E08A")
+        or (item.action == "DEMOTE" and "|t14:14:EsoUI/Art/Buttons/large_downarrow_up.dds|t |cFF6666")
         or "|c888888"
     row.tgtRank:SetText(string.format("%s%s|r", tgtColor, item.targetRankName))
 
     local actBadge = "|c888888KEPT|r"
     if item.isExempt then
-        actBadge = "|t14:14:EsoUI/Art/Campaign/overview_guildOwner_icon.dds|t |c00FFCCEXEMPT|r"
+        actBadge = "|t14:14:/esoui/art/miscellaneous/locked_up.dds|t |c00FFCCEXEMPT|r"
     elseif item.action == "PROMOTE" then
-        actBadge = "|t14:14:EsoUI/Art/Buttons/pointsplus_up.dds|t |c59E08APROMOTE|r"
+        actBadge = "|t14:14:EsoUI/Art/Buttons/large_uparrow_up.dds|t |c59E08APROMOTE|r"
     elseif item.action == "DEMOTE" then
-        actBadge = "|t14:14:EsoUI/Art/Buttons/pointsplus_down.dds|t |cFF6666DEMOTE|r"
+        actBadge = "|t14:14:EsoUI/Art/Buttons/large_downarrow_up.dds|t |cFF6666DEMOTE|r"
     end
     row.action:SetText(actBadge)
 
@@ -3785,7 +4076,7 @@ function FR:HandleAutoRanksSlash(argStr)
         local handle = parts[2]
         local norm = NormalizeAutoRankHandle(handle)
         if norm == "" then
-            self.PrintChat("Usage: |cFF9900/fissal ranks " .. sub .. " @handle [post|dealers|caravan|all]|r")
+            self.PrintChat("Usage: |cFF9900/fissal ranks " .. sub .. " @handle [post / dealers / caravan / all]|r")
             return
         end
         local mode = (sub == "ignore" and "ignore") or (sub == "nodemote" and "nodemote") or nil
@@ -4727,13 +5018,6 @@ function FR:EnsureWelcomeDispatchBar()
     bar:SetClampedToScreen(true)
     bar:SetMouseEnabled(true)
     bar:SetMovable(true)
-    if self.ApplyPopupDrawOrder then
-        self:ApplyPopupDrawOrder(bar, DT_HIGH, 96)
-    else
-        if bar.SetDrawTier and DT_HIGH then bar:SetDrawTier(DT_HIGH) end
-        if bar.SetDrawLayer and DL_CONTROLS then bar:SetDrawLayer(DL_CONTROLS) end
-        if bar.SetDrawLevel then bar:SetDrawLevel(96) end
-    end
     bar:SetHidden(true)
 
     local bg = wm:CreateControl("$(parent)_Bg", bar, CT_BACKDROP)
@@ -4771,6 +5055,14 @@ function FR:EnsureWelcomeDispatchBar()
     lbl:SetFont("ZoFontGameBold")
     lbl:SetText("|c00FFCCAuto-Welcome:|r Dispatching...")
     bar.lbl = lbl
+
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(bar, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.welcomeDispatchBar) or 6000)
+    else
+        if bar.SetDrawTier and DT_HIGH then bar:SetDrawTier(DT_HIGH) end
+        if bar.SetDrawLayer and DL_CONTROLS then bar:SetDrawLayer(DL_CONTROLS) end
+        if bar.SetDrawLevel then bar:SetDrawLevel(6000) end
+    end
 
     self.welcomeDispatchBar = bar
     return bar

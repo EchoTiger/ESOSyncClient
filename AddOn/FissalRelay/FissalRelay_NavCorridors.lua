@@ -28,6 +28,11 @@ local MAX_SPAWNS_PER_HUB      = 6      -- Cap stored spawn/cluster variants per 
 local MIN_AVG_SPEED_MPS       = 2.2    -- Filter out bank/writ/AFK errands (< 2.2 m/s avg travel speed)
 local RECORDER_TICK_MS        = 300    -- Lightweight 3.3 Hz breadcrumb sampling only while recording
 local RECORDER_TIMER_NAME     = "FissalRelay_NavCorridorRecorder"
+local INTRA_ZONE_JUMP_CM      = 3500   -- >= 35m single-tick jump detects intra-zone wayshrine/house port
+local INTRA_ZONE_PORT_TICK_MS = 250    -- Lightweight post-port watcher interval
+local INTRA_ZONE_PORT_MAX_MS  = 15000  -- Stop watching after 15s if no jump or zone load occurred
+local INTRA_ZONE_SETTLE_MS    = 350    -- Match EVENT_PLAYER_ACTIVATED settle delay
+local INTRA_ZONE_PORT_TIMER   = "FissalRelay_NavIntraZonePortWatcher"
 
 local function IsNamedSpawnKey(sk)
     if type(sk) ~= "string" then return false end
@@ -72,6 +77,10 @@ local function NormSpawnKey(raw)
     s = s:gsub("[^%w_]+", "_"):gsub("^_+", ""):gsub("_+$", "")
     if #s > 40 then s = s:sub(1, 40) end
     return (s ~= "") and s or "spawn"
+end
+
+local function IsFiniteNumber(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
 local function Dist3DCm(ax, ay, az, bx, by, bz)
@@ -451,7 +460,7 @@ function FR:GetHubPathingStatus(hubKey)
         return {
             state = "session_updated",
             shortBadge = "|c59E08A[Path Updated!]|r",
-            menuBadge = "|c59E08A[Updated ★]|r",
+            menuBadge = "|c59E08A[Updated *]|r",
             detail = string.format("Updated this session (%s, %.0fm, %d pts)", sessionInfo.action or "Learned", sessionInfo.len or 0, sessionInfo.nodes or 0),
         }
     elseif learnedCount > 0 then
@@ -466,14 +475,14 @@ function FR:GetHubPathingStatus(hubKey)
             state = "needs_coords",
             shortBadge = "|cFF6666[Needs 3D]|r",
             menuBadge = "|cFF6666[Needs 3D]|r",
-            detail = string.format("%d trader(s) missing exact 3D coordinates — visit & interact", missingCoords),
+            detail = string.format("%d trader(s) missing exact 3D coordinates - visit & interact", missingCoords),
         }
     elseif bakedCount == 0 then
         return {
             state = "needs_path",
             shortBadge = "|cFFAA00[Needs Path]|r",
             menuBadge = "|cFFAA00[Needs Path]|r",
-            detail = "No 3D corridor yet — sprint here with /fr navlearn to improve",
+            detail = "No 3D corridor yet - sprint here with /fr navlearn to improve",
         }
     end
 
@@ -520,7 +529,7 @@ function FR:GetZonePathingSummary(zoneUpper)
 
     local parts = {}
     if sessionUpdatedHubs > 0 then
-        parts[#parts + 1] = string.format("|c59E08A★ %d Updated|r", sessionUpdatedHubs)
+        parts[#parts + 1] = string.format("|c59E08A* %d Updated|r", sessionUpdatedHubs)
     elseif updatedHubs > 0 then
         parts[#parts + 1] = string.format("|c59E08A%d Local Updated|r", updatedHubs)
     end
@@ -532,9 +541,9 @@ function FR:GetZonePathingSummary(zoneUpper)
     end
     local summaryText
     if #parts == 0 then
-        summaryText = (totalHubs > 0) and "|c59E08A✓ Zone 3D Pathing Ready|r" or "|c888888Refuge only|r"
+        summaryText = (totalHubs > 0) and "|c59E08A[OK] Zone 3D Pathing Ready|r" or "|c888888Refuge only|r"
     else
-        summaryText = table.concat(parts, " • ")
+        summaryText = table.concat(parts, " | ")
         if (needsPathHubs > 0 or needsCoordsHubs > 0) and not self._navLearnMappingMode then
             summaryText = summaryText .. " |c888888(/fr navlearn)|r"
         end
@@ -740,9 +749,140 @@ function FR:StopNavCorridorRecording(reason)
     end
 end
 
+function FR:StopNavIntraZonePortWatcher()
+    EVENT_MANAGER:UnregisterForUpdate(INTRA_ZONE_PORT_TIMER)
+    self._navIntraZoneWatch = nil
+    self._navIntraZoneWatchGen = (self._navIntraZoneWatchGen or 0) + 1
+end
+
+-- Cancels a still-pending teleport watcher when the player cancels recall via movement/combat/death at origin.
+-- Never cancels if already triggered (settling), mid-load, or already displaced >= INTRA_ZONE_JUMP_CM.
+function FR:CancelPendingNavPortIfUnmoved()
+    local w = self._navIntraZoneWatch
+    if not w or w.triggered then return false end
+    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
+    if GetUnitRawWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+    end
+    if not curZoneId or curZoneId <= 0 or curZoneId ~= w.zoneId then
+        return false
+    end
+    if not IsFiniteNumber(pwx) or not IsFiniteNumber(pwy) or not IsFiniteNumber(pwz) then
+        return false
+    end
+    local dStep = Dist3DCm(w.lastX, w.lastY, w.lastZ, pwx, pwy, pwz)
+    if dStep >= INTRA_ZONE_JUMP_CM then
+        return false
+    end
+    local hubKey = w.hubKey
+    self:StopNavIntraZonePortWatcher()
+    if self._navPendingPort and self._navPendingPort.hubKey == hubKey then
+        self._navPendingPort = nil
+    end
+    if self._speedrunPortPendingHubKey and self._speedrunPortPendingHubKey == hubKey then
+        self._speedrunPortPendingHubKey = nil
+    end
+    return true
+end
+
+function FR:TickNavIntraZonePortWatcher()
+    local w = self._navIntraZoneWatch
+    if not w or w.triggered or self._navIntraZoneWatchGen ~= w.gen then
+        EVENT_MANAGER:UnregisterForUpdate(INTRA_ZONE_PORT_TIMER)
+        return
+    end
+
+    local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+    if nowMs < (w.startMs or nowMs) or nowMs >= (w.expiresAtMs or 0) then
+        self:StopNavIntraZonePortWatcher()
+        return
+    end
+
+    if not self._navPendingPort or self._navPendingPort.hubKey ~= w.hubKey then
+        self:StopNavIntraZonePortWatcher()
+        return
+    end
+
+    local curZoneId, pwx, pwy, pwz = 0, 0, 0, 0
+    if GetUnitRawWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+    end
+    if not curZoneId or curZoneId <= 0 then
+        return
+    end
+    if curZoneId ~= w.zoneId then
+        self:StopNavIntraZonePortWatcher()
+        return
+    end
+    if not IsFiniteNumber(pwx) or not IsFiniteNumber(pwy) or not IsFiniteNumber(pwz) then
+        return
+    end
+
+    local dStep = Dist3DCm(w.lastX, w.lastY, w.lastZ, pwx, pwy, pwz)
+    if dStep < INTRA_ZONE_JUMP_CM then
+        w.lastX, w.lastY, w.lastZ = pwx, pwy, pwz
+        return
+    end
+
+    w.triggered = true
+    EVENT_MANAGER:UnregisterForUpdate(INTRA_ZONE_PORT_TIMER)
+    local watchGen = w.gen
+    local expectedZoneId = w.zoneId
+    local expectedHubKey = w.hubKey
+
+    zo_callLater(function()
+        if self._navIntraZoneWatchGen ~= watchGen then return end
+        local curZ, settleX, settleY, settleZ = 0, nil, nil, nil
+        if GetUnitRawWorldPosition then
+            curZ, settleX, settleY, settleZ = GetUnitRawWorldPosition("player")
+        elseif GetUnitWorldPosition then
+            curZ, settleX, settleY, settleZ = GetUnitWorldPosition("player")
+        end
+        curZ = tonumber(curZ) or 0
+        self._navIntraZoneWatch = nil
+        if curZ <= 0 or curZ ~= expectedZoneId then return end
+
+        local pending = self._navPendingPort
+        if not pending or pending.hubKey ~= expectedHubKey then return end
+        self._navPendingPort = nil
+
+        if self._speedrunPortPendingHubKey == pending.hubKey then
+            self._speedrunArrivedHubKey = self._speedrunPortPendingHubKey
+            self._speedrunPortPendingHubKey = nil
+            self._speedrunArrivedAt = GetTimeStamp and GetTimeStamp() or 0
+        end
+        if self.ClearTeleportInFlightLock then
+            self:ClearTeleportInFlightLock("arrived")
+        end
+
+        self._navLastIntraZoneArrival = {
+            hubKey = pending.hubKey,
+            zoneId = curZ,
+            x = IsFiniteNumber(settleX) and settleX or nil,
+            y = IsFiniteNumber(settleY) and settleY or nil,
+            z = IsFiniteNumber(settleZ) and settleZ or nil,
+            ms = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0,
+        }
+        if self.StartNavCorridorRecording then
+            self:StartNavCorridorRecording(pending.hubKey, pending.spawnKey, nil, true)
+        end
+        if self.UpdateWayfinderHUD then
+            self:UpdateWayfinderHUD(true)
+        elseif self.UpdateSpeedrunHUD then
+            self:UpdateSpeedrunHUD(true)
+        end
+    end, INTRA_ZONE_SETTLE_MS)
+end
+
 -- Called by ExecuteHubTeleport / PortToBidStop right before initiating a fast travel / house port
 function FR:NotifyNavTeleportStarted(hubKey, method)
     if not hubKey or hubKey == "" then return end
+    self:StopNavIntraZonePortWatcher()
+    self._navLastIntraZoneArrival = nil
     local spawnKey = "port"
     if type(method) == "table" then
         if method.kind == "house_out" then
@@ -762,6 +902,31 @@ function FR:NotifyNavTeleportStarted(hubKey, method)
         spawnKey = spawnKey,
         startedAt = GetTimeStamp and GetTimeStamp() or 0,
     }
+
+    local startZoneId, startX, startY, startZ = 0, nil, nil, nil
+    if GetUnitRawWorldPosition then
+        startZoneId, startX, startY, startZ = GetUnitRawWorldPosition("player")
+    elseif GetUnitWorldPosition then
+        startZoneId, startX, startY, startZ = GetUnitWorldPosition("player")
+    end
+    if startZoneId and startZoneId > 0 and IsFiniteNumber(startX) and IsFiniteNumber(startY) and IsFiniteNumber(startZ) then
+        local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+        self._navIntraZoneWatch = {
+            gen = self._navIntraZoneWatchGen or 0,
+            hubKey = hubKey,
+            spawnKey = spawnKey,
+            zoneId = startZoneId,
+            lastX = startX,
+            lastY = startY,
+            lastZ = startZ,
+            startMs = nowMs,
+            expiresAtMs = nowMs + INTRA_ZONE_PORT_MAX_MS,
+            triggered = false,
+        }
+        EVENT_MANAGER:RegisterForUpdate(INTRA_ZONE_PORT_TIMER, INTRA_ZONE_PORT_TICK_MS, function()
+            self:TickNavIntraZonePortWatcher()
+        end)
+    end
 end
 
 local function ResolveNearestHubInZone(self, curZoneId, pwx, pwy, pwz)
@@ -938,7 +1103,13 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
     local zoneId = rec.zoneId
     local cityLabel = resolvedCity or rec.city or hubKey
     self:StopNavCorridorRecording("arrived")
-    if not hubKey or hubKey == "" then return false end
+    local hudActive = (self.wayfinderMode ~= "status") and self.hud and not self.hud:IsHidden()
+    if not hubKey or hubKey == "" then
+        if hudActive and self.UpdateWayfinderHUD then
+            self:UpdateWayfinderHUD(true)
+        end
+        return false
+    end
 
     local saved, info = self:PersistLearnedNavCorridor(hubKey, spawnKey, zoneId, arrivedTrader, nodes, durSec)
     if saved and type(info) == "table" then
@@ -949,13 +1120,12 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
             len = info.lengthM,
             nodes = info.nodes,
         }
-        local hudActive = (self.wayfinderMode ~= "status") and self.hud and not self.hud:IsHidden()
         if hudActive and self.UpdateWayfinderHUD then
             self:UpdateWayfinderHUD(true)
         end
         if self._navLearnMappingMode or hudActive or (self.savedVars and self.savedVars.settings and self.savedVars.settings.debugMode) then
             self.PrintChat(string.format(
-                "|c00FFCCNav3D Corridor %s:|r |cFFD700%s|r (%s) — |c59E08A%d pts|r, %.0fm in %.1fs",
+                "|c00FFCCNav3D Corridor %s:|r |cFFD700%s|r (%s) - |c59E08A%d pts|r, %.0fm in %.1fs",
                 info.improved and "Improved" or "Learned",
                 cityLabel, spawnKey, info.nodes, info.lengthM, info.durationSec
             ))
@@ -964,8 +1134,13 @@ function FR:CompleteNavCorridorRecording(arrivedTrader, targetWx, targetWy, targ
                     info.improved and "Improved" or "Learned", cityLabel, info.lengthM, info.nodes))
             end
         end
-    elseif self._navLearnMappingMode and info and info ~= "not_faster" then
-        self.PrintChat(string.format("|cFFAA00Nav3D Learn skipped (%s):|r %s", tostring(cityLabel), tostring(info)))
+    else
+        if hudActive and self.UpdateWayfinderHUD then
+            self:UpdateWayfinderHUD(true)
+        end
+        if self._navLearnMappingMode and info and info ~= "not_faster" then
+            self.PrintChat(string.format("|cFFAA00Nav3D Learn skipped (%s):|r %s", tostring(cityLabel), tostring(info)))
+        end
     end
     return saved
 end
@@ -993,10 +1168,28 @@ function FR:TickNavCorridorRecorder()
         self:StopNavCorridorRecording("zone_changed")
         return
     end
+    if not IsFiniteNumber(pwx) or not IsFiniteNumber(pwy) or not IsFiniteNumber(pwz) then
+        return
+    end
 
     local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
     if (nowMs - (rec.startMs or nowMs)) > (MAX_RECORD_DURATION_S * 1000) then
         self:StopNavCorridorRecording("timeout")
+        return
+    end
+
+    local dLast = Dist3DCm(rec.lastX, rec.lastY, rec.lastZ, pwx, pwy, pwz)
+    local isMappingMode = (self._navLearnMappingMode == true)
+    local isWayfinderActive = (self.wayfinderMode == "speedrun" or self.wayfinderMode == "bidtrail" or self.wayfinderMode == "zonenav")
+        and self.hud and not self.hud:IsHidden()
+    if dLast >= INTRA_ZONE_JUMP_CM and (isMappingMode or isWayfinderActive) then
+        if self._navIntraZoneWatch then
+            self:StopNavCorridorRecording("intra_zone_port_pending")
+            return
+        end
+        -- Native World Map intra-zone teleport skips EVENT_PLAYER_ACTIVATED: restart cleanly at landing spot.
+        self:StopNavCorridorRecording("intra_zone_hop")
+        self:StartNavCorridorRecording(nil, nil, nil, true)
         return
     end
 
@@ -1010,7 +1203,6 @@ function FR:TickNavCorridorRecorder()
     end
 
     -- Append 3D breadcrumb every 7.5m (750 cm)
-    local dLast = Dist3DCm(rec.lastX, rec.lastY, rec.lastZ, pwx, pwy, pwz)
     if dLast >= SAMPLE_STEP_CM then
         if #rec.crumbs >= MAX_RAW_CRUMBS then
             self:StopNavCorridorRecording("max_crumbs")
@@ -1040,11 +1232,11 @@ function FR:ToggleNavLearnMappingMode(forceState)
     end
     self._navLearnMappingMode = nxt
     if nxt then
-        self.PrintChat("|c59E08ANav3D Mapping Mode: ON|r — Port to any Wayshrine/House & sprint straight to traders (overland/city hubs; instanced Outlaws Refuges skipped). Type |c00FFCC/fr navlearn|r again when done.")
+        self.PrintChat("|c59E08ANav3D Mapping Mode: ON|r - Port to any Wayshrine/House & sprint straight to traders (overland/city hubs; instanced Outlaws Refuges skipped). Type |c00FFCC/fr navlearn|r again when done.")
         self:StartNavCorridorRecording(nil, nil, nil, true)
     else
         self:StopNavCorridorRecording("mapping_mode_off")
-        self.PrintChat("|cFFAA00Nav3D Mapping Mode: OFF|r — Casual play stays 100% quiet (corridors only learn during active Wayfinder runs or Fissal ports).")
+        self.PrintChat("|cFFAA00Nav3D Mapping Mode: OFF|r - Casual play stays 100% quiet (corridors only learn during active Wayfinder runs or Fissal ports).")
     end
     return nxt
 end
@@ -1062,7 +1254,7 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
     elseif GetUnitWorldPosition then
         curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
     end
-    if not curZoneId or curZoneId <= 0 then return false end
+    if not curZoneId or curZoneId <= 0 or not IsFiniteNumber(pwx) or not IsFiniteNumber(pwy) or not IsFiniteNumber(pwz) then return false end
 
     local pinnedByPort = (hubKey ~= nil and hubKey ~= "")
     local cat = self.EnsureZoneTraderCatalog and self:EnsureZoneTraderCatalog() or nil
@@ -1157,6 +1349,33 @@ function FR:StartNavCorridorRecording(hubKey, spawnKey, forceCity, allowBlind)
 end
 
 function FR:OnNavCorridorPlayerActivated(initial)
+    self:StopNavIntraZonePortWatcher()
+    if initial then
+        self._navLastIntraZoneArrival = nil
+    elseif not self._navPendingPort and self._navLastIntraZoneArrival then
+        local lastArr = self._navLastIntraZoneArrival
+        local curZoneId, pwx, pwy, pwz = 0, nil, nil, nil
+        if GetUnitRawWorldPosition then
+            curZoneId, pwx, pwy, pwz = GetUnitRawWorldPosition("player")
+        elseif GetUnitWorldPosition then
+            curZoneId, pwx, pwy, pwz = GetUnitWorldPosition("player")
+        end
+        curZoneId = tonumber(curZoneId) or 0
+        local nowMs = GetGameTimeMilliseconds and GetGameTimeMilliseconds() or 0
+        local withinSettlePos = true
+        if IsFiniteNumber(lastArr.x) and IsFiniteNumber(lastArr.y) and IsFiniteNumber(lastArr.z)
+            and IsFiniteNumber(pwx) and IsFiniteNumber(pwy) and IsFiniteNumber(pwz)
+        then
+            withinSettlePos = Dist3DCm(lastArr.x, lastArr.y, lastArr.z, pwx, pwy, pwz) < INTRA_ZONE_JUMP_CM
+        end
+        self._navLastIntraZoneArrival = nil
+        if curZoneId > 0 and curZoneId == lastArr.zoneId
+            and withinSettlePos
+            and nowMs >= (lastArr.ms or nowMs) and (nowMs - (lastArr.ms or nowMs)) <= 1500
+        then
+            return
+        end
+    end
     self:StopNavCorridorRecording("activated")
     local pending = self._navPendingPort
     self._navPendingPort = nil
@@ -1281,12 +1500,18 @@ function FR:BuildNavCorridorsLuaExport()
                 for _, pt in ipairs(rec.nodes) do
                     pts[#pts + 1] = string.format("{%d,%d,%d}", math.floor(pt[1] or 0), math.floor(pt[2] or 0), math.floor(pt[3] or 0))
                 end
+                local zNum = tonumber(rec.z)
+                local lenNum = tonumber(rec.len)
+                local durNum = tonumber(rec.dur)
+                if not zNum or zNum ~= zNum or zNum == math.huge or zNum == -math.huge then zNum = 0 end
+                if not lenNum or lenNum ~= lenNum or lenNum == math.huge or lenNum == -math.huge then lenNum = 0 end
+                if not durNum or durNum ~= durNum or durNum == math.huge or durNum == -math.huge then durNum = 0 end
                 lines[#lines + 1] = string.format(
                     '        ["%s"] = { z = %d, len = %.1f, dur = %.1f, trader = "%s", nodes = { %s } },',
                     EscapeLuaStr(sk),
-                    tonumber(rec.z) or 0,
-                    tonumber(rec.len) or 0,
-                    tonumber(rec.dur) or 0,
+                    math.floor(zNum),
+                    lenNum,
+                    durNum,
                     EscapeLuaStr(rec.trader or ""),
                     table.concat(pts, ", ")
                 )
@@ -1297,6 +1522,42 @@ function FR:BuildNavCorridorsLuaExport()
     lines[#lines + 1] = "}"
 
     return table.concat(lines, "\n") .. "\n", hubCount, pathCount
+end
+
+-- Plain UTF-8 byte-boundary truncation for raw Lua source text (never interprets '|' as ESO markup,
+-- because hub keys such as "deshaan|tal'deic grounds" contain literal '|t' sequences).
+local function TruncatePlainUtf8(str, maxBytes)
+    if not str then return "" end
+    str = tostring(str)
+    local rawMax = tonumber(maxBytes)
+    if not rawMax or rawMax ~= rawMax or rawMax == math.huge or rawMax == -math.huge then
+        return ""
+    end
+    maxBytes = math.floor(rawMax)
+    if maxBytes <= 0 then return "" end
+    if #str <= maxBytes then return str end
+
+    local len = #str
+    local i = 1
+    local bestCut = 0
+    while i <= len do
+        local b = string.byte(str, i)
+        local charLen = 1
+        if b >= 0xF0 then
+            charLen = 4
+        elseif b >= 0xE0 then
+            charLen = 3
+        elseif b >= 0xC0 then
+            charLen = 2
+        end
+        local unitEnd = i + charLen - 1
+        if unitEnd > len or unitEnd > maxBytes then
+            break
+        end
+        bestCut = unitEnd
+        i = unitEnd + 1
+    end
+    return (bestCut > 0) and string.sub(str, 1, bestCut) or ""
 end
 
 function FR:ShowNavCorridorExportModal()
@@ -1315,11 +1576,11 @@ function FR:ShowNavCorridorExportModal()
         modal:SetMouseEnabled(true)
         modal:SetMovable(true)
         if self.ApplyPopupDrawOrder then
-            self:ApplyPopupDrawOrder(modal, DT_HIGH, 96)
+            self:ApplyPopupDrawOrder(modal, DT_HIGH, (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.navExportModal) or 10000)
         else
             if modal.SetDrawTier and DT_HIGH then modal:SetDrawTier(DT_HIGH) end
             if modal.SetDrawLayer and DL_CONTROLS then modal:SetDrawLayer(DL_CONTROLS) end
-            if modal.SetDrawLevel then modal:SetDrawLevel(96) end
+            if modal.SetDrawLevel then modal:SetDrawLevel(10000) end
         end
         modal:SetHidden(true)
 
@@ -1343,7 +1604,7 @@ function FR:ShowNavCorridorExportModal()
         closeBtn:SetFont("ZoFontGameBold")
         closeBtn:SetNormalFontColor(0.75, 0.75, 0.75, 1)
         closeBtn:SetMouseOverFontColor(1, 0.35, 0.35, 1)
-        closeBtn:SetText("×")
+        closeBtn:SetText("X")
         closeBtn:SetHandler("OnClicked", function() modal:SetHidden(true) end)
 
         local sub = wm:CreateControl("$(parent)_Sub", modal, CT_LABEL)
@@ -1369,6 +1630,14 @@ function FR:ShowNavCorridorExportModal()
         eb:SetMultiLine(true)
         eb:SetMaxInputChars(32000)
         eb:SetMouseEnabled(true)
+        eb:SetHandler("OnTextChanged", function(ctrl)
+            -- Guard against accidental backspace/typing while preserving SelectAll + Ctrl+C focus
+            if not modal._settingExportText and modal._lastExportText and ctrl:GetText() ~= modal._lastExportText then
+                modal._settingExportText = true
+                ctrl:SetText(modal._lastExportText)
+                modal._settingExportText = false
+            end
+        end)
         eb:SetHandler("OnEscape", function(ctrl)
             ctrl:LoseFocus()
             modal:SetHidden(true)
@@ -1414,15 +1683,37 @@ function FR:ShowNavCorridorExportModal()
     end
 
     if self.EnsureEscCloseHook then self:EnsureEscCloseHook() end
-    self.navExportModal.subLbl:SetText(string.format(
-        "Learned: |c59E08A%d corridor(s)|r across |cFFD700%d hub(s)|r  •  Press Ctrl+A then Ctrl+C to bake into FissalRelay_NavCorridors.lua",
-        pathCount, hubCount
-    ))
-    self.navExportModal.editBox:SetText(luaText)
+    local maxChars = (self.navExportModal.editBox.GetMaxInputChars and self.navExportModal.editBox:GetMaxInputChars()) or 32000
+    local displayText = luaText
+    if #luaText > maxChars then
+        displayText = TruncatePlainUtf8(luaText, maxChars)
+        self.navExportModal.subLbl:SetText(string.format(
+            "|cFF5555[TRUNCATED: showing %d of %d bytes]|r  |  Read SavedVariables.navCorridors directly for full export",
+            #displayText, #luaText
+        ))
+    else
+        self.navExportModal.subLbl:SetText(string.format(
+            "Learned: |c59E08A%d corridor(s)|r across |cFFD700%d hub(s)|r  |  Press Ctrl+A then Ctrl+C to bake into FissalRelay_NavCorridors.lua",
+            pathCount, hubCount
+        ))
+    end
+    self.navExportModal._settingExportText = true
+    self.navExportModal.editBox:SetText(displayText)
+    -- Store the exact text retained by editBox (handles platform truncation or newline normalization)
+    self.navExportModal._lastExportText = (self.navExportModal.editBox.GetText and self.navExportModal.editBox:GetText()) or displayText
+    self.navExportModal._settingExportText = false
     self.navExportModal:SetHidden(false)
-    self.navExportModal.editBox:TakeFocus()
-    if self.navExportModal.editBox.SelectAll then
-        self.navExportModal.editBox:SelectAll()
+    local navLvl = (self.POPUP_DRAW_LEVELS and self.POPUP_DRAW_LEVELS.navExportModal) or 10000
+    if self.ApplyPopupDrawOrder then
+        self:ApplyPopupDrawOrder(self.navExportModal, DT_HIGH, navLvl)
+    end
+    local blockedByHigher = (self.IsHigherPopupOpen and self:IsHigherPopupOpen(navLvl, self.navExportModal))
+        or (self.confirmModal and (not self.confirmModal:IsHidden()))
+    if not blockedByHigher then
+        self.navExportModal.editBox:TakeFocus()
+        if self.navExportModal.editBox.SelectAll then
+            self.navExportModal.editBox:SelectAll()
+        end
     end
 
     self.PrintChat(string.format(
@@ -1459,7 +1750,7 @@ function FR:ClearLearnedNavCorridors(targetArg)
         sv[hubKey] = nil
         if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("nav_corridor_clear") end
         self._wayfinderGpsLastState = nil
-        self.PrintChat(string.format("|cFFAA00Nav3D Corridors:|r Cleared learned corridor(s) for |cFFD700%s|r — sprint from spawn to re-learn!", hubKey))
+        self.PrintChat(string.format("|cFFAA00Nav3D Corridors:|r Cleared learned corridor(s) for |cFFD700%s|r - sprint from spawn to re-learn!", hubKey))
     else
         self.PrintChat("|cFFAA00Nav3D Corridors:|r No learned corridor found for current hub (use |c00FFCC/fr navclear all|r to clear all).")
     end
@@ -1472,6 +1763,7 @@ end)
 
 if EVENT_PLAYER_DEACTIVATED then
     EVENT_MANAGER:RegisterForEvent("FissalRelay_NavCorridorDeact", EVENT_PLAYER_DEACTIVATED, function()
+        FR:StopNavIntraZonePortWatcher()
         FR:StopNavCorridorRecording("deactivated")
     end)
 end

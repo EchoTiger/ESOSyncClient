@@ -30,8 +30,8 @@ FR.bidsList = {}
 FR.reconList = {}
 
 local function FormatTimestampESO(ts)
-    ts = tonumber(ts) or 0
-    if ts <= 0 then return "Recorded" end
+    ts = tonumber(ts)
+    if not ts or ts ~= ts or ts == math.huge or ts == -math.huge or ts <= 0 then return "Recorded" end
     if GetDateStringFromTimestamp then
         local ok, dStr = pcall(GetDateStringFromTimestamp, ts)
         if ok and dStr and dStr ~= "" then
@@ -89,7 +89,10 @@ function FR:CollectBidsData()
     local guildFilt = self.bidsGuildFilter or "ALL"
 
     for _, b in ipairs(rawBids) do
-        local ts = tonumber(b.timestamp) or 0
+        local rawTs = tonumber(b.timestamp)
+        local ts = (rawTs and rawTs == rawTs and rawTs >= 0 and rawTs < math.huge) and rawTs or 0
+        local rawAmt = tonumber(b.amount)
+        local amt = (rawAmt and rawAmt == rawAmt and rawAmt >= 0 and rawAmt <= 1e11) and rawAmt or 0
         local matchGuild = (guildFilt == "ALL") or (b.guildId == guildFilt)
         local matchRound = true
 
@@ -115,11 +118,11 @@ function FR:CollectBidsData()
                 id = b.id,
                 timestamp = ts,
                 guildId = b.guildId,
-                guildName = b.guildName or (b.guildId and GetGuildName(b.guildId)) or "Guild",
-                bidder = b.bidder or "Staff",
-                kioskName = b.kioskName or "Unknown Kiosk",
-                amount = tonumber(b.amount) or 0,
-                statusText = statusText,
+                guildName = tostring(b.guildName or (b.guildId and GetGuildName(b.guildId)) or "Guild"),
+                bidder = tostring(b.bidder or "Staff"),
+                kioskName = tostring(b.kioskName or "Unknown Kiosk"),
+                amount = amt,
+                statusText = tostring(statusText or "Pending"),
                 statusColor = statusColor,
                 rawStatus = b.status,
                 refundTime = b.refundTime,
@@ -184,15 +187,30 @@ function FR:EnsureReconMasterCache()
 
     local reconMap = {}
 
+    local function SanitizeFiniteTs(raw)
+        local n = tonumber(raw)
+        if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
+            return 0
+        end
+        return n
+    end
+    local function SanitizeFiniteGid(raw)
+        local n = tonumber(raw)
+        if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
+            return 0
+        end
+        return math.floor(n)
+    end
+
     local function IsKioskVacant(k)
-        if k.guildId and tonumber(k.guildId) and tonumber(k.guildId) > 0 then return false end
+        if k.guildId and SanitizeFiniteGid(k.guildId) > 0 then return false end
         local rawSrc = tostring(k.source or "")
         local src = (self.StripVacancyProvenanceTag and self.StripVacancyProvenanceTag(rawSrc)) or rawSrc
         if src == "Guild Finder Sweep" or src == "Guild ID Probe" or src == "Owned Guild Stall" or src == "Owned Ledger" then
             return false
         end
         if k.isOpen == true or k.isVacant == true then return true end
-        local gName = string.lower(k.guildName or "")
+        local gName = string.lower(tostring(k.guildName or ""))
         if gName == "" or gName == "none" or gName == "empty" or gName == "open" or gName == "vacant" or gName == "unhired" or gName == "no trader" or gName == "open spot" or gName == "none (open spot)" or gName == "no hiring guild (vacant)" or gName == "unclaimed" then
             return true
         end
@@ -232,14 +250,14 @@ function FR:EnsureReconMasterCache()
             local traderKey = string.lower(canonicalName)
             local existing = reconMap[traderKey]
             local isOpen = IsKioskVacant(sk)
-            local ts = tonumber(sk.timestamp or sk.updatedAt) or 0
+            local ts = SanitizeFiniteTs(sk.timestamp or sk.updatedAt)
             local isCur = (ts >= curWeekStart and curWeekStart > 0)
             reconMap[traderKey] = {
                 trader = canonicalName,
                 city = (resolved and resolved.city) or sk.city or (existing and existing.city) or "Unknown",
                 zone = (resolved and resolved.zone) or sk.zone or (existing and existing.zone) or "Unknown",
-                guildId = tonumber(sk.guildId) or 0,
-                guildName = isOpen and "None (Open Spot)" or (sk.guildName or "Unknown"),
+                guildId = SanitizeFiniteGid(sk.guildId),
+                guildName = isOpen and "None (Open Spot)" or tostring(sk.guildName or "Unknown"),
                 timestamp = ts,
                 isOpen = isOpen,
                 isCurrentWeek = isCur,
@@ -263,11 +281,11 @@ function FR:EnsureReconMasterCache()
                 local traderKey = string.lower(canonicalName)
                 local isOpen = IsKioskVacant(k)
                 local existing = reconMap[traderKey]
-                local ts = tonumber(k.timestamp) or 0
+                local ts = SanitizeFiniteTs(k.timestamp)
                 local existingIsSheet = existing and (existing.source == "Spreadsheet" or existing.source == "Tamriel United")
                 if not existing or ts >= (existing.timestamp or 0) or (ts >= curWeekStart and curWeekStart > 0 and existingIsSheet) then
                     local isCur = (ts >= curWeekStart and curWeekStart > 0)
-                    local effGuildName = k.guildName or "None"
+                    local effGuildName = tostring(k.guildName or "None")
                     if not isOpen and string.lower(effGuildName) == "vacant" then
                         effGuildName = "Available Trader Kiosk"
                     end
@@ -275,7 +293,7 @@ function FR:EnsureReconMasterCache()
                         trader = canonicalName,
                         city = (resolved and resolved.city) or k.city or (existing and existing.city) or "?",
                         zone = (resolved and resolved.zone) or k.zone or (existing and existing.zone) or "?",
-                        guildId = tonumber(k.guildId) or 0,
+                        guildId = SanitizeFiniteGid(k.guildId),
                         guildName = isOpen and "None (Open Spot)" or effGuildName,
                         timestamp = ts,
                         isOpen = isOpen,
@@ -328,21 +346,21 @@ function FR:EnsureReconMasterCache()
             unverifiedCount = unverifiedCount + 1
         end
 
-        local lowerNotes = string.lower(k.notes or "")
-        local lowerCity = string.lower(k.city or "")
+        local lowerNotes = string.lower(tostring(k.notes or ""))
+        local lowerCity = string.lower(tostring(k.city or ""))
         k._isOutlaw = (string.find(lowerNotes, "outlaw", 1, true) ~= nil) or (string.find(lowerCity, "refuge", 1, true) ~= nil)
-        k._sortTrader = string.lower(k.trader or "")
-        k._sortLoc = lowerCity .. " " .. string.lower(k.zone or "")
-        k._sortGuild = string.lower(k.guildName or "")
-        k._sortSource = string.lower(k.source or "")
+        k._sortTrader = string.lower(tostring(k.trader or ""))
+        k._sortLoc = lowerCity .. " " .. string.lower(tostring(k.zone or ""))
+        k._sortGuild = string.lower(tostring(k.guildName or ""))
+        k._sortSource = string.lower(tostring(k.source or ""))
         k._searchHay = string.lower(string.format("%s %s %s %s %s %s %s",
-            k.trader or "",
-            k.city or "",
-            k.zone or "",
-            k.guildName or "",
-            k.source or "",
-            k.notes or "",
-            priorGuild or ""))
+            tostring(k.trader or ""),
+            tostring(k.city or ""),
+            tostring(k.zone or ""),
+            tostring(k.guildName or ""),
+            tostring(k.source or ""),
+            tostring(k.notes or ""),
+            tostring(priorGuild or "")))
 
         masterRows[#masterRows + 1] = k
     end
@@ -843,8 +861,9 @@ function FR:BuildBidsReconUI(parent)
             EVENT_MANAGER:UnregisterForUpdate("FissalRelay_ReconSearchDebounce")
             EVENT_MANAGER:RegisterForUpdate("FissalRelay_ReconSearchDebounce", 120, function()
                 EVENT_MANAGER:UnregisterForUpdate("FissalRelay_ReconSearchDebounce")
+                if self.bidsSubView ~= "recon" then return end
                 self:CollectReconData()
-                if self.bidsSubView == "recon" and self.bidsRibbonLbl then
+                if self.bidsRibbonLbl then
                     local verifiedWk = self.reconVerifiedThisWeekCount or 0
                     local vacantCnt = self.reconVacantCount or 0
                     local unverifiedCnt = self.reconUnverifiedCount or 0
@@ -1658,13 +1677,17 @@ function FR:BuildBidsReconUI(parent)
                 normalTextColor = { 0.40, 1.0, 0.70, 1 },
                 hoverTextColor = { 1, 1, 1, 1 },
                 tooltipTitle = function()
+                    local bp = row.bidPlanData
+                    if bp then
+                        return string.format("Port -> %s (%s)", bp.city or "Hub", bp.zoneDisplay or bp.zone or "?")
+                    end
                     local h = row.speedrunData
                     return h and string.format("Port -> %s (%s)", h.city or "Hub", h.zone or "?") or "Speedrun Teleport"
                 end,
                 tooltipText = function()
-                    local h = row.speedrunData
-                    if not h or not h.teleport then return "Click to teleport to this hub." end
-                    local tp = h.teleport
+                    local item = row.bidPlanData or row.speedrunData
+                    if not item or not item.teleport then return "Click to teleport to this hub." end
+                    local tp = item.teleport
                     local costStr = (tp.cost and tp.cost > 0) and (ZO_LocalizeDecimalNumber(tp.cost) .. "g") or "Free (0g)"
                     return string.format("Route: %s [%s]\n%s\n\nLeft-click: Teleport immediately\nRight-click: Choose alternate route",
                         tp.label or "None", costStr, tp.hint or "")
@@ -1860,7 +1883,7 @@ function FR:BuildBidsReconUI(parent)
                     InformationTooltip:AddLine(string.format("- Bid Amount: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(b.amount)), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("- Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("- Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
-                    if b.refundTime and b.refundTime > 0 then
+                    if b.refundTime and b.refundTime > 0 and b.refundTime < math.huge then
                         local refAgo = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - b.refundTime))
                         InformationTooltip:AddLine(string.format("- Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
                     end
@@ -1902,15 +1925,35 @@ function FR:BuildBidsReconUI(parent)
                     InformationTooltip:AddLine("- Right-click row to teleport to this hub", "ZoFontGameSmall")
                 elseif control.bidPlanData then
                     local bp = control.bidPlanData
+                    local reqGold = (bp.requiredBankGold ~= nil) and bp.requiredBankGold or (bp.amount or 0)
                     InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
                     InformationTooltip:AddLine(string.format("|cFFD700#%d %s|r |c00FFCC[%s]|r", bp.routeRank or 1, bp.trader or "?", bp.guildName or "Guild"), "ZoFontGameBold")
                     InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r%s", bp.city or "?", bp.zoneDisplay or bp.zone or "?", bp.isOutlaw and " |cFF66CC(Outlaw)|r" or ""), "ZoFontGameSmall")
                     InformationTooltip:AddLine(string.format("- Planned Bid: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(bp.amount or 0)), "ZoFontGameSmall")
-                    if bp.bankGold then
-                        local bColor = (bp.bankGold >= bp.amount) and "59E08A" or "FF5555"
-                        InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
+                    if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
+                        InformationTooltip:AddLine(string.format("- Raise Escrow: |c00FFCC%s gold escrowed|r (need |cFFD700%s gold|r bank delta)",
+                            ZO_LocalizeDecimalNumber(bp.escrowedBidAmount), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
                     end
-                    InformationTooltip:AddLine(string.format("- Status: %s", bp.isPlaced and ("|c59E08AOK " .. (bp.placedSource or "Placed") .. "|r") or "|cFFD700o Pending|r"), "ZoFontGameSmall")
+                    if bp.bankGold then
+                        local bColor = (bp.bankGold >= reqGold) and "59E08A" or "FF5555"
+                        if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
+                            InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r (delta needed: %sg)",
+                                bColor, ZO_LocalizeDecimalNumber(bp.bankGold), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
+                        else
+                            InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
+                        end
+                    end
+                    local statusText = bp.isPlaced and ("|c59E08AOK " .. (bp.placedSource or "Placed") .. "|r")
+                        or (bp.isGuildCapped and string.format("|cFF6633[!] Guild Full (%d/%d)|r", bp.guildActiveBids or 10, bp.guildMaxBids or 10))
+                        or (bp.isBidRaise and "|c00FFCC^ Raise Pending|r")
+                        or "|cFFD700o Pending|r"
+                    InformationTooltip:AddLine(string.format("- Status: %s", statusText), "ZoFontGameSmall")
+                    if type(bp.warRoomWarnings) == "table" and #bp.warRoomWarnings > 0 then
+                        for _, w in ipairs(bp.warRoomWarnings) do
+                            local wColor = (w.severity == "danger") and "FF66AA" or "FFBB33"
+                            InformationTooltip:AddLine(string.format("- |c%s[!] %s|r", wColor, tostring(w.message or "")), "ZoFontGameSmall")
+                        end
+                    end
                     if bp.notes and bp.notes ~= "" then
                         InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", bp.notes), "ZoFontGameSmall")
                     end
@@ -2232,22 +2275,29 @@ function FR:UpdateReconSweepProgressBar()
 
     if st and st.active then
         if st.phase == "guild_finder" then
-            local totalPasses = math.max(1, tonumber(st.totalPasses) or 9)
-            local passIdx = math.max(1, tonumber(st.passIndex) or 1)
+            local totalPasses = tonumber(st.totalPasses) or 9
+            if totalPasses ~= totalPasses or totalPasses == math.huge or totalPasses < 1 then totalPasses = 9 end
+            local passIdx = tonumber(st.passIndex) or 1
+            if passIdx ~= passIdx or passIdx == math.huge or passIdx < 1 then passIdx = 1 end
             pct = math.min(1, math.max(0.03, (passIdx / totalPasses) * 0.35))
         elseif st.phase == "guild_probe" then
-            local totalProbes = math.max(1, tonumber(st.totalProbes) or 1)
-            local probeIdx = math.max(0, tonumber(st.probeIndex) or 0)
+            local totalProbes = tonumber(st.totalProbes) or 1
+            if totalProbes ~= totalProbes or totalProbes == math.huge or totalProbes < 1 then totalProbes = 1 end
+            local probeIdx = tonumber(st.probeIndex) or 0
+            if probeIdx ~= probeIdx or probeIdx == math.huge or probeIdx < 0 then probeIdx = 0 end
             pct = math.min(1, 0.35 + ((probeIdx / totalProbes) * 0.65))
         else
             pct = 0.05
         end
         self.reconProgressFill:SetColor(0.95, 0.72, 0.22, 0.98)
-    elseif totalDir > 0 then
-        local verifiedWk = (self.bidsSubView == "speedrun" and self.speedrunStats and self.speedrunStats.verifiedWeekCount)
+    elseif totalDir and totalDir == totalDir and totalDir > 0 and totalDir < math.huge then
+        local verifiedWk = tonumber((self.bidsSubView == "speedrun" and self.speedrunStats and self.speedrunStats.verifiedWeekCount)
             or self.reconVerifiedThisWeekCount
             or (self.GetCurrentWeekKioskCount and self:GetCurrentWeekKioskCount())
-            or 0
+            or 0) or 0
+        if verifiedWk ~= verifiedWk or verifiedWk == math.huge or verifiedWk < 0 then
+            verifiedWk = 0
+        end
         pct = math.max(0, math.min(1, verifiedWk / totalDir))
         self.reconProgressFill:SetColor(0.35, 0.88, 0.54, 0.92)
     end
@@ -2425,10 +2475,11 @@ function FR:UpdateBidsUI()
             table.sort(gParts)
             local guildBreak = (#gParts > 0) and ("  |  " .. table.concat(gParts, " | ")) or ""
             local capSummary = ((stats.capped or 0) > 0) and string.format(", |cFF6633%d full|r", stats.capped) or ""
+            local warnSummary = ((stats.warRoomWarningCount or 0) > 0) and string.format("  |  |cFF8833[!] %d warn|r", stats.warRoomWarningCount) or ""
             self.bidsRibbonLbl:SetText(string.format(
-                "|cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r%s)  |  Total: |cFFD700%sg|r%s",
+                "|cFFD700%s:|r |cFFFFFF%d|r stops (|c59E08A%d placed|r, |cFFD700%d left|r%s)  |  Total: |cFFD700%sg|r%s%s",
                 bt.planLabel or "Bid Plan", stats.total or 0, stats.placed or 0, stats.remaining or 0, capSummary,
-                ZO_LocalizeDecimalNumber(stats.totalGold or 0), guildBreak
+                ZO_LocalizeDecimalNumber(stats.totalGold or 0), guildBreak, warnSummary
             ))
         elseif isBids then
             local totalBids = #self.bidsList
@@ -2556,7 +2607,10 @@ function FR:BindBidsReconRow(row, item, idx)
     if isBidPlan then
         local isPlaced = (item.isPlaced == true)
         local isCapped = (not isPlaced) and (item.isGuildCapped == true)
-        local lowFunds = (not isPlaced) and (not isCapped) and (item.bankGold ~= nil) and (item.bankGold < (item.amount or 0))
+        local reqGold = (item.requiredBankGold ~= nil) and item.requiredBankGold or (item.amount or 0)
+        local lowFunds = (not isPlaced) and (not isCapped) and (item.bankGold ~= nil) and (item.bankGold < reqGold)
+        local hasWarWarn = (item.hasWarRoomWarning == true)
+        local warnPrefix = (hasWarWarn and item.warRoomPrimaryTag) and (item.warRoomPrimaryTag .. " ") or ""
         if row.rowBg then
             if isPlaced then
                 row._isCheckedDim = true
@@ -2567,6 +2621,9 @@ function FR:BindBidsReconRow(row, item, idx)
             elseif lowFunds then
                 row._isVacatedHighlight = true
                 row.rowBg:SetCenterColor(0.18, 0.06, 0.05, 0.78)
+            elseif hasWarWarn then
+                row._isVacatedHighlight = true
+                row.rowBg:SetCenterColor(0.16, 0.10, 0.03, 0.78)
             end
         end
 
@@ -2582,17 +2639,21 @@ function FR:BindBidsReconRow(row, item, idx)
         if isPlaced then
             row.col2:SetText(string.format("|c778877%s - %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|c779977%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
-            row.col4:SetText(string.format("|c59E08A* %s|r", item.placedSource or "Placed"))
+            row.col4:SetText(string.format("%s|c59E08A* %s|r", warnPrefix, item.placedSource or "Placed"))
         elseif isCapped then
             row.col2:SetText(string.format("|c887777%s - %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
             row.col3:SetText(string.format("|c887777%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
-            row.col4:SetText(string.format("|cFF6633[!] Guild Full (%d/%d)|r", item.guildActiveBids or 10, item.guildMaxBids or 10))
+            row.col4:SetText(string.format("%s|cFF6633[!] Guild Full (%d/%d)|r", warnPrefix, item.guildActiveBids or 10, item.guildMaxBids or 10))
         else
             row.col2:SetText(string.format("|cFFFFFF%s|r |cAAAAAA- %s (%s)|r%s", item.trader or "?", item.city or "?", item.zoneDisplay or item.zone or "?", outlawTag))
-            row.col3:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
+            if item.isBidRaise and (item.escrowedBidAmount or 0) > 0 then
+                row.col3:SetText(string.format("|c00FFCC^|r |cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
+            else
+                row.col3:SetText(string.format("|cFFD700%sg|r", ZO_LocalizeDecimalNumber(item.amount or 0)))
+            end
             local tp = item.teleport or {}
             local statusStr = lowFunds and "|cFF5555! Low Bank|r" or (tp.label or "|cFFD700o Pending|r")
-            row.col4:SetText(statusStr)
+            row.col4:SetText(warnPrefix .. statusStr)
         end
 
         if row.srPortBtn then
