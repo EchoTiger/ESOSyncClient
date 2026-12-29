@@ -383,14 +383,80 @@ function FR:EnsureBidTrailState()
         if self.savedVars.settings.bidTrailAutoPort == nil then
             self.savedVars.settings.bidTrailAutoPort = true
         end
-        -- Honest 1-Click Co-Pilot invariant: never silently auto-submit without user click
-        self.savedVars.settings.bidTrailAutoBid = false
         if self.savedVars.settings.bidTrailDryRun == nil then
             self.savedVars.settings.bidTrailDryRun = true
+        end
+        -- Unified 3-state Bid Mode: "auto" (submits on 'Bid on Trader' click), "confirm" (1-Click pre-fill), "dryrun" (0g)
+        if self.savedVars.settings.bidTrailDryRun == true then
+            self.savedVars.settings.bidTrailMode = "dryrun"
+            self.savedVars.settings.bidTrailAutoBid = false
+        elseif self.savedVars.settings.bidTrailMode == "confirm" then
+            self.savedVars.settings.bidTrailAutoBid = false
+        else
+            self.savedVars.settings.bidTrailMode = "auto"
+            self.savedVars.settings.bidTrailAutoBid = true
         end
     end
 
     return bt, curWeekStart, curWeekEnd
+end
+
+function FR:GetBidTrailMode()
+    local s = self.savedVars and self.savedVars.settings
+    if not s then return "dryrun" end
+    if s.bidTrailDryRun == true or s.bidTrailMode == "dryrun" then
+        return "dryrun"
+    end
+    if s.bidTrailMode == "confirm" then
+        return "confirm"
+    end
+    return "auto"
+end
+
+function FR:SetBidTrailMode(mode)
+    if not self.savedVars then return "dryrun" end
+    if not self.savedVars.settings then self.savedVars.settings = {} end
+    local s = self.savedVars.settings
+    if mode == "dryrun" then
+        s.bidTrailMode = "dryrun"
+        s.bidTrailDryRun = true
+        s.bidTrailAutoBid = false
+    elseif mode == "confirm" then
+        s.bidTrailMode = "confirm"
+        s.bidTrailDryRun = false
+        s.bidTrailAutoBid = false
+    else
+        mode = "auto"
+        s.bidTrailMode = "auto"
+        s.bidTrailDryRun = false
+        s.bidTrailAutoBid = true
+    end
+    if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+    if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
+        self:UpdateBidsUI()
+    end
+    return mode
+end
+
+function FR:CycleBidTrailMode()
+    local cur = self:GetBidTrailMode()
+    local nxt
+    if cur == "auto" then
+        nxt = "confirm"
+    elseif cur == "confirm" then
+        nxt = "dryrun"
+    else
+        nxt = "auto"
+    end
+    self:SetBidTrailMode(nxt)
+    if nxt == "auto" then
+        self.PrintChat("Bid Mode: |c59E08AAUTO-BID|r (Clicking 'Bid on Trader' on an exact matched stall automatically places the planned bid; pauses on existing bids or War-Room alerts).")
+    elseif nxt == "confirm" then
+        self.PrintChat("Bid Mode: |cFFD7001-CLICK CO-PILOT|r (Pre-fills Guild & Gold in ESO's Bid dialog and waits for your click on Place Bid / [Bid]).")
+    else
+        self.PrintChat("Bid Mode: |c00FFCCDRY-RUN (0g)|r (Practice mode - zero gold spent; safe trail & auto-port testing).")
+    end
+    return nxt
 end
 
 function FR:NormalizeBidPlanEntry(raw, idxFallback, targetFlipOverride, weekStartOverride, strictGuild)
@@ -531,7 +597,11 @@ function FR:LoadFissalBidPlan(forceReload, silent, allowExpiredOverride)
     bt.clearedManifestTs = nil
     bt.planLabel = CleanStr(manifest.label or "Fissal Weekly Bid Set")
     if manifest.dryRunDefault ~= nil and self.savedVars and self.savedVars.settings then
-        self.savedVars.settings.bidTrailDryRun = (manifest.dryRunDefault == true)
+        if manifest.dryRunDefault == true then
+            self:SetBidTrailMode("dryrun")
+        elseif self:GetBidTrailMode() == "dryrun" then
+            self:SetBidTrailMode("auto")
+        end
     end
     if self.MarkSavedVarsDirty then self:MarkSavedVarsDirty("bid_plan_load") end
 
@@ -1379,8 +1449,16 @@ function FR:GetVerifiedGuildKioskInfo(guildId)
             info.existingBidAmount = ex
             if type(ret3) == "boolean" then
                 info.existingBidIsOnThisKiosk = ret3
+                if type(ret4) == "string" and info.existingBidKioskName == "" then
+                    info.existingBidKioskName = CleanStr(ret4)
+                elseif type(ret4) == "number" and ret4 == ret4 and ret4 >= 0 and ret4 < math.huge then
+                    info.weeklyBidsMade = math.floor(ret4)
+                end
+                if type(ret5) == "number" and info.weeklyBidsMade == nil and ret5 == ret5 and ret5 >= 0 and ret5 < math.huge then
+                    info.weeklyBidsMade = math.floor(ret5)
+                end
             elseif type(ret3) == "number" then
-                -- Native ESO C++ signature: GetKioskGuildInfo(guildId) -> bankedMoney, existingBidOnThisKiosk, numTotalBids
+                -- Native ESO C++ signature: GetKioskGuildInfo(guildId) -> bankedMoney, existingBidOnThisKiosk, numTotalBids, queryResult
                 if ret3 == ret3 and ret3 >= 0 and ret3 < math.huge then
                     info.weeklyBidsMade = math.floor(ret3)
                 end
@@ -1389,18 +1467,11 @@ function FR:GetVerifiedGuildKioskInfo(guildId)
                 end
             elseif type(ret3) == "string" then
                 info.existingBidKioskName = CleanStr(ret3)
-            end
-            if type(ret4) == "string" and info.existingBidKioskName == "" then
-                info.existingBidKioskName = CleanStr(ret4)
-            elseif type(ret4) == "number" and info.weeklyBidsMade == nil then
-                if ret4 == ret4 and ret4 >= 0 and ret4 < math.huge then
+                if type(ret4) == "number" and ret4 == ret4 and ret4 >= 0 and ret4 < math.huge then
                     info.weeklyBidsMade = math.floor(ret4)
                 end
-            end
-            if type(ret5) == "number" and info.weeklyBidsMade == nil then
-                if ret5 == ret5 and ret5 >= 0 and ret5 < math.huge then
-                    info.weeklyBidsMade = math.floor(ret5)
-                end
+            elseif ex > 0 then
+                info.existingBidIsOnThisKiosk = true
             end
             if info.weeklyBidsMade ~= nil and info.weeklyBidsMade > 0 then
                 self:RecordLiveWeeklyBidsMade(guildId, info.weeklyBidsMade, true)
@@ -2549,8 +2620,9 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
 
     local matches, canonNpc = self:FindMatchingUnplacedBidsForTrader(npcName, false)
     local cappedMatches = (#matches == 0) and self:FindMatchingUnplacedBidsForTrader(npcName, true) or {}
-    local settings = (self.savedVars and self.savedVars.settings) or {}
-    local isDryRun = (settings.bidTrailDryRun == true)
+    local bidMode = self:GetBidTrailMode()
+    local isDryRun = (bidMode == "dryrun")
+    local isAutoBid = (bidMode == "auto") and (self.wayfinderMode == "bidtrail")
 
     self:CreateBidCopilotBanner()
     local ban = self.bidCopilotBanner
@@ -2588,6 +2660,15 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         local lowFunds = (liveBankGold ~= nil and liveBankGold < requiredBankGold)
         local extraTxt = (#matches > 1) and string.format(" (+%d more guild here)", #matches - 1) or ""
         local hasWarWarn = (stop.hasWarRoomWarning == true)
+        local hasDangerWarWarn = false
+        if hasWarWarn and type(stop.warRoomWarnings) == "table" then
+            for _, w in ipairs(stop.warRoomWarnings) do
+                if w and w.severity == "danger" then
+                    hasDangerWarWarn = true
+                    break
+                end
+            end
+        end
         local warTagPrefix = (hasWarWarn and stop.warRoomPrimaryTag) and (stop.warRoomPrimaryTag .. " ") or ""
         local warNoteLine = (hasWarWarn and stop.warRoomSummary and stop.warRoomSummary ~= "")
             and ("|cFFAA33[!] " .. stop.warRoomSummary .. "|r")
@@ -2629,12 +2710,48 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.subLbl:SetText(blockReason)
             ban.actionBtn:SetHidden(true)
         elseif isBidWindowOpen then
-            -- Never auto-submit GuildKioskBid without a direct user hardware click:
-            -- select exact guild & prefill gold in ESO's native BID_ON_KIOSK_DIALOG, and arm 1-click Fissal button.
+            -- Always sync ESO's native BID_ON_KIOSK_DIALOG (guild dropdown + NewBid gold input)
             local nativeSynced, selName, failReason = self:TryPrefillNativeBidDialog(stop)
             ban.actionBtn:SetHidden(false)
             ban.actionBtn:SetEnabled(true)
             ban.actionBtn:SetText("Bid " .. FormatGoldShort(stop.amount))
+
+            -- Safety-guarded Auto-Bid: when the user explicitly clicks 'Bid on Trader' in Bid Trail mode with Bid: AUTO,
+            -- submit 1 fresh exact-matched planned bid automatically (1 click = 1 bid; pauses on existing bids or danger alerts).
+            self._lastAutoBidStopTs = self._lastAutoBidStopTs or {}
+            local nowMs = (GetGameTimeMilliseconds and GetGameTimeMilliseconds()) or 0
+            local lastAutoMs = self._lastAutoBidStopTs[stop.key] or 0
+            local autoCooldownOk = (lastAutoMs == 0) or (nowMs <= 0) or ((nowMs - lastAutoMs) >= 5000)
+            local bankVerifiedOk = (liveBankGold ~= nil and liveBankGold >= requiredBankGold)
+            local canAutoSubmitNow = isAutoBid
+                and (not self._autoBidConsumedThisOpen)
+                and (not self._bidSubmitInFlight)
+                and bankVerifiedOk
+                and (not hasExistingBid)
+                and (not hasDangerWarWarn)
+                and autoCooldownOk
+
+            if canAutoSubmitNow then
+                self._autoBidConsumedThisOpen = true
+                self._lastAutoBidStopTs[stop.key] = nowMs
+                ban.bg:SetEdgeColor(0.25, 0.98, 0.55, 1.0)
+                ban.titleLbl:SetText(string.format("%s|c59E08A[AUTO-BID] PLACING:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+                ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Bid: |cFFD700%sg|r  |  Bank: |c59E08A%s|r",
+                    stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
+                ban.subLbl:SetText("|c59E08ASubmitting verified planned bid automatically...|r")
+                ban.actionBtn:SetEnabled(false)
+                ban.actionBtn:SetText("Bidding...")
+                SyncBidBannerSubLayout(ban, false)
+                self:AnchorBidCopilotBanner(true)
+                ban:SetHidden(false)
+                local submitted = self:SubmitPlannedGuildKioskBid(stop)
+                if not submitted then
+                    self._autoBidConsumedThisOpen = false
+                    ban.actionBtn:SetEnabled(true)
+                    ban.actionBtn:SetText("Bid " .. FormatGoldShort(stop.amount))
+                end
+                return
+            end
 
             if not nativeSynced then
                 local selNote = (selName and selName ~= "") and (" (" .. selName .. ")") or ""
@@ -2670,8 +2787,8 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                         stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(existingBidAmount), existingLoc, bankTxt))
                 end
                 ban.subLbl:SetText(warNoteLine
-                    and (warNoteLine .. "\n|cFFBB33Pre-filled! Click [Bid] or native Update Bid only to raise/overwrite.|r")
-                    or "|cFFBB33Guild & raise amount pre-filled! Click [Bid] or native Update Bid to raise.|r")
+                    and (warNoteLine .. "\n|cFFBB33Auto-Bid paused for safety - click [Bid] or native Update Bid to raise.|r")
+                    or "|cFFBB33Auto-Bid paused on existing bid - click [Bid] or native Update Bid to confirm raise.|r")
             else
                 if hasWarWarn then
                     if stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
@@ -2686,19 +2803,28 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                 ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Bid: |cFFD700%sg|r  |  Bank: |c59E08A%s|r",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
                 if warNoteLine then
-                    ban.subLbl:SetText(warNoteLine .. "\n|cFFD700Pre-filled (non-blocking):|r Click [Bid] or native Place Bid (E).")
+                    ban.subLbl:SetText(warNoteLine .. "\n|cFFD700Paused for review:|r Click [Bid] or native Place Bid (E) to proceed.")
+                elseif isAutoBid and self._autoBidConsumedThisOpen then
+                    ban.subLbl:SetText("|cFFD7002nd Guild Ready (1 click = 1 bid):|r Click [Bid] or native Place Bid (E) to place!")
                 else
                     ban.subLbl:SetText("|cFFD700Guild & Gold Pre-Filled:|r Click [Bid] or native Place Bid (E) to submit!" .. (stop.notes ~= "" and ("  |  " .. stop.notes) or ""))
                 end
             end
         else
             -- In NPC chatter before clicking "Bid on Trader"
+            local autoReadyOnClick = isAutoBid and (not hasExistingBid) and (not hasDangerWarWarn)
             if hasWarWarn and stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
                 ban.bg:SetEdgeColor(1.0, 0.35, 0.75, 1.0)
+            elseif autoReadyOnClick then
+                ban.bg:SetEdgeColor(0.25, 0.95, 0.55, 1.0)
             else
                 ban.bg:SetEdgeColor(0.95, 0.72, 0.16, 1.0)
             end
-            ban.titleLbl:SetText(string.format("%s|c59E08A[OK] MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+            if autoReadyOnClick then
+                ban.titleLbl:SetText(string.format("%s|c59E08A[OK] AUTO-BID ARMED:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+            else
+                ban.titleLbl:SetText(string.format("%s|c59E08A[OK] MATCHED TARGET:|r |cFFFFFF%s|r (%s)%s", warTagPrefix, stop.trader, stop.city, extraTxt))
+            end
             if isBidRaise and escrowedOnThisKiosk > 0 then
                 ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Raise: |cFFD700%sg|r (Delta: |c59E08A%sg|r)  |  Bank: %s",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), ZO_LocalizeDecimalNumber(requiredBankGold), bankTxt))
@@ -2706,9 +2832,15 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                 ban.detailLbl:SetText(string.format("Guild: |c00FFCC%s|r (%d/%d)  |  Planned Bid: |cFFD700%sg|r  |  Bank: %s",
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
             end
-            ban.subLbl:SetText(warNoteLine
-                and (warNoteLine .. "\n|cE6C387Click 'Bid on Trader' to open the bid window & verify.|r")
-                or "|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
+            if autoReadyOnClick then
+                ban.subLbl:SetText(warNoteLine
+                    and (warNoteLine .. "\n|c59E08AClick 'Bid on Trader' to place this bid automatically!|r")
+                    or "|c59E08AClick 'Bid on Trader' to place this planned bid automatically!|r")
+            else
+                ban.subLbl:SetText(warNoteLine
+                    and (warNoteLine .. "\n|cE6C387Click 'Bid on Trader' to pre-fill & review your planned bid.|r")
+                    or "|cE6C387Click 'Bid on Trader' to open the bid window & verify your planned bid.|r")
+            end
             ban.actionBtn:SetHidden(true)
         end
 
@@ -2768,14 +2900,17 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
     local bt = self:EnsureBidTrailState()
     local settings = (self.savedVars and self.savedVars.settings) or {}
     local stats = self.bidTrailStats or { total = 0, placed = 0, remaining = 0, capped = 0, remainingGold = 0 }
-    local isDryRun = (settings.bidTrailDryRun == true)
+    local bidMode = self:GetBidTrailMode()
+    local isDryRun = (bidMode == "dryrun")
+    local isAutoBid = (bidMode == "auto")
     local isAutoPort = (settings.bidTrailAutoPort ~= false)
     local rOrder = (bt and bt.routeOrder) or "hub_priority"
     local orderLabel = (rOrder == "guild" and "By Guild")
         or (rOrder == "strict_priority" and "Strict Priority")
         or "Hub Priority"
 
-    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN 0g]|r" or "|c59E08A[LIVE 1-CLICK]|r"
+    local modeBadge = isDryRun and "|c00FFCC[DRY-RUN 0g]|r"
+        or (isAutoBid and "|c59E08A[AUTO-BID]|r" or "|cFFD700[1-CLICK]|r")
     local cappedTag = ((stats.capped or 0) > 0) and string.format("  |  |cFF6633%d capped|r", stats.capped) or ""
     hud.statusLbl:SetText(string.format("%s  |  Placed: |c59E08A%d/%d|r  |  Left: |cFFD700%sg|r%s",
         modeBadge, stats.placed or 0, stats.total or 0, FormatGoldShort(stats.remainingGold or 0), cappedTag))
@@ -2802,9 +2937,12 @@ function FR:RenderBidTrailWayfinderHUD(hud, skipCollect, styleToggleFn)
         if isDryRun then
             hud.coopBtn:SetText("Dry-Run (0g)")
             if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.0, 0.90, 0.95 }) end
-        else
-            hud.coopBtn:SetText("Bid Mode: LIVE")
+        elseif isAutoBid then
+            hud.coopBtn:SetText("Bid: AUTO")
             if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.25, 0.92, 0.55 }) end
+        else
+            hud.coopBtn:SetText("Bid: 1-Click")
+            if styleToggleFn then styleToggleFn(self, hud.coopBtn, true, { 0.95, 0.72, 0.20 }) end
         end
     end
 
@@ -4108,6 +4246,7 @@ function FR:InitializeBidTrailEngine()
         EVENT_MANAGER:RegisterForEvent(self.name .. "_BidConsiderStart", EVENT_GUILD_KIOSK_CONSIDER_BID_START, function()
             self._inKioskBidWindow = true
             self._lastNativeBidPrefillOk = false
+            self._autoBidConsumedThisOpen = false
             self._recentClosedBidContext = nil
             -- Refresh live weeklyBidsMade counts from C++ GetKioskGuildInfo for all planned guilds while bid window is open
             local bt = self:EnsureBidTrailState()
@@ -4124,15 +4263,19 @@ function FR:InitializeBidTrailEngine()
             local npc = GetUnitName and GetUnitName("interact") or ""
             self._activeBidDialogNpc = npc
             self:UpdateBidCopilotBannerForInteract(npc, true)
-            -- Deferred re-sync if ZO_Dialogs_ShowDialog("BID_ON_KIOSK") finished populating after our event callback
-            if not self._lastNativeBidPrefillOk and zo_callLater then
+            -- Deferred re-sync if ZO_Dialogs_ShowDialog("BID_ON_KIOSK") or C++ guild bank info finished hydrating after tick 0
+            local needDeferredCheck = (not self._lastNativeBidPrefillOk)
+                or (self:GetBidTrailMode() == "auto" and self.wayfinderMode == "bidtrail" and (not self._autoBidConsumedThisOpen) and (not self._bidSubmitInFlight))
+            if needDeferredCheck and zo_callLater then
                 zo_callLater(function()
-                    if self._inKioskBidWindow and not self._lastNativeBidPrefillOk then
+                    if self._inKioskBidWindow and (not self._bidSubmitInFlight)
+                        and ((not self._lastNativeBidPrefillOk) or (self:GetBidTrailMode() == "auto" and self.wayfinderMode == "bidtrail" and not self._autoBidConsumedThisOpen))
+                    then
                         local liveNpc = GetUnitName and GetUnitName("interact") or npc
                         self._activeBidDialogNpc = liveNpc
                         self:UpdateBidCopilotBannerForInteract(liveNpc, true)
                     end
-                end, 40)
+                end, 50)
             end
         end)
     end
@@ -4154,6 +4297,7 @@ function FR:InitializeBidTrailEngine()
             }
             self._inKioskBidWindow = false
             self._lastNativeBidPrefillOk = false
+            self._autoBidConsumedThisOpen = false
             self:HideBidCopilotBanner()
         end)
     end

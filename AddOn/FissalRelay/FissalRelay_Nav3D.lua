@@ -2122,14 +2122,14 @@ function FR:BuildUnifiedWayfinderPane(hud)
         self:StyleTactileButton(coopBtn, {
             tooltipTitle = function()
                 local m = self.wayfinderMode or "speedrun"
-                if m == "bidtrail" then return "Bid Mode: LIVE vs Dry-Run (0g)" end
+                if m == "bidtrail" then return "Bid Mode: AUTO / 1-Click / Dry-Run (0g)" end
                 if m == "zonenav" then return "Open Bid Planner" end
                 return "Flip Recon Co-op Prober"
             end,
             tooltipText = function()
                 local m = self.wayfinderMode or "speedrun"
                 if m == "bidtrail" then
-                    return "LIVE: Auto-selects the exact planned Guild and fills the exact Gold amount in ESO's native Bid dialog, ready for 1-click Place Bid (E) or [Bid].\nDRY-RUN (0g): Practice mode with zero gold spent."
+                    return "AUTO: Clicking 'Bid on Trader' on an exact matched stall automatically submits the planned bid (1 click = 1 bid; pauses on existing bids or War-Room alerts).\n1-CLICK: Pre-fills Guild & Gold in ESO's dialog and waits for your click.\nDRY-RUN (0g): Practice mode with zero gold spent."
                 elseif m == "zonenav" then
                     return "Open the Fissal Bid Planner tab in the Command Console."
                 end
@@ -2141,18 +2141,8 @@ function FR:BuildUnifiedWayfinderPane(hud)
         if not self.savedVars.settings then self.savedVars.settings = {} end
         local m = self.wayfinderMode or "speedrun"
         if m == "bidtrail" then
-            local curDry = (self.savedVars.settings.bidTrailDryRun == true)
-            self.savedVars.settings.bidTrailAutoBid = false
-            if curDry then
-                self.savedVars.settings.bidTrailDryRun = false
-                self.PrintChat("Bid Trail: |c59E08ABID MODE LIVE|r (Auto-selects guild & fills gold in ESO's Bid dialog for 1-click submit).")
-            else
-                self.savedVars.settings.bidTrailDryRun = true
-                self.PrintChat("Bid Trail: |c00FFCCDRY-RUN PRACTICE (0g)|r (Zero gold spent; safe trail & auto-port testing).")
-            end
-            self:UpdateWayfinderHUD(true)
-            if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "bidplan" then
-                self:UpdateBidsUI()
+            if self.CycleBidTrailMode then
+                self:CycleBidTrailMode()
             end
         elseif m == "zonenav" then
             if self.ToggleConsole and self.SelectConsoleTab then

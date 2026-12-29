@@ -1417,22 +1417,19 @@ function FR:BuildBidsReconUI(parent)
     bpModeBtn:SetAnchor(LEFT, bpOrderBtn, RIGHT, 5, 0)
     bpModeBtn:SetDimensions(104, 24)
     bpModeBtn:SetFont("ZoFontGameSmall")
-    bpModeBtn:SetText("Bid Mode: LIVE")
+    bpModeBtn:SetText("Bid: AUTO")
     self:StyleTactileButton(bpModeBtn, {
         normalBg = { 0.04, 0.14, 0.16, 0.92 },
         hoverBg = { 0.08, 0.24, 0.26, 0.98 },
         normalEdge = { 0.0, 0.85, 0.90, 0.88 },
         hoverEdge = { 0.30, 1.0, 1.0, 1.0 },
-        tooltipTitle = "Bid Mode: LIVE vs Dry-Run (0g)",
-        tooltipText = "Toggle between LIVE (auto-selects exact planned Guild & fills Gold in ESO's Bid dialog for 1-click Place Bid / [Bid]) and Dry-Run (0g practice mode with zero gold spent).",
+        tooltipTitle = "Bid Mode: AUTO / 1-Click / Dry-Run (0g)",
+        tooltipText = "Cycle between AUTO (clicking 'Bid on Trader' submits matched planned bid automatically; pauses on existing bids or alerts), 1-Click (pre-fills Guild & Gold and waits for click), and Dry-Run (0g practice).",
     })
     bpModeBtn:SetHandler("OnClicked", function()
-        if not self.savedVars or not self.savedVars.settings then return end
-        local s = self.savedVars.settings
-        s.bidTrailDryRun = not (s.bidTrailDryRun == true)
-        s.bidTrailAutoBid = false
-        self:UpdateBidsUI()
-        if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) end
+        if self.CycleBidTrailMode then
+            self:CycleBidTrailMode()
+        end
     end)
     self.bpModeBtn = bpModeBtn
 
@@ -2452,10 +2449,13 @@ function FR:UpdateBidsUI()
             end
         end
         if self.bpModeBtn then
-            if s.bidTrailDryRun == true then
+            local bMode = self.GetBidTrailMode and self:GetBidTrailMode() or (s.bidTrailDryRun == true and "dryrun" or "auto")
+            if bMode == "dryrun" then
                 self.bpModeBtn:SetText("Dry-Run (0g)")
+            elseif bMode == "confirm" then
+                self.bpModeBtn:SetText("Bid: 1-Click")
             else
-                self.bpModeBtn:SetText("Bid Mode: LIVE")
+                self.bpModeBtn:SetText("Bid: AUTO")
             end
         end
     end
