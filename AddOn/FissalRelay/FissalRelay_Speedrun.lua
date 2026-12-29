@@ -1852,6 +1852,12 @@ function FR:CollectSpeedrunData()
     local unverifiedTotal = 0
     local entrenchedHiddenStalls = 0
     local entrenchedHiddenHubs = 0
+    local unverifiedRefugeHiddenStalls = 0
+    local unverifiedRefugeHiddenHubs = 0
+    local unverifiedFilterHiddenStalls = 0
+    local unverifiedFilterHiddenHubs = 0
+    local unverifiedCheckedHiddenStalls = 0
+    local unverifiedCheckedHiddenHubs = 0
     local claimedVacancyTotal = vacSummary and vacSummary.claimedCount or 0
     local postFlipTotalLogged = vacSummary and vacSummary.totalLogged or 0
 
@@ -2027,6 +2033,9 @@ function FR:CollectSpeedrunData()
                 else
                     traderEntry.reasonDetail = string.format("Historical %d%% churn | %dx past open", math.floor(churn * 100), vacHist)
                 end
+                if k.isSheetCurrentWeek and k.guildName and k.guildName ~= "" and k.guildName ~= "Unverified" then
+                    traderEntry.reasonDetail = traderEntry.reasonDetail .. string.format(" | Sheet: %s (unverified)", k.guildName)
+                end
             end
 
             local isEntrenched = (not traderEntry.isVacated)
@@ -2111,19 +2120,28 @@ function FR:CollectSpeedrunData()
         hub.candidatePreview = table.concat(namesList, ", ")
 
         local passFilter = true
+        local hiddenByRefuge = false
+        local hiddenByModeFilter = false
         if hideRefuges and hub.isOutlaw and hub.vacantStalls == 0 and hub.claimedVacancyStalls == 0 then
             -- In Data Recon mode, still hide refuges only when speedrunHideRefuges is enabled
             passFilter = false
+            hiddenByRefuge = true
+            if hub.unverifiedStalls > 0 then
+                unverifiedRefugeHiddenStalls = unverifiedRefugeHiddenStalls + hub.unverifiedStalls
+                unverifiedRefugeHiddenHubs = unverifiedRefugeHiddenHubs + 1
+            end
         end
         if passFilter then
             if filt == "VACANT" then
                 passFilter = (hub.vacantStalls > 0 or hub.claimedVacancyStalls > 0)
+                if not passFilter and hub.unverifiedStalls > 0 then hiddenByModeFilter = true end
             elseif filt == "VACATED" then
                 if isReconMode then
                     passFilter = (hub.unverifiedStalls > 0 and hub.vacatedStalls > 0)
                 else
                     passFilter = (hub.vacantStalls > 0 or hub.vacatedStalls > 0)
                 end
+                if not passFilter and hub.unverifiedStalls > 0 then hiddenByModeFilter = true end
             elseif filt == "LIKELY" then
                 passFilter = (#hub.candidates > 0)
                 if not passFilter and (hub.entrenchedHiddenCount or 0) > 0 then
@@ -2140,9 +2158,19 @@ function FR:CollectSpeedrunData()
             end
             local hay = string.lower(table.concat(hayParts, " "))
             passFilter = (string.find(hay, searchQ, 1, true) ~= nil)
+            if not passFilter and hub.unverifiedStalls > 0 then hiddenByModeFilter = true end
+        end
+
+        if hiddenByModeFilter and not hiddenByRefuge then
+            unverifiedFilterHiddenStalls = unverifiedFilterHiddenStalls + hub.unverifiedStalls
+            unverifiedFilterHiddenHubs = unverifiedFilterHiddenHubs + 1
         end
 
         if passFilter then
+            if hub.checked and #hub.candidates > 0 then
+                unverifiedCheckedHiddenStalls = unverifiedCheckedHiddenStalls + #hub.candidates
+                unverifiedCheckedHiddenHubs = unverifiedCheckedHiddenHubs + 1
+            end
             local primaryMethod, altMethods, tipNote = self:ResolveBestHubTeleport(hub, travelCache)
             hub.teleport = primaryMethod
             hub.altMethods = altMethods
@@ -2182,6 +2210,15 @@ function FR:CollectSpeedrunData()
         unverifiedTotal = unverifiedTotal,
         entrenchedHiddenStalls = entrenchedHiddenStalls,
         entrenchedHiddenHubs = entrenchedHiddenHubs,
+        unverifiedRefugeHiddenStalls = unverifiedRefugeHiddenStalls,
+        unverifiedRefugeHiddenHubs = unverifiedRefugeHiddenHubs,
+        unverifiedFilterHiddenStalls = unverifiedFilterHiddenStalls,
+        unverifiedFilterHiddenHubs = unverifiedFilterHiddenHubs,
+        unverifiedCheckedHiddenStalls = unverifiedCheckedHiddenStalls,
+        unverifiedCheckedHiddenHubs = unverifiedCheckedHiddenHubs,
+        activeFilter = filt,
+        hideRefuges = hideRefuges,
+        searchQuery = searchQ,
         hubCount = #out,
     }
     return out
@@ -2461,7 +2498,9 @@ function FR:PortNextSpeedrunStop()
 
     if not dispHub then
         local stats = self.speedrunStats or {}
-        if self.speedrunFilter == "LIKELY" and (stats.entrenchedHiddenStalls or 0) > 0 then
+        local filt = self.speedrunFilter or "LIKELY"
+        local searchQ = tostring(stats.searchQuery or "")
+        if filt == "LIKELY" and (stats.entrenchedHiddenStalls or 0) > 0 then
             self.speedrunFilter = "ALL"
             self:CollectSpeedrunData()
             self.PrintChat(string.format("|c59E08ASwitched to Full Sweep (All Hubs):|r Revealing %d remaining entrenched stalls across Tamriel.", stats.entrenchedHiddenStalls))
@@ -2469,6 +2508,40 @@ function FR:PortNextSpeedrunStop()
                 self:UpdateBidsUI()
             end
             if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) elseif self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
+            return true
+        end
+        if (filt == "VACANT" or filt == "VACATED" or searchQ ~= "") and ((stats.unverifiedFilterHiddenStalls or 0) > 0 or (stats.unverifiedTotal or 0) > 0) then
+            self.speedrunFilter = "ALL"
+            self.speedrunSearchQuery = ""
+            if self.srSearchEdit and self.srSearchEdit.SetText then
+                self.srSearchEdit:SetText("")
+            end
+            self:CollectSpeedrunData()
+            self.PrintChat(string.format("|c59E08ACleared Flip Recon Filter (%s):|r Showing all remaining unscouted stops (%d stalls).", filt, stats.unverifiedTotal or 0))
+            if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
+                self:UpdateBidsUI()
+            end
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) elseif self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
+            return true
+        end
+        if stats.hideRefuges and (stats.unverifiedRefugeHiddenStalls or 0) > 0 then
+            if self.savedVars then
+                if not self.savedVars.settings then self.savedVars.settings = {} end
+                self.savedVars.settings.speedrunHideRefuges = false
+            end
+            if filt ~= "ALL" and filt ~= "LIKELY" then
+                self.speedrunFilter = "ALL"
+            end
+            self:CollectSpeedrunData()
+            self.PrintChat(string.format("|c59E08AIncluded Outlaws Refuges:|r Revealing %d remaining refuge stall(s).", stats.unverifiedRefugeHiddenStalls))
+            if self.UpdateBidsUI and self.consoleWindow and not self.consoleWindow:IsHidden() and self.bidsSubView == "speedrun" then
+                self:UpdateBidsUI()
+            end
+            if self.UpdateWayfinderHUD then self:UpdateWayfinderHUD(true) elseif self.UpdateSpeedrunHUD then self:UpdateSpeedrunHUD(true) end
+            return true
+        end
+        if (stats.unverifiedCheckedHiddenStalls or 0) > 0 then
+            self:ResetSpeedrunChecks()
             return true
         end
         self.PrintChat("Flip Speedrun: No remaining candidate stops match your current filter.")
@@ -3036,7 +3109,16 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
     if not hub then
         local hiddenEntrenched = tonumber(stats.entrenchedHiddenStalls) or 0
         local hiddenHubs = tonumber(stats.entrenchedHiddenHubs) or 0
-        if self.speedrunFilter == "LIKELY" and hiddenEntrenched > 0 then
+        local hiddenByFilter = tonumber(stats.unverifiedFilterHiddenStalls) or 0
+        local hiddenRefuges = tonumber(stats.unverifiedRefugeHiddenStalls) or 0
+        local hiddenRefugeHubs = tonumber(stats.unverifiedRefugeHiddenHubs) or 0
+        local hiddenChecked = tonumber(stats.unverifiedCheckedHiddenStalls) or 0
+        local hiddenCheckedHubs = tonumber(stats.unverifiedCheckedHiddenHubs) or 0
+        local activeFilt = self.speedrunFilter or "LIKELY"
+        local searchQ = tostring(stats.searchQuery or "")
+        local unverifiedTotal = tonumber(stats.unverifiedTotal) or 0
+
+        if activeFilt == "LIKELY" and hiddenEntrenched > 0 then
             hud.stopBox:SetEdgeColor(0.25, 0.95, 0.55, 0.95)
             hud.hubTitle:SetText("|c59E08A* High-Yield Recon Complete!|r")
             hud.stallsLbl:SetText(string.format("Remaining %d stall(s) in %d hub(s) are entrenched multi-week holders.", hiddenEntrenched, hiddenHubs))
@@ -3044,6 +3126,35 @@ function FR:RenderSpeedrunWayfinderContent(skipCollect)
             hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed) | /fr vacant for report",
                 stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
             hud.portBtn:SetText("Full Sweep (All)")
+            hud.portBtn:SetEnabled(true)
+        elseif (activeFilt == "VACANT" or activeFilt == "VACATED" or searchQ ~= "") and (hiddenByFilter > 0 or unverifiedTotal > 0) then
+            local filtName = (searchQ ~= "") and ("Search: " .. searchQ)
+                or (activeFilt == "VACANT" and "Vacant *" or "Vacated")
+            hud.stopBox:SetEdgeColor(0.95, 0.72, 0.20, 0.95)
+            hud.hubTitle:SetText(string.format("|cFFAA33Filter Active:|r %s", filtName))
+            hud.stallsLbl:SetText(string.format("%d unscouted stall(s) hidden by active filter (%d total remaining).",
+                hiddenByFilter > 0 and hiddenByFilter or unverifiedTotal, unverifiedTotal))
+            hud.routeLbl:SetText("Click |cFFD700[Show All Unscouted]|r below to clear filter & resume sweep.")
+            hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed)",
+                stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
+            hud.portBtn:SetText("Show All Unscouted")
+            hud.portBtn:SetEnabled(true)
+        elseif stats.hideRefuges and hiddenRefuges > 0 then
+            hud.stopBox:SetEdgeColor(0.0, 0.85, 0.80, 0.95)
+            hud.hubTitle:SetText("|c59E08A* Overland Recon Complete!|r")
+            hud.stallsLbl:SetText(string.format("%d Outlaws Refuge stall(s) in %d refuge(s) hidden by [No Refuges].", hiddenRefuges, hiddenRefugeHubs))
+            hud.routeLbl:SetText("Click |cFFD700[Include Refuges]|r below to scout remaining refuges.")
+            hud.hintLbl:SetText(string.format("Post-flip empty logged: %d (%d claimed)",
+                stats.postFlipTotalLogged or 0, stats.claimedVacancyTotal or 0))
+            hud.portBtn:SetText("Include Refuges")
+            hud.portBtn:SetEnabled(true)
+        elseif hiddenChecked > 0 then
+            hud.stopBox:SetEdgeColor(0.95, 0.72, 0.20, 0.95)
+            hud.hubTitle:SetText("|cFFAA33Skipped Hubs Remaining!|r")
+            hud.stallsLbl:SetText(string.format("%d unscouted stall(s) inside %d checked-off hub(s).", hiddenChecked, hiddenCheckedHubs))
+            hud.routeLbl:SetText("Click |cFFD700[Reset Checks]|r below to revisit skipped hubs.")
+            hud.hintLbl:SetText("")
+            hud.portBtn:SetText("Reset Checks")
             hud.portBtn:SetEnabled(true)
         else
             hud.stopBox:SetEdgeColor(0.35, 0.28, 0.16, 0.75)

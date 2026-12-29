@@ -562,6 +562,7 @@ function FR:LookupTraderCurrentOwner(traderName)
                 if string.lower(r.trader or "") == tLower then
                     if r.isCurrentWeek and r.isOpen then return "|c59E08AVacant (Open)|r" end
                     if r.isCurrentWeek then return r.guildName or "Owned" end
+                    if r.isSheetCurrentWeek then return string.format("|cFFAA33%s (Sheet)|r", r.guildName or "Unverified") end
                     return r.guildName or "Unverified"
                 end
             end

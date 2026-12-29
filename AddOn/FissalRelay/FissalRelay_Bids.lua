@@ -217,6 +217,15 @@ function FR:EnsureReconMasterCache()
         return false
     end
 
+    local function IsSpreadsheetSource(rawSrc)
+        local clean = tostring(rawSrc or "")
+        if self.StripVacancyProvenanceTag then
+            clean = self.StripVacancyProvenanceTag(clean) or clean
+        end
+        local low = string.lower(clean)
+        return (low == "spreadsheet" or low == "tamriel united")
+    end
+
     -- 0. Seed all canonical Tamriel kiosks from KIOSK_DIRECTORY
     if self.KIOSK_DIRECTORY then
         for traderName, dirInfo in pairs(self.KIOSK_DIRECTORY) do
@@ -230,6 +239,8 @@ function FR:EnsureReconMasterCache()
                 timestamp = 0,
                 isOpen = false,
                 isCurrentWeek = false,
+                isSheetCurrentWeek = false,
+                isSpreadsheetFallback = false,
                 isPriorWeek = false,
                 isUnverified = true,
                 source = "Directory",
@@ -238,7 +249,9 @@ function FR:EnsureReconMasterCache()
         end
     end
 
-    -- 1. Ingest synced spreadsheet kiosks from Fissal Relay (blacklist & directory guarded, preserving Outlaws Refuge notes)
+    -- 1. Ingest synced kiosk table from Fissal Relay (blacklist & directory guarded, preserving Outlaws Refuge notes).
+    -- Tamriel United "Spreadsheet" rows are kept strictly as unverified reference (isSheetCurrentWeek = true,
+    -- isCurrentWeek = false) so Flip Recon never skips stalls based on third-party sheet entries.
     local sheetKiosks = sheetRef or {}
     for key, sk in pairs(sheetKiosks) do
         local rawName = sk.trader or key
@@ -252,6 +265,9 @@ function FR:EnsureReconMasterCache()
             local isOpen = IsKioskVacant(sk)
             local ts = SanitizeFiniteTs(sk.timestamp or sk.updatedAt)
             local isCur = (ts >= curWeekStart and curWeekStart > 0)
+            local rowSrc = sk.source or "Spreadsheet"
+            local isSheet = IsSpreadsheetSource(rowSrc)
+            local isRelayCur = isCur and (not isSheet)
             reconMap[traderKey] = {
                 trader = canonicalName,
                 city = (resolved and resolved.city) or sk.city or (existing and existing.city) or "Unknown",
@@ -260,10 +276,12 @@ function FR:EnsureReconMasterCache()
                 guildName = isOpen and "None (Open Spot)" or tostring(sk.guildName or "Unknown"),
                 timestamp = ts,
                 isOpen = isOpen,
-                isCurrentWeek = isCur,
+                isCurrentWeek = isRelayCur,
+                isSheetCurrentWeek = isCur and isSheet,
+                isSpreadsheetFallback = isSheet,
                 isPriorWeek = (ts > 0 and not isCur),
-                isUnverified = (ts == 0),
-                source = sk.source or "Spreadsheet",
+                isUnverified = (ts == 0) or (isCur and isSheet),
+                source = rowSrc,
                 notes = PreserveOutlawNotes(existing, sk.notes),
             }
         end
@@ -282,7 +300,7 @@ function FR:EnsureReconMasterCache()
                 local isOpen = IsKioskVacant(k)
                 local existing = reconMap[traderKey]
                 local ts = SanitizeFiniteTs(k.timestamp)
-                local existingIsSheet = existing and (existing.source == "Spreadsheet" or existing.source == "Tamriel United")
+                local existingIsSheet = existing and (existing.isSpreadsheetFallback == true or IsSpreadsheetSource(existing.source))
                 if not existing or ts >= (existing.timestamp or 0) or (ts >= curWeekStart and curWeekStart > 0 and existingIsSheet) then
                     local isCur = (ts >= curWeekStart and curWeekStart > 0)
                     local effGuildName = tostring(k.guildName or "None")
@@ -298,6 +316,8 @@ function FR:EnsureReconMasterCache()
                         timestamp = ts,
                         isOpen = isOpen,
                         isCurrentWeek = isCur,
+                        isSheetCurrentWeek = false,
+                        isSpreadsheetFallback = false,
                         isPriorWeek = (ts > 0 and not isCur),
                         isUnverified = (ts == 0),
                         source = k.source or "Scouted",
@@ -313,6 +333,7 @@ function FR:EnsureReconMasterCache()
 
     local masterRows = {}
     local verifiedThisWeekCount = 0
+    local sheetFallbackCount = 0
     local vacantCount = 0
     local postFlipTotalCount = 0
     local postFlipClaimedCount = 0
@@ -342,8 +363,13 @@ function FR:EnsureReconMasterCache()
             if k.isOpen then
                 vacantCount = vacantCount + 1
             end
-        elseif k.isUnverified then
-            unverifiedCount = unverifiedCount + 1
+        else
+            if k.isSheetCurrentWeek then
+                sheetFallbackCount = sheetFallbackCount + 1
+            end
+            if k.isUnverified then
+                unverifiedCount = unverifiedCount + 1
+            end
         end
 
         local lowerNotes = string.lower(tostring(k.notes or ""))
@@ -379,6 +405,7 @@ function FR:EnsureReconMasterCache()
         rows = masterRows,
         totalDirectoryCount = #masterRows > 0 and #masterRows or (self.KIOSK_DIRECTORY_COUNT or 288),
         verifiedThisWeekCount = verifiedThisWeekCount,
+        sheetFallbackCount = sheetFallbackCount,
         vacantCount = vacantCount,
         postFlipTotalCount = postFlipTotalCount,
         postFlipClaimedCount = postFlipClaimedCount,
@@ -453,9 +480,10 @@ function FR:CollectReconData()
     end
 
     local function ReconStatusTier(item)
-        if item.isOpen and item.isCurrentWeek then return 5 end
-        if item.isPostFlipClaimed then return 4 end
-        if item.isCurrentWeek then return 3 end
+        if item.isOpen and item.isCurrentWeek then return 6 end
+        if item.isPostFlipClaimed then return 5 end
+        if item.isCurrentWeek then return 4 end
+        if item.isSheetCurrentWeek then return 3 end
         if item.isPriorWeek then return 2 end
         return 1
     end
@@ -2859,6 +2887,13 @@ function FR:BindBidsReconRow(row, item, idx)
             row.col3:SetText("|c59E08A* Verified (Week)|r")
             row.col4:SetText(string.format("|c00FFCC%s|r", item.guildName or "None"))
             row.col5:SetText(string.format("|c59E08A%s|r", item.source or "Scouted"))
+            row.col6:SetText(timeAgo)
+        elseif item.isSheetCurrentWeek then
+            row.col1:SetText(string.format("|cE6C387%s|r", item.trader or "Trader"))
+            row.col2:SetText(string.format("%s, %s", item.city or "?", item.zone or "?"))
+            row.col3:SetText("|cFFAA33o Sheet Only|r")
+            row.col4:SetText(string.format("|cCCCCCC%s|r", item.guildName or "None"))
+            row.col5:SetText("|cFFAA33Spreadsheet|r")
             row.col6:SetText(timeAgo)
         elseif item.isPriorWeek then
             row.col1:SetText(string.format("|cCCCCCC%s|r", item.trader or "Trader"))
