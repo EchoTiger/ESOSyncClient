@@ -10,7 +10,7 @@ FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
 FR.name = "FissalRelay"
-FR.version = "2.4.9"
+FR.version = "2.5.0"
 FR.author = "Echo & Fissal"
 
 -- Native ESO Keybind Labels (referenced by Bindings.xml)
@@ -74,10 +74,10 @@ local DEFAULT_SAVED_VARS = {
     settings = {
         chatAnnouncements = true,
         soundEffects = false,
-        trackAllGuilds = true,
         prioritizeRedfurSync = true,
         showHistorySyncDock = true,
         historyDockPos = { x = 0, y = 0 },
+        consolePos = { x = 0, y = 0 },
         autoRosterSnapshotOnLogin = true,
         autoSweepKiosksOnReset = true,
         announceKioskRecon = true,
@@ -86,20 +86,21 @@ local DEFAULT_SAVED_VARS = {
         showHudConfigured = false,
         hudCollapsed = false,
         hudPos = { x = 0, y = 0 },
+        wayfinderMode = "status",
+        lastActiveWayfinderMode = "speedrun",
         bumpGuilds = {},
         bumperPos = { x = 0, y = 0 },
-        motdPos = { x = 0, y = 0 },
         showBumper = true,
         bumperAutoReload = false,
         bumperWaitForLibHistoire = true,
         bumperBorderlessMode = true,
         bumperBorderlessConfigured = false,
         autoTrickleKioskProbes = true,
+        traderGuilds = {},
         bankGuilds = {},
         rosterGuilds = {},
         raffleMail = {
             autoShowOnMail = true,
-            soundEffects = true,
         },
         raffleMailPos = { x = 0, y = 0 },
         speedrunMode = "recon",
@@ -109,7 +110,9 @@ local DEFAULT_SAVED_VARS = {
         speedrunCoopProbe = true,
         speedrun3dNav = true,
         navCorridorAutoLearn = true,
-        speedrunHudPos = { x = 0, y = 0 },
+        bidTrailMode = "dryrun",
+        bidTrailAutoPort = true,
+        bidTrailDryRun = true,
     },
     speedrun = { weekStart = 0, checkedHubs = {} },
     bidTemplates = {},
@@ -132,10 +135,10 @@ FR.bumpTotalItemsScanned = 0
 FR._bumperReloadToken = 0
 FR._bumperSwitchedFromExclusive = false
 
+-- Delegated to canonical implementations in FissalRelay_Util.lua (loaded immediately after FissalRelay.lua)
 local function ColorText(text, colorHex)
-    return string.format("|c%s%s|r", colorHex or "FF9900", text)
+    return FR.ColorText(text, colorHex)
 end
-FR.ColorText = ColorText
 
 local function PrintChat(msg)
     if not FR.savedVars or FR.savedVars.settings.chatAnnouncements then
@@ -362,132 +365,6 @@ function FR:CountUtf8Chars(str)
     return count
 end
 
--- Shared canonical UTF-8 codepoint-counted & ESO markup-safe string truncation (for codepoint-capped ESO fields
--- such as MAX_GUILD_MOTD_LENGTH / zo_strlen, distinct from byte-capped FR:TruncateUtf8).
-function FR:TruncateUtf8Chars(str, maxChars)
-    if not str then return "" end
-    str = tostring(str)
-    local rawMax = tonumber(maxChars)
-    if not rawMax or rawMax ~= rawMax or rawMax == math.huge or rawMax == -math.huge then
-        rawMax = 2048
-    end
-    maxChars = math.floor(rawMax)
-    if maxChars <= 0 or str == "" then return "" end
-
-    local totalChars, completeUtf8 = CountUtf8CodepointsRange(str, 1, #str)
-    if completeUtf8 and totalChars <= maxChars then
-        return str
-    end
-
-    local len = #str
-    local i = 1
-    local charsUsed = 0
-    local inColor = false
-    local bestCut = 0
-    local bestInColor = false
-
-    while i <= len do
-        local b = string.byte(str, i)
-        local unitEnd = i
-        local unitChars = 1
-        local isColorOpen = false
-        local newInColor = inColor
-
-        if b == 124 then -- '|'
-            local b2 = string.byte(str, i + 1)
-            if not b2 then
-                -- Trailing lone unescaped pipe: stop before it
-                break
-            elseif b2 == 124 then
-                -- Escaped literal '||'
-                unitEnd = i + 1
-                unitChars = 2
-            elseif b2 == 99 or b2 == 67 then
-                -- Color start '|cRRGGBB' / '|CRRGGBB' (ESO color tags do NOT nest)
-                if str:match("^|[cC]%x%x%x%x%x%x", i) then
-                    unitEnd = i + 7
-                    unitChars = 8
-                    newInColor = true
-                    isColorOpen = true
-                else
-                    unitEnd = i + 1
-                    unitChars = 2
-                end
-            elseif b2 == 114 or b2 == 82 then
-                -- Color close '|r' / '|R'
-                unitEnd = i + 1
-                unitChars = 2
-                newInColor = false
-            elseif b2 == 116 or b2 == 84 then
-                -- Texture tag '|t...|t' / '|T...|T' (atomic, case-insensitive closer)
-                local _, closeEnd = FindUnescapedTag(str, "|t", i + 2, true)
-                if not closeEnd then
-                    break
-                end
-                local tagChars, tagOk = CountUtf8CodepointsRange(str, i, closeEnd)
-                if not tagOk then
-                    break
-                end
-                unitEnd = closeEnd
-                unitChars = tagChars
-            elseif b2 == 72 then
-                -- Hyperlink '|H...|h...|h' (atomic; break on unclosed link so we never emit dangling '|H...|h')
-                local _, h1End = FindUnescapedTag(str, "|h", i + 2)
-                if not h1End then
-                    break
-                end
-                local _, h2End = FindUnescapedTag(str, "|h", h1End + 1)
-                if not h2End then
-                    break
-                end
-                local linkChars, linkOk = CountUtf8CodepointsRange(str, i, h2End)
-                if not linkOk then
-                    break
-                end
-                unitEnd = h2End
-                unitChars = linkChars
-                newInColor = ApplyColorTagState(str:sub(h1End + 1, h2End - 2), newInColor)
-            else
-                -- Other ESO pipe sequence (avoid splitting '|X', including if X is multi-byte UTF-8)
-                local nextStep, nextValid = Utf8SeqBytes(str, i + 1, len)
-                if nextStep == 0 or not nextValid then
-                    break
-                end
-                unitEnd = i + nextStep
-                unitChars = 2
-            end
-        else
-            -- Valid UTF-8 character boundary
-            local charLen, charValid = Utf8SeqBytes(str, i, len)
-            if charLen == 0 or not charValid then
-                break
-            end
-            unitEnd = i + charLen - 1
-            unitChars = 1
-        end
-
-        local nextChars = charsUsed + unitChars
-        local neededChars = nextChars + (newInColor and 2 or 0)
-        if neededChars > maxChars then
-            break
-        end
-
-        charsUsed = nextChars
-        inColor = newInColor
-        if not isColorOpen then
-            bestCut = unitEnd
-            bestInColor = inColor
-        end
-        i = unitEnd + 1
-    end
-
-    local result = (bestCut > 0) and string.sub(str, 1, bestCut) or ""
-    if bestInColor then
-        result = result .. "|r"
-    end
-    return result
-end
-
 -- Known bankers, assistants, test dummies, and non-kiosk NPCs
 local TRADER_BLACKLIST = {
     ["Kargiz"] = true,                     -- Rimmen Banker NPC
@@ -619,18 +496,6 @@ function FR:MarkHudDirty()
     self._hudCachedRostersCount = nil
 end
 
-function FR:GetSaleItemName(sale)
-    if not sale then return "" end
-    if sale.itemName and sale.itemName ~= "" then
-        return sale.itemName
-    end
-    local link = sale.itemLink
-    if not link or link == "" then return "" end
-    local raw = GetItemLinkName and GetItemLinkName(link) or ""
-    if raw == "" then return "" end
-    return zo_strformat and zo_strformat(SI_TOOLTIP_ITEM_NAME, raw) or raw:gsub("%^.*$", "")
-end
-
 function FR:GetGuildMemberLookupSet(guildId)
     self._guildMemberLookupCache = self._guildMemberLookupCache or {}
     local now = GetTimeStamp()
@@ -716,25 +581,12 @@ function FR:IsCategoryLinkedCached(guildId, category)
 end
 
 local function CompareId64Strings(aStr, bStr)
-    local sa = tostring(aStr or ""):gsub("^0+", "")
-    local sb = tostring(bStr or ""):gsub("^0+", "")
-    if #sa ~= #sb then
-        return (#sa > #sb) and 1 or -1
-    end
-    if sa == sb then return 0 end
-    return (sa > sb) and 1 or -1
+    return FR.CompareId64Strings(aStr, bStr)
 end
 
 local function KioskNamesMatch(a, b)
-    if not a or a == "" or not b or b == "" then return false end
-    local ca = string.lower(tostring(a)):gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-    local cb = string.lower(tostring(b)):gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if ca == cb then return true end
-    local ta = ca:match("^(.-)%s+in%s+.+$") or ca
-    local tb = cb:match("^(.-)%s+in%s+.+$") or cb
-    return ta == tb
+    return FR.KioskNamesMatch(a, b)
 end
-FR.KioskNamesMatch = KioskNamesMatch
 
 function FR:AddSale(event, guildId)
     local info = event:GetEventInfo()
@@ -1347,28 +1199,32 @@ function FR:PruneExpiredData(isManual)
     -- Cancel any in-flight volatile audit rebuild scans BEFORE deleting keys from sales/deposits
     -- so Lua 5.1 next(records, s.iter) can never hit an invalidated table key.
     local cancelledDomains = {}
-    local function CancelActiveAuditScan(domain)
-        local domains = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains
-        local a = domains and domains[domain]
-        if a and a.scan ~= nil then
-            a.scan = nil
-        end
-        if self._auditScans and self._auditScans[domain] then
-            EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. domain)
-            self._auditScans[domain] = nil
-            if a then
-                a.valid = false
-                a.generation = (a.generation or 0) + 1
+    for _, domain in ipairs({ "sales", "deposits" }) do
+        if self.CancelAuditRebuild then
+            if self:CancelAuditRebuild(domain) then
+                cancelledDomains[domain] = true
             end
-            cancelledDomains[domain] = true
+        else
+            local domains = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains
+            local a = domains and domains[domain]
+            if a and a.scan ~= nil then a.scan = nil end
+            if self._auditScans and self._auditScans[domain] then
+                EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. domain)
+                self._auditScans[domain] = nil
+                if a then
+                    a.valid = false
+                    a.generation = (a.generation or 0) + 1
+                end
+                cancelledDomains[domain] = true
+            end
         end
     end
-    CancelActiveAuditScan("sales")
-    CancelActiveAuditScan("deposits")
 
-    local historyDepthDays = tonumber(self.savedVars.historyDepthDays) or 15
+    local historyDepthDays = math.max(15, tonumber(self.savedVars.historyDepthDays) or 15)
     local now = GetTimeStamp()
     local cutoff = now - (historyDepthDays * 86400)
+    local bidRetentionDays = math.max(30, historyDepthDays)
+    local bidCutoff = now - (bidRetentionDays * 86400)
     local prunedSalesCount = 0
     local prunedSalesGold = 0
 
@@ -1390,7 +1246,7 @@ function FR:PruneExpiredData(isManual)
         self.savedVars.totalSalesGold = math.max(0, (tonumber(self.savedVars.totalSalesGold) or 0) - prunedSalesGold)
     end
 
-    -- Prune staff bank deposits, bids, and bid refunds with the same cutoff.
+    -- Prune staff bank deposits with historyDepthDays; retain staff.bids and staff.bidRefunds >= 30 days.
     local prunedDepositCount = 0
     local prunedStaffCount = 0
     if self.savedVars.staff and self.savedVars.staff.bankDeposits then
@@ -1414,7 +1270,7 @@ function FR:PruneExpiredData(isManual)
             local tbl = staffBidTables[i]
             for id, entry in pairs(tbl) do
                 local ts = tonumber(entry and entry.timestamp)
-                if ts and ts < cutoff then
+                if ts and ts < bidCutoff then
                     tbl[id] = nil
                     prunedStaffCount = prunedStaffCount + 1
                 end
@@ -1455,63 +1311,8 @@ function FR:PruneExpiredData(isManual)
 
     -- Prune autoWelcome.firstSeen (>30d + dedupe @handle/handle), autoWelcome.welcomed (>90d non-roster), and staff.mailHistory (>180d)
     local prunedMetaCount = 0
-    local aw = self.savedVars.autoWelcome
-    if type(aw) == "table" then
-        if type(aw.firstSeen) == "table" then
-            local firstSeenCutoff = now - (30 * 86400)
-            for gId, map in pairs(aw.firstSeen) do
-                if type(map) == "table" then
-                    local normalized = {}
-                    local hadChanges = false
-                    for k, tsVal in pairs(map) do
-                        local cleanK = string.gsub(string.lower(tostring(k)), "^@", "")
-                        local tsNum = tonumber(tsVal) or 0
-                        if tsNum >= firstSeenCutoff and tsNum < math.huge and cleanK ~= "" then
-                            if not normalized[cleanK] or tsNum < normalized[cleanK] then
-                                normalized[cleanK] = tsNum
-                            end
-                            if tostring(k) ~= cleanK then
-                                hadChanges = true
-                                prunedMetaCount = prunedMetaCount + 1
-                            end
-                        else
-                            hadChanges = true
-                            prunedMetaCount = prunedMetaCount + 1
-                        end
-                    end
-                    if hadChanges then
-                        aw.firstSeen[gId] = normalized
-                    end
-                end
-            end
-        end
-
-        if type(aw.welcomed) == "table" then
-            local welcomedCutoff = now - (90 * 86400)
-            for gId, map in pairs(aw.welcomed) do
-                if type(map) == "table" then
-                    local memberCount = (GetNumGuildMembers and tonumber(gId)) and (GetNumGuildMembers(tonumber(gId)) or 0) or 0
-                    if memberCount > 0 then
-                        local rosterSet = self:GetGuildMemberLookupSet(tonumber(gId))
-                        for handle, val in pairs(map) do
-                            local clean = string.gsub(string.lower(tostring(handle)), "^@", "")
-                            local inRoster = rosterSet["@" .. clean] or rosterSet[clean]
-                            if not inRoster then
-                                if type(val) == "number" then
-                                    if val < welcomedCutoff then
-                                        map[handle] = nil
-                                        prunedMetaCount = prunedMetaCount + 1
-                                    end
-                                elseif val == true then
-                                    map[handle] = nil
-                                    prunedMetaCount = prunedMetaCount + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
+    if self.PruneAutoWelcomeRetention then
+        prunedMetaCount = prunedMetaCount + (self:PruneAutoWelcomeRetention(now) or 0)
     end
 
     if self.savedVars.staff and type(self.savedVars.staff.mailHistory) == "table" then
@@ -1592,6 +1393,72 @@ function FR:PruneExpiredData(isManual)
                         end
                     end
                 end
+            end
+        end
+    end
+
+    -- Prune departed autoRanks.welcomeFirstSeen handles (>90d)
+    if self.savedVars.autoRanks and type(self.savedVars.autoRanks.welcomeFirstSeen) == "table" then
+        local welcomeCutoff = now - (90 * 86400)
+        for gId, map in pairs(self.savedVars.autoRanks.welcomeFirstSeen) do
+            if type(map) == "table" then
+                local numGId = tonumber(gId)
+                local memberCount = (GetNumGuildMembers and numGId) and (GetNumGuildMembers(numGId) or 0) or 0
+                if memberCount > 0 then
+                    local rosterSet = self:GetGuildMemberLookupSet(numGId)
+                    for rawHandle, tsVal in pairs(map) do
+                        local clean = string.gsub(string.lower(tostring(rawHandle)), "^@", "")
+                        local inRoster = rosterSet["@" .. clean] or rosterSet[clean]
+                        local tsNum = tonumber(tsVal) or 0
+                        if not inRoster and (tsNum <= 0 or tsNum < welcomeCutoff) then
+                            map[rawHandle] = nil
+                            prunedMetaCount = prunedMetaCount + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Bound rafflePayouts to the latest 12 weeks per guild
+    if type(self.savedVars.rafflePayouts) == "table" then
+        for _, gPayouts in pairs(self.savedVars.rafflePayouts) do
+            if type(gPayouts) == "table" then
+                local weekList = {}
+                for wKey, places in pairs(gPayouts) do
+                    if tostring(wKey) ~= "latest" then
+                        local sortTs = tonumber(wKey)
+                        if not sortTs or sortTs < 1000000000 then
+                            sortTs = 0
+                            if type(places) == "table" then
+                                for _, rec in pairs(places) do
+                                    local sAt = type(rec) == "table" and tonumber(rec.sentAt) or 0
+                                    if sAt > sortTs then sortTs = sAt end
+                                end
+                            end
+                        end
+                        weekList[#weekList + 1] = { key = wKey, ts = sortTs }
+                    end
+                end
+                if #weekList > 12 then
+                    table.sort(weekList, function(a, b) return a.ts > b.ts end)
+                    for i = 13, #weekList do
+                        gPayouts[weekList[i].key] = nil
+                        prunedMetaCount = prunedMetaCount + 1
+                    end
+                end
+            end
+        end
+    end
+
+    -- Prune bidTemplateDeleted tombstones (>60d)
+    if type(self.savedVars.bidTemplateDeleted) == "table" then
+        local tombstoneCutoff = now - (60 * 86400)
+        for slug, tsVal in pairs(self.savedVars.bidTemplateDeleted) do
+            local nTs = tonumber(tsVal) or 0
+            if nTs ~= nTs or nTs == math.huge or nTs <= 0 or nTs < tombstoneCutoff then
+                self.savedVars.bidTemplateDeleted[slug] = nil
+                prunedMetaCount = prunedMetaCount + 1
             end
         end
     end
@@ -2337,72 +2204,143 @@ function FR:FixLibHistoire()
         local GHCC = LibHistoire.internal.class.GuildHistoryCacheCategory
         if not GHCC._fissalSearchPatched and type(GHCC.SearchEventIdInInterval) == "function" then
             GHCC.SearchEventIdInInterval = function(self, eventId, firstIndex, lastIndex)
-                if not eventId or not firstIndex or not lastIndex then return nil, nil end
+                if not eventId or type(firstIndex) ~= "number" or type(lastIndex) ~= "number"
+                    or (firstIndex - firstIndex) ~= 0 or (lastIndex - lastIndex) ~= 0
+                then
+                    return nil, nil
+                end
                 if firstIndex > lastIndex then
                     local temp = firstIndex
                     firstIndex = lastIndex
                     lastIndex = temp
                 end
 
-                local firstEvent = self:GetEvent(firstIndex)
-                local lastEvent = self:GetEvent(lastIndex)
-                if not firstEvent or not lastEvent then return nil, nil end
-
-                local firstEventId = tonumber(firstEvent:GetEventId())
-                local lastEventId = tonumber(lastEvent:GetEventId())
-                local numEventId = tonumber(eventId)
-                if not (firstEventId and lastEventId and numEventId) then
-                    return nil, nil
+                local function ToId64Str(v)
+                    if v == nil then return nil end
+                    if type(v) == "string" then
+                        return v:match("^%d+$") and v or nil
+                    end
+                    if Id64ToString then
+                        local okS, s = pcall(Id64ToString, v)
+                        if okS and type(s) == "string" and s:match("^%d+$") then
+                            return s
+                        end
+                    end
+                    if type(v) == "number" then
+                        if v ~= v or v == math.huge or v == -math.huge or v < 0 then return nil end
+                        return string.format("%.0f", v)
+                    end
+                    local s = tostring(v)
+                    return s:match("^%d+$") and s or nil
                 end
-                if numEventId == firstEventId then return firstEvent:GetEventId(), firstIndex end
-                if numEventId == lastEventId then return lastEvent:GetEventId(), lastIndex end
 
-                if lastIndex - firstIndex < 2 then
-                    return nil, nil
+                local function CmpId64(a, b, aStr, bStr)
+                    if CompareId64s and type(a) == type(b) and type(a) ~= "string" then
+                        local okC, c = pcall(CompareId64s, a, b)
+                        if okC and type(c) == "number" then return c end
+                    end
+                    return CompareId64Strings(aStr or ToId64Str(a) or "", bStr or ToId64Str(b) or "")
                 end
 
-                local isDescending = (firstEventId > lastEventId)
-                local distanceFromFirst
-                if isDescending then
-                    if numEventId > firstEventId or numEventId < lastEventId then
+                local targetStr = ToId64Str(eventId)
+                if not targetStr then return nil, nil end
+
+                local lo, hi = firstIndex, lastIndex
+                local forceMidpoint = false
+
+                while lo <= hi do
+                    local firstEvent = self:GetEvent(lo)
+                    local lastEvent = self:GetEvent(hi)
+                    if not firstEvent or not lastEvent then return nil, nil end
+
+                    local firstId = firstEvent:GetEventId()
+                    local lastId = lastEvent:GetEventId()
+                    local firstStr = ToId64Str(firstId)
+                    local lastStr = ToId64Str(lastId)
+                    if not (firstStr and lastStr) then
                         return nil, nil
                     end
-                    local span = firstEventId - lastEventId
-                    distanceFromFirst = (span ~= 0) and ((firstEventId - numEventId) / span) or 0.5
-                else
-                    if numEventId < firstEventId or numEventId > lastEventId then
+
+                    local cmpFirst = CmpId64(eventId, firstId, targetStr, firstStr)
+                    if cmpFirst == 0 then return firstId, lo end
+                    local cmpLast = CmpId64(eventId, lastId, targetStr, lastStr)
+                    if cmpLast == 0 then return lastId, hi end
+
+                    local spanIdx = hi - lo
+                    if spanIdx < 2 then
                         return nil, nil
                     end
-                    local span = lastEventId - firstEventId
-                    distanceFromFirst = (span ~= 0) and ((numEventId - firstEventId) / span) or 0.5
-                end
 
-                local index = firstIndex + math.floor(distanceFromFirst * (lastIndex - firstIndex))
-                if not (index > firstIndex and index < lastIndex) then
-                    index = firstIndex + math.floor(0.5 * (lastIndex - firstIndex))
-                end
-
-                local event = self:GetEvent(index)
-                if not event then return nil, nil end
-                local foundEventId = tonumber(event:GetEventId())
-                if not foundEventId then return nil, nil end
-                if numEventId == foundEventId then
-                    return event:GetEventId(), index
-                end
-
-                if isDescending then
-                    if numEventId > foundEventId then
-                        return self:SearchEventIdInInterval(eventId, firstIndex, index)
+                    local isDescending = (CmpId64(firstId, lastId, firstStr, lastStr) > 0)
+                    if isDescending then
+                        if cmpFirst > 0 or cmpLast < 0 then
+                            return nil, nil
+                        end
                     else
-                        return self:SearchEventIdInInterval(eventId, index, lastIndex)
+                        if cmpFirst < 0 or cmpLast > 0 then
+                            return nil, nil
+                        end
                     end
-                else
-                    if numEventId > foundEventId then
-                        return self:SearchEventIdInInterval(eventId, index, lastIndex)
+
+                    local index
+                    if forceMidpoint then
+                        index = lo + math.floor(0.5 * spanIdx)
+                        forceMidpoint = false
                     else
-                        return self:SearchEventIdInInterval(eventId, firstIndex, index)
+                        local distanceFromFirst = 0.5
+                        local fNum, lNum, tNum = tonumber(firstStr), tonumber(lastStr), tonumber(targetStr)
+                        if fNum and lNum and tNum then
+                            if isDescending then
+                                local span = fNum - lNum
+                                if span ~= 0 then distanceFromFirst = (fNum - tNum) / span end
+                            else
+                                local span = lNum - fNum
+                                if span ~= 0 then distanceFromFirst = (tNum - fNum) / span end
+                            end
+                        end
+                        if distanceFromFirst ~= distanceFromFirst or distanceFromFirst <= 0 or distanceFromFirst >= 1 then
+                            index = lo + math.floor(0.5 * spanIdx)
+                        else
+                            index = lo + math.floor(distanceFromFirst * spanIdx)
+                            if not (index > lo and index < hi) then
+                                index = lo + math.floor(0.5 * spanIdx)
+                            end
+                        end
                     end
+
+                    local event = self:GetEvent(index)
+                    if not event then return nil, nil end
+                    local foundId = event:GetEventId()
+                    local foundStr = ToId64Str(foundId)
+                    if not foundStr then return nil, nil end
+                    local cmpFound = CmpId64(eventId, foundId, targetStr, foundStr)
+                    if cmpFound == 0 then
+                        return foundId, index
+                    end
+
+                    local nextLo, nextHi
+                    if isDescending then
+                        if cmpFound > 0 then
+                            nextLo, nextHi = lo, index
+                        else
+                            nextLo, nextHi = index, hi
+                        end
+                    else
+                        if cmpFound > 0 then
+                            nextLo, nextHi = index, hi
+                        else
+                            nextLo, nextHi = lo, index
+                        end
+                    end
+
+                    -- If interpolation shrank the interval by less than 25%, force midpoint bisection on the next iteration
+                    -- so skewed or >2^53 clusters stay guaranteed O(log N) instead of degrading to linear scans.
+                    if (nextHi - nextLo) > (spanIdx * 0.75) then
+                        forceMidpoint = true
+                    end
+                    lo, hi = nextLo, nextHi
                 end
+                return nil, nil
             end
             GHCC._fissalSearchPatched = true
         end
@@ -2493,6 +2431,7 @@ function FR:FixLibHistoire()
             end
         end
     end
+    self._libHistoirePatched = true
 end
 
 function FR:GetNextAutoRequestEtaSeconds()
@@ -2871,6 +2810,7 @@ function FR:UpdateCategorySyncTelemetry()
     local cacheManager = LibHistoire.internal.historyCache
     local numGuilds = GetNumGuilds()
     local now = GetTimeStamp()
+    local anyChanged = false
 
     for i = 1, numGuilds do
         local guildId = GetGuildId(i)
@@ -3040,6 +2980,7 @@ function FR:UpdateCategorySyncTelemetry()
             or TelemetryChanged(prevEntry.roster, rosterData)
 
         if changed then
+            anyChanged = true
             self.savedVars.staff.categorySync[guildId] = {
                 guildId = guildId,
                 guildName = guildName,
@@ -3050,6 +2991,7 @@ function FR:UpdateCategorySyncTelemetry()
             }
         end
     end
+    return anyChanged
 end
 
 function FR:PumpLibHistoire(isManual)
@@ -3061,7 +3003,9 @@ function FR:PumpLibHistoire(isManual)
         return 0
     end
 
-    self:FixLibHistoire()
+    if isManual or not self._libHistoirePatchedAndLinked then
+        self:FixLibHistoire()
+    end
     self.inFlightWatchdog = self.inFlightWatchdog or {}
 
     local cacheManager = LibHistoire.internal.historyCache
@@ -3183,9 +3127,21 @@ function FR:PumpLibHistoire(isManual)
         PlayFissalSound()
     end
 
-    self:UpdateCategorySyncTelemetry()
-    self:MarkHudDirty()
-    if self.UpdateHistorySyncDock then self:UpdateHistorySyncDock() end
+    if unlinkedCount == 0 and self._libHistoirePatched then
+        self._libHistoirePatchedAndLinked = true
+    else
+        self._libHistoirePatchedAndLinked = false
+    end
+
+    local telemetryChanged = self:UpdateCategorySyncTelemetry()
+    local unlinkedChanged = (self._lastPumpUnlinkedCount ~= unlinkedCount)
+    self._lastPumpUnlinkedCount = unlinkedCount
+    if isManual or telemetryChanged or requestedCount > 0 or clearedStuckCount > 0 or unlinkedChanged then
+        self:MarkHudDirty()
+        if self.UpdateHistorySyncDock then self:UpdateHistorySyncDock() end
+    elseif unlinkedCount > 0 and self.UpdateHistorySyncDock then
+        self:UpdateHistorySyncDock()
+    end
     return unlinkedCount
 end
 
@@ -3306,7 +3262,7 @@ function FR:SetupProcessors()
                     -- Incremental linked-cursor resume: if LibHistoire category cache is ALREADY linked,
                     -- resume from (lastLinkedEventTs - 3600) instead of replaying all 30 days on every /reloadui.
                     -- If unlinked, fall back to full 30-day daysCutoff so unlinked history gaps are never skipped.
-                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 15) * 86400)
+                    local daysCutoff = GetTimeStamp() - (math.max(15, tonumber(self.savedVars.historyDepthDays) or 15) * 86400)
                     local afterTs = daysCutoff
                     if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_TRADER) then
                         local lastLinkedTs = self.savedVars.lastLinkedEventTs and self.savedVars.lastLinkedEventTs["trader_" .. tostring(guildId)]
@@ -3346,7 +3302,7 @@ function FR:SetupProcessors()
                 )
 
                 if bankProc then
-                    local daysCutoff = GetTimeStamp() - ((self.savedVars.historyDepthDays or 15) * 86400)
+                    local daysCutoff = GetTimeStamp() - (math.max(15, tonumber(self.savedVars.historyDepthDays) or 15) * 86400)
                     local afterTs = daysCutoff
                     if self:IsCategoryLinkedCached(guildId, GUILD_HISTORY_EVENT_CATEGORY_BANKED_CURRENCY) then
                         local lastLinkedTs = self.savedVars.lastLinkedEventTs and self.savedVars.lastLinkedEventTs["bank_" .. tostring(guildId)]
@@ -3450,6 +3406,7 @@ function FR:SetupProcessors()
     end
 
     self.isReady = true
+    self._libHistoirePatchedAndLinked = false
     self:FixLibHistoire()
     self:UpdateCategorySyncTelemetry()
     self:StartHistoryPumper()
@@ -4114,9 +4071,8 @@ end
 
 function FR:GetGuildKey(guildId)
     local id = tonumber(guildId) or 0
-    if id == 788815 then return "post" end
-    if id == 865409 then return "dealers" end
-    if id == 822467 then return "caravan" end
+    local rf = FR.REDFUR_GUILDS and FR.REDFUR_GUILDS[id]
+    if rf then return rf.key end
     local gName = (GetGuildName(id) or ""):lower()
     if gName:find("post", 1, true) then return "post" end
     if gName:find("dealer", 1, true) then return "dealers" end
@@ -4213,52 +4169,6 @@ function FR:GetRedfurGuilds()
         return a.guildIndex < b.guildIndex
     end)
     return list
-end
-
-function FR:GetMemberRankIndex(guildId, depositorName)
-    if not guildId or not depositorName then return 99 end
-    local cleanName = tostring(depositorName):gsub("^@", ""):lower()
-
-    -- 1. Try O(1) ESO API lookup first
-    if GetGuildMemberIndexFromDisplayName then
-        local memberIdx = GetGuildMemberIndexFromDisplayName(guildId, "@" .. cleanName)
-            or GetGuildMemberIndexFromDisplayName(guildId, tostring(depositorName))
-        if memberIdx and memberIdx > 0 then
-            local _, _, rankIndex = GetGuildMemberInfo(guildId, memberIdx)
-            if rankIndex then
-                return rankIndex
-            end
-        end
-    end
-
-    -- 2. Try live guild roster scan (case-insensitive fallback)
-    local memberCount = GetNumGuildMembers(guildId)
-    if memberCount and memberCount > 0 then
-        for m = 1, memberCount do
-            local name, _, rankIndex = GetGuildMemberInfo(guildId, m)
-            if name then
-                local c = tostring(name):gsub("^@", ""):lower()
-                if c == cleanName then
-                    return rankIndex
-                end
-            end
-        end
-    end
-
-    -- 3. Fall back to saved roster snapshots
-    if self.savedVars and self.savedVars.staff and self.savedVars.staff.rosterSnapshots then
-        local snap = self.savedVars.staff.rosterSnapshots[guildId]
-        if snap and snap.members then
-            for name, info in pairs(snap.members) do
-                local c = tostring(name):gsub("^@", ""):lower()
-                if c == cleanName then
-                    return info.rankIndex or 99
-                end
-            end
-        end
-    end
-
-    return 99
 end
 
 function FR:InvalidateDepositCache(guildId)
@@ -4557,10 +4467,21 @@ function FR:GetRaffleMotDPreview(guildIndexOrId, lookbackDays, ticketPrice)
     updatedMotD, ok3, oldEntrants = self:ReplaceRaffleField(updatedMotD, "entrants", entrantsStr)
     updatedMotD, ok4, oldEntries = self:ReplaceRaffleField(updatedMotD, "entries", entriesStr)
 
-    -- Surgically update date range & drawing date if date engine is available
+    -- Surgically update date range & drawing date using live cycle (safely restoring prior MotD Studio cycle)
     if self.ReplaceMotDDateRange and self.GetRaffleDateInfo then
-        local dateInfo = self:GetRaffleDateInfo(guildId)
-        updatedMotD = self:ReplaceMotDDateRange(updatedMotD, dateInfo)
+        local prevCycle = self.selectedMotDWeekCycle
+        self.selectedMotDWeekCycle = "live"
+        local okDate, resDate = pcall(function()
+            local dateInfo = self:GetRaffleDateInfo(guildId)
+            return self:ReplaceMotDDateRange(updatedMotD, dateInfo)
+        end)
+        self.selectedMotDWeekCycle = prevCycle
+        if okDate and resDate then
+            updatedMotD = resDate
+        end
+    end
+    if FR.BalanceEsoColorTags then
+        updatedMotD = FR.BalanceEsoColorTags(updatedMotD)
     end
 
     local matchedAny = ok1 or ok2 or ok3 or ok4
@@ -4589,7 +4510,7 @@ function FR:GetRaffleMotDPreview(guildIndexOrId, lookbackDays, ticketPrice)
     }
 end
 
-function FR:UpdateGuildMotDRaffle(guildIndexOrId, dryRun, lookbackDays, ticketPrice)
+function FR:UpdateGuildMotDRaffle(guildIndexOrId, dryRun, lookbackDays, ticketPrice, requireConfirm)
     local preview = self:GetRaffleMotDPreview(guildIndexOrId, lookbackDays, ticketPrice)
     if not preview then
         PrintChat("Invalid guild specified for MotD Raffle Update.")
@@ -4640,6 +4561,29 @@ function FR:UpdateGuildMotDRaffle(guildIndexOrId, dryRun, lookbackDays, ticketPr
                 charCount, MAX_MOTD_CHARS, byteCount, charCount - MAX_MOTD_CHARS))
             PrintChat("Type |cFF9900/fissal motd|r to open the visual MotD editor, review the message, and trim it before pushing.")
             return false
+        end
+
+        if requireConfirm and self.ShowConfirmModal then
+            self:ShowConfirmModal({
+                title = "CONFIRM MOTD RAFFLE PUSH",
+                titleColor = "FF9900",
+                body = string.format(
+                    "|cE6C387Guild:|r |c00FFCC%s|r\n" ..
+                    "|cE6C387Pot:|r |c888888%s|r -> |cFFD700%s gold|r\n" ..
+                    "|cE6C387Tickets:|r |c888888%s|r -> |c00FFCC%s|r  |  |cE6C387Entrants:|r |cFFFFFF%s|r\n" ..
+                    "|cE6C387Length:|r |c%s%d / %d characters|r",
+                    guildName, preview.oldGold or "?", preview.goldStr,
+                    preview.oldTickets or "?", preview.ticketsStr, preview.entrantsStr,
+                    charColor, charCount, MAX_MOTD_CHARS
+                ),
+                warning = "Immediately overwrites the live guild Message of the Day on the server.",
+                confirmText = "Push Live MotD",
+                cancelText = "Cancel",
+                onConfirm = function()
+                    self:UpdateGuildMotDRaffle(guildIndexOrId, false, lookbackDays, ticketPrice, false)
+                end,
+            })
+            return true
         end
 
         SetGuildMotD(guildId, preview.updatedMotD)
@@ -4880,13 +4824,13 @@ function FR:HandleSlashCommand(arg)
             local showMax = math.min(#list, 8)
             for i = 1, showMax do
                 local b = list[i]
-                local statusColor = (b.status == "Won" or b.status == "Direct Purchase (Won)") and "00FF00" or (b.status == "Refunded (Lost)" and "FF5555" or "FFD700")
+                local statusText, statusColor = self:ResolveBidStatus(b)
                 df("  - [%s] %s: %s gold by %s -> %s (%s)",
                     ColorText(b.guildName or "Guild", "00FFCC"),
                     ColorText(b.kioskName or "Kiosk", "FFFFFF"),
                     ColorText(ZO_LocalizeDecimalNumber(b.amount or 0), "FFD700"),
                     b.bidder or "Staff",
-                    ColorText(b.status or "Pending", statusColor),
+                    ColorText(statusText or "Pending", statusColor or "FFD700"),
                     ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - (tonumber(b.timestamp) or GetTimeStamp()))))
             end
             if #list > showMax then
@@ -5400,13 +5344,17 @@ local function OnAddOnLoaded(eventCode, addOnName)
     if FR.savedVars.settings.speedrunSameZoneChain == nil then FR.savedVars.settings.speedrunSameZoneChain = true end
     if FR.savedVars.settings.speedrunCoopProbe == nil then FR.savedVars.settings.speedrunCoopProbe = true end
     if FR.savedVars.settings.speedrun3dNav == nil then FR.savedVars.settings.speedrun3dNav = true end
-    if not FR.savedVars.settings.speedrunHudPos then FR.savedVars.settings.speedrunHudPos = { x = 0, y = 0 } end
+    if not FR.savedVars.settings.consolePos then FR.savedVars.settings.consolePos = { x = 0, y = 0 } end
+    if not FR.savedVars.settings.traderGuilds then FR.savedVars.settings.traderGuilds = {} end
     if not FR.savedVars.auditExclusions then FR.savedVars.auditExclusions = {} end
     if not FR.savedVars.speedrun then FR.savedVars.speedrun = { weekStart = 0, checkedHubs = {} } end
     if type(FR.savedVars.bidTemplates) ~= "table" then FR.savedVars.bidTemplates = {} end
     if type(FR.savedVars.bidTemplateDeleted) ~= "table" then FR.savedVars.bidTemplateDeleted = {} end
     if not FR.savedVars.preferredHubPorts then FR.savedVars.preferredHubPorts = {} end
     if not FR.savedVars.kioskWorldCoords then FR.savedVars.kioskWorldCoords = {} end
+    if (tonumber(FR.savedVars.historyDepthDays) or 0) < 15 then
+        FR.savedVars.historyDepthDays = 15
+    end
 
     -- One-time v2.2.0 SavedVariables Diet Migration (uses rawget so DEFAULT_SAVED_VARS.__index never shadows existing accounts)
     -- CRITICAL: Keep ZO_SavedVars:NewAccountWide API version at 3 so ESO never wipes existing SavedVariables!
@@ -5586,9 +5534,18 @@ local function OnAddOnLoaded(eventCode, addOnName)
             FR:MarkHudDirty()
         end)
     end
-    EVENT_MANAGER:RegisterForEvent(FR.name .. "_RankUpdate", EVENT_GUILD_RANKS_UPDATED, function()
-        if FR.isReady then FR:SetupProcessors() end
-    end)
+    if EVENT_GUILD_RANKS_CHANGED then
+        EVENT_MANAGER:RegisterForEvent(FR.name .. "_RanksChanged", EVENT_GUILD_RANKS_CHANGED, function()
+            FR._libHistoirePatchedAndLinked = false
+            if FR.isReady then FR:SetupProcessors() end
+        end)
+    end
+    if EVENT_GUILD_RANK_CHANGED then
+        EVENT_MANAGER:RegisterForEvent(FR.name .. "_RankChanged", EVENT_GUILD_RANK_CHANGED, function()
+            FR._libHistoirePatchedAndLinked = false
+            if FR.isReady then FR:SetupProcessors() end
+        end)
+    end
     EVENT_MANAGER:RegisterForEvent(FR.name .. "_MemberRank", EVENT_GUILD_MEMBER_RANK_CHANGED, function(_, guildId, displayName)
         if FR.autoRankBatchActive or FR.isAuditBatchRunning then return end
         local myName = GetDisplayName and GetDisplayName() or ""

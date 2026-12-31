@@ -141,8 +141,9 @@ public sealed class FileWatcherServiceTests
 
         await watcher.ReconcileExistingFilesAsync();
 
-        Assert.Contains(watcher.Jobs, j => j.FileName == "FissalRelay.lua");
-        Assert.DoesNotContain(watcher.Jobs, j => j.FileName == "GS00Data.lua");
+        var initialJobs = watcher.GetJobsSnapshot();
+        Assert.Contains(initialJobs, j => j.FileName == "FissalRelay.lua");
+        Assert.DoesNotContain(initialJobs, j => j.FileName == "GS00Data.lua");
         await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs.All(j => j.Status == UploadStatus.Done));
     }
 
@@ -169,7 +170,7 @@ public sealed class FileWatcherServiceTests
 
         await watcher.ReconcileExistingFilesAsync();
 
-        Assert.Contains(watcher.Jobs, j => j.FileName == "GS00Data.lua");
+        Assert.Contains(watcher.GetJobsSnapshot(), j => j.FileName == "GS00Data.lua");
         await WaitForJobsAsync(watcher, jobs => jobs.Count == 1 && jobs.All(j => j.Status == UploadStatus.Done));
     }
 
@@ -197,8 +198,9 @@ public sealed class FileWatcherServiceTests
 
         await watcher.ReconcileExistingFilesAsync();
 
-        Assert.Contains(watcher.Jobs, j => j.FileName == "FissalRelay.lua");
-        Assert.Contains(watcher.Jobs, j => j.FileName == "GS00Data.lua");
+        var bothJobs = watcher.GetJobsSnapshot();
+        Assert.Contains(bothJobs, j => j.FileName == "FissalRelay.lua");
+        Assert.Contains(bothJobs, j => j.FileName == "GS00Data.lua");
         await WaitForJobsAsync(watcher, jobs => jobs.Count == 2 && jobs.All(j => j.Status == UploadStatus.Done));
     }
 
@@ -287,15 +289,16 @@ public sealed class FileWatcherServiceTests
         await WaitForJobsAsync(watcher, jobs => jobs.Count == 3 && jobs.All(j => j.Status == UploadStatus.Done));
         Assert.NotNull(watcher.LastCompletedSyncUtc);
 
-        var jobA = watcher.Jobs.First(j => j.FileName == "FissalRelay.lua");
+        var jobA = watcher.GetJobsSnapshot().First(j => j.FileName == "FissalRelay.lua");
         Assert.True(watcher.RemoveJob(jobA));
         Assert.False(watcher.RemoveJob(jobA));
-        Assert.Equal(2, watcher.Jobs.Count);
+        Assert.Equal(2, watcher.GetJobsSnapshot().Length);
 
-        int removedRest = watcher.RemoveJobs(watcher.Jobs.Where(j => j.Status == UploadStatus.Done && j.FileName == "PriceTableNA.lua").ToList());
+        int removedRest = watcher.RemoveJobs(watcher.GetJobsSnapshot().Where(j => j.Status == UploadStatus.Done && j.FileName == "PriceTableNA.lua").ToList());
         Assert.Equal(1, removedRest);
-        Assert.Single(watcher.Jobs);
-        Assert.Equal("RaffleGold.lua", watcher.Jobs[0].FileName);
+        var remaining = watcher.GetJobsSnapshot();
+        Assert.Single(remaining);
+        Assert.Equal("RaffleGold.lua", remaining[0].FileName);
     }
 
     [Fact]
@@ -318,16 +321,41 @@ public sealed class FileWatcherServiceTests
         Directory.CreateDirectory(Path.Combine(liveDir, "AddOns", "FissalRelay"));
         var spoolPath = temporaryDirectory.CreateDirectory("spool");
 
-        string bidPlanLua = "FissalRelay = FissalRelay or {}\nlocal FR = FissalRelay\nFR.ActiveBidPlan = { version = 1, targetFlipTs = 1797966000, entries = {} }\n";
-        string bidPlanHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bidPlanLua))).ToLowerInvariant();
-        string bidPlanJson = System.Text.Json.JsonSerializer.Serialize(new
+        var bidPlanDataObj = new
         {
-            ok = true,
-            label = "Tuesday Pre-Flip Plan",
-            updatedAt = 1797960000000L,
-            hash = bidPlanHash,
-            lua = bidPlanLua
-        });
+            activeBidPlan = new
+            {
+                version = 1,
+                weekStart = 1797361200L,
+                targetFlipTs = 1797966000L,
+                updatedAt = 1797960000L,
+                updatedBy = "Fissal",
+                label = "Tuesday Pre-Flip Plan",
+                dryRunDefault = false,
+                entries = new[]
+                {
+                    new
+                    {
+                        guildKey = "post",
+                        guildId = 788815L,
+                        guildName = "Redfur Trading Post",
+                        trader = "Atazha",
+                        city = "Rawl'kha",
+                        zone = "REAPER'S MARCH",
+                        isOutlaw = false,
+                        amount = 5000000L,
+                        priority = 1,
+                        notes = "",
+                        alreadyPlaced = false,
+                        placedBy = ""
+                    }
+                }
+            },
+            syncedBidTemplates = Array.Empty<object>()
+        };
+        string bidPlanDataJson = System.Text.Json.JsonSerializer.Serialize(bidPlanDataObj);
+        string bidPlanDataHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bidPlanDataJson))).ToLowerInvariant();
+        string bidPlanJson = $"{{\"ok\":true,\"label\":\"Tuesday Pre-Flip Plan\",\"updatedAt\":1797960000000,\"dataHash\":\"{bidPlanDataHash}\",\"data\":{bidPlanDataJson}}}";
 
         var bidPlanSynced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var statuses = new List<string>();
@@ -701,11 +729,11 @@ FissalRelay_SavedVariables = {
 
     private static async Task WaitForJobsAsync(FileWatcherService watcher, Func<IReadOnlyList<UploadJob>, bool> predicate)
     {
-        if (predicate(watcher.Jobs.ToArray())) return;
+        if (predicate(watcher.GetJobsSnapshot())) return;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnChanged()
         {
-            if (!predicate(watcher.Jobs.ToArray())) return;
+            if (!predicate(watcher.GetJobsSnapshot())) return;
             completion.TrySetResult();
         }
         watcher.JobsChanged += OnChanged;

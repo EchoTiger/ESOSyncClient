@@ -11,6 +11,7 @@ using System.Windows.Forms;
 namespace RedfurSync
 {
     public enum LightFilter { None, Natural, Dusky, Cool }
+    public enum FontRole { Title, Body, Mono }
 
     /// <summary>
     /// Shared theme constants, DPI helpers, palette repository, and font factories for all Fissal windows.
@@ -483,30 +484,33 @@ namespace RedfurSync
         public static void SetTheme(string themeId)
         {
             if (string.IsNullOrWhiteSpace(themeId)) themeId = "fissal";
-            if (_palettes.TryGetValue(themeId.Trim(), out var palette))
-            {
-                Current = palette;
-            }
-            else
-            {
-                Current = _palettes["fissal"];
-            }
+            var prevPalette = Current;
+            var nextPalette = _palettes.TryGetValue(themeId.Trim(), out var palette)
+                ? palette
+                : _palettes["fissal"];
 
             try
             {
                 var cfg = AppConfig.Instance;
-                if (!string.Equals(cfg.Theme, Current.Id, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(cfg.Theme, nextPalette.Id, StringComparison.OrdinalIgnoreCase))
                 {
-                    cfg.Theme = Current.Id;
-                    cfg.Save();
+                    string prevTheme = cfg.Theme;
+                    cfg.Theme = nextPalette.Id;
+                    if (!cfg.Save())
+                    {
+                        cfg.Theme = prevTheme;
+                        Current = prevPalette;
+                        return;
+                    }
                 }
             }
             catch { }
 
+            Current = nextPalette;
             ThemeChanged?.Invoke();
         }
 
-        // ── Dynamic Dynamic Palette Accessors (Backwards-Compatible) ────────
+        // ── Dynamic Palette Accessors (Backwards-Compatible) ────────
         public static Color CBg        => Current.Bg;
         public static Color CPanelBg   => Current.PanelBg;
         public static Color CPanelBgAlt=> Current.PanelBgAlt;
@@ -534,6 +538,13 @@ namespace RedfurSync
         public static Color CAccent    => Current.Accent;
         public static Color CFocusAccent=>Current.FocusAccent;
         public static string ThemeMark => Current.Mark;
+
+        // Derived theme-consistent surface tokens (replaces hardcoded Dwemer RGB gradients/screens)
+        public static Color CHeaderTop    => BrightenColor(CPanelBgAlt, 0.09f);
+        public static Color CHeaderBottom => DarkenColor(CPanelBg, 0.12f);
+        public static Color CScreenBg     => DarkenColor(CBg, 0.28f);
+        public static Color CCardBg       => DarkenColor(CPanelBg, 0.10f);
+        public static Color CCardRowBg    => DarkenColor(CPanelBg, 0.04f);
 
         public static readonly Color CBtnDark  = Color.FromArgb(85, 85, 85); 
         public static readonly Color CBtnLight = Color.FromArgb(150, 150, 150);
@@ -678,59 +689,119 @@ namespace RedfurSync
         // ── The Translation Magic (lock-free cached scale to prevent GDI+ paint deadlocks)
         public static float GlobalTextScale => AppConfig.CachedAppScale;
 
+        private static readonly object _fontPoolLock = new();
+        private static readonly Dictionary<(FontRole role, int pxTenths, FontStyle style), Font> _fontPool = new();
+        private static readonly Dictionary<(string family, int pxTenths, FontStyle style), Font> _familyFontPool = new();
+        private static readonly HashSet<Font> _pooledFonts = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// Returns true if <paramref name="font"/> is owned by the centralized HFONT pool or Windows system defaults
+        /// and therefore must NEVER be disposed by callers.
+        /// </summary>
+        public static bool IsPooledOrSystemFont(Font? font)
+        {
+            if (font == null) return true;
+            if (ReferenceEquals(font, Control.DefaultFont) || ReferenceEquals(font, SystemFonts.DefaultFont))
+                return true;
+            lock (_fontPoolLock)
+            {
+                return _pooledFonts.Contains(font);
+            }
+        }
+
         private static float PtToPx(float pt, float scale)
         {
             float px = pt * (96f / 72f) * scale * GlobalTextScale;
-            return (float)Math.Round(px); 
+            return (float)Math.Round(px);
         }
 
         /// <summary>
-        /// Display / Heading font with vintage Dwemer / CRT feel.
-        /// Note: Always returns a new Font instance because callers in Paint handlers
-        /// dispose returned fonts via `using var`. Never share/cache disposable Font
-        /// instances across callers that invoke Dispose().
+        /// Centralized HFONT pool keyed by (FontRole, pixel size, FontStyle).
+        /// Pooled fonts are shared for the process lifetime — callers MUST NOT dispose returned instances.
+        /// </summary>
+        public static Font GetPooledFont(FontRole role, float pt, float scale, FontStyle style = FontStyle.Regular)
+        {
+            float pxSize = Math.Max(8f, PtToPx(pt, scale));
+            int pxTenths = (int)Math.Round(pxSize * 10f);
+            var key = (role, pxTenths, style);
+
+            lock (_fontPoolLock)
+            {
+                if (_fontPool.TryGetValue(key, out var existing))
+                    return existing;
+
+                Font created = role switch
+                {
+                    FontRole.Title => _customRetroFont != null
+                        ? new Font(_customRetroFont, pxSize, style, GraphicsUnit.Pixel)
+                        : new Font("Segoe UI", pxSize, style | FontStyle.Bold, GraphicsUnit.Pixel),
+                    FontRole.Mono => CreateSafeFont("Consolas", FontFamily.GenericMonospace, pxSize, style),
+                    _ => CreateSafeFont("Segoe UI", FontFamily.GenericSansSerif, pxSize, style),
+                };
+
+                _fontPool[key] = created;
+                _pooledFonts.Add(created);
+                return created;
+            }
+        }
+
+        public static Font GetPooledFontByFamilyPx(string familyName, float pxSize, FontStyle style = FontStyle.Regular)
+        {
+            pxSize = Math.Max(8f, (float)Math.Round(pxSize));
+            int pxTenths = (int)Math.Round(pxSize * 10f);
+            string normFamily = string.IsNullOrWhiteSpace(familyName) ? "Segoe UI" : familyName;
+            var key = (normFamily, pxTenths, style);
+
+            lock (_fontPoolLock)
+            {
+                if (_familyFontPool.TryGetValue(key, out var existing))
+                    return existing;
+
+                Font created;
+                if (_customRetroFont != null && string.Equals(normFamily, _customRetroFont.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    created = new Font(_customRetroFont, pxSize, style, GraphicsUnit.Pixel);
+                }
+                else
+                {
+                    created = CreateSafeFont(normFamily, FontFamily.GenericSansSerif, pxSize, style);
+                }
+
+                _familyFontPool[key] = created;
+                _pooledFonts.Add(created);
+                return created;
+            }
+        }
+
+        private static Font CreateSafeFont(string familyName, FontFamily fallback, float pxSize, FontStyle style)
+        {
+            try
+            {
+                return new Font(familyName, pxSize, style, GraphicsUnit.Pixel);
+            }
+            catch
+            {
+                return new Font(fallback, pxSize, style, GraphicsUnit.Pixel);
+            }
+        }
+
+        /// <summary>
+        /// Pooled display/heading font. Do NOT dispose the returned Font.
         /// </summary>
         public static Font Title(float pt, float scale, FontStyle style = FontStyle.Regular)
-        {
-            float pxSize = Math.Max(8f, PtToPx(pt, scale));
-            if (_customRetroFont != null)
-                return new Font(_customRetroFont, pxSize, style, GraphicsUnit.Pixel);
-
-            return new Font("Segoe UI", pxSize, style | FontStyle.Bold, GraphicsUnit.Pixel);
-        }
+            => GetPooledFont(FontRole.Title, pt, scale, style);
 
         /// <summary>
-        /// Highly legible standard UI body font (Segoe UI / Arial) for multi-line chat transcripts,
-        /// settings fields, and form controls.
+        /// Pooled UI body font (Segoe UI). Do NOT dispose the returned Font.
         /// </summary>
         public static Font Body(float pt, float scale, FontStyle style = FontStyle.Regular)
-        {
-            float pxSize = Math.Max(8f, PtToPx(pt, scale));
-            try
-            {
-                return new Font("Segoe UI", pxSize, style, GraphicsUnit.Pixel);
-            }
-            catch
-            {
-                return new Font(FontFamily.GenericSansSerif, pxSize, style, GraphicsUnit.Pixel);
-            }
-        }
+            => GetPooledFont(FontRole.Body, pt, scale, style);
 
         /// <summary>
-        /// Monospace font (Consolas / Courier New) for diagnostics, logs, and code blocks.
+        /// Pooled monospace font (Consolas). Do NOT dispose the returned Font.
         /// </summary>
         public static Font Mono(float pt, float scale, FontStyle style = FontStyle.Regular)
-        {
-            float pxSize = Math.Max(8f, PtToPx(pt, scale));
-            try
-            {
-                return new Font("Consolas", pxSize, style, GraphicsUnit.Pixel);
-            }
-            catch
-            {
-                return new Font(FontFamily.GenericMonospace, pxSize, style, GraphicsUnit.Pixel);
-            }
-        }
+            => GetPooledFont(FontRole.Mono, pt, scale, style);
 
         // ── Decorative helpers ────────────────────────────────────────────────
 
@@ -992,7 +1063,7 @@ namespace RedfurSync
             // 5. Label text beneath the lamp
             int labelY = tubeY + tubeDiameter + (int)(2 * scale);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near };
-            using var font = Mono(6.8f, scale, FontStyle.Bold);
+            var font = Mono(6.8f, scale, FontStyle.Bold);
             Color textCol = isActive ? lampColor : CTextSub;
 
             if (isActive)
@@ -1007,8 +1078,6 @@ namespace RedfurSync
         }
 
         [ThreadStatic] private static PointF[]? _waveformPointsBuf;
-        [ThreadStatic] private static Font? _cachedWaveFont;
-        [ThreadStatic] private static float _cachedWaveScale;
 
         /// <summary>
         /// Renders an animated cathode-ray oscilloscope displaying the live Tonal Lattice harmonics.
@@ -1018,7 +1087,7 @@ namespace RedfurSync
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             // 1. Recessed cathode screen backdrop
-            using var bgBrush = new SolidBrush(Color.FromArgb(4, 9, 6));
+            using var bgBrush = new SolidBrush(CScreenBg);
             g.FillRectangle(bgBrush, bounds);
 
             // 2. Oscilloscope Reticle / Grid
@@ -1060,16 +1129,10 @@ namespace RedfurSync
                 g.DrawCurve(beamPen, points, 0, steps - 1, 0.5f);
             }
 
-            // 4. CRT Corner Telemetry Badge (cached HFONT)
-            float effScale = scale * GlobalTextScale;
-            if (_cachedWaveFont == null || Math.Abs(_cachedWaveScale - effScale) > 0.005f)
-            {
-                _cachedWaveFont?.Dispose();
-                _cachedWaveFont = Mono(6.5f, scale, FontStyle.Bold);
-                _cachedWaveScale = effScale;
-            }
+            // 4. CRT Corner Telemetry Badge (pooled HFONT)
+            var waveFont = Mono(6.5f, scale, FontStyle.Bold);
             using var freqBrush = new SolidBrush(Color.FromArgb(160, waveColor));
-            g.DrawString(isTransmitting ? "TX // 115.2k MODULATING" : "CH-09 // 115.2k BAUD", _cachedWaveFont, freqBrush, bounds.X + 6, bounds.Y + 4);
+            g.DrawString(isTransmitting ? "TX // 115.2k MODULATING" : "CH-09 // 115.2k BAUD", waveFont, freqBrush, bounds.X + 6, bounds.Y + 4);
 
             // 5. CRT Outer Border & Glint
             using var borderPen = new Pen(CBorderSub, 1f);
@@ -1084,7 +1147,7 @@ namespace RedfurSync
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             // Base plate
-            using var bgBrush = new SolidBrush(isChecked ? Color.FromArgb(24, 28, 20) : Color.FromArgb(14, 13, 11));
+            using var bgBrush = new SolidBrush(isChecked ? CPanelBgAlt : CCardBg);
             g.FillRectangle(bgBrush, bounds);
 
             using var borderPen = new Pen(isChecked ? activeColor : CBorderSub, isChecked ? 1.25f : 1f);
@@ -1104,7 +1167,7 @@ namespace RedfurSync
             }
             else
             {
-                using var offBrush = new SolidBrush(Color.FromArgb(50, 45, 35));
+                using var offBrush = new SolidBrush(Color.FromArgb(60, CBorder));
                 g.FillEllipse(offBrush, jewelX, jewelY, jewelSize, jewelSize);
                 using var offPen = new Pen(Color.FromArgb(80, CBorderSub), 1f);
                 g.DrawEllipse(offPen, jewelX, jewelY, jewelSize, jewelSize);
@@ -1112,7 +1175,7 @@ namespace RedfurSync
 
             // Label text
             int textX = jewelX + jewelSize + (int)(6 * scale);
-            using var font = Body(8f, scale, isChecked ? FontStyle.Bold : FontStyle.Regular);
+            var font = Body(8f, scale, isChecked ? FontStyle.Bold : FontStyle.Regular);
             using var textBrush = new SolidBrush(isChecked ? activeColor : CTextSub);
             using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
             g.DrawString(label, font, textBrush, new RectangleF(textX, bounds.Y, bounds.Right - textX - 4, bounds.Height), sf);
@@ -1349,7 +1412,7 @@ namespace RedfurSync
 
             // 4. Center symbol
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            using var symFont = Mono(8f, scale, FontStyle.Bold);
+            var symFont = Mono(8f, scale, FontStyle.Bold);
             using var symBrush = new SolidBrush(Color.FromArgb(230, 255, 255, 255));
             g.DrawString(symbol, symFont, symBrush, new RectangleF(btnX, btnY + (isPressed ? 1 : 0), btnDia, btnDia), sf);
         }

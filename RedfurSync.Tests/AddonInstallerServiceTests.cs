@@ -5,6 +5,7 @@ using Xunit;
 
 namespace RedfurSync.Tests;
 
+[Collection("Serial")]
 public sealed class AddonInstallerServiceTests
 {
     [Fact]
@@ -25,7 +26,9 @@ public sealed class AddonInstallerServiceTests
         var addonDir = Path.Combine(tempDir.Path, "AddOns", "FissalRelay");
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay.txt")));
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay.lua")));
+        Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay_Util.lua")));
         Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay_UI.lua")));
+        Assert.True(File.Exists(Path.Combine(addonDir, "FissalRelay_AutoWelcome.lua")));
         var coordsPath = Path.Combine(addonDir, "FissalRelay_KioskCoords3D.lua");
         Assert.True(File.Exists(coordsPath));
         Assert.Contains("FR.STATIC_KIOSK_WORLD_COORDS", File.ReadAllText(coordsPath));
@@ -214,10 +217,21 @@ public sealed class AddonInstallerServiceTests
             zipBytes = ms.ToArray();
         }
 
-        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        using var depKey = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
+        var depPubKey = depKey.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey);
+        var depSigB64 = Convert.ToBase64String(NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(depKey, zipBytes));
+        var depSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes)).ToLowerInvariant();
+
+        var handler = new FakeHttpMessageHandler((_, _) =>
         {
-            Content = new System.Net.Http.ByteArrayContent(zipBytes)
-        }));
+            var resp = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.ByteArrayContent(zipBytes)
+            };
+            resp.Headers.Add("X-Relay-Signature", depSigB64);
+            resp.Headers.Add("X-Relay-Sha256", depSha);
+            return Task.FromResult(resp);
+        });
         using var http = new System.Net.Http.HttpClient(handler);
 
         bool ok = await AddonInstallerService.DownloadAndInstallDependencyAsync(
@@ -225,7 +239,12 @@ public sealed class AddonInstallerServiceTests
             "LibHistoire",
             AddonInstallerService.LibHistoireDownloadUrl,
             http,
-            TestContext.Current.CancellationToken);
+            expectedSha256: depSha,
+            expectedSignature: depSigB64,
+            extraTrustedKeys: new[] { depPubKey },
+            revokedKeyIds: null,
+            trustedOriginOverride: "https://redfur.ech-o.net/api/relay/v1/update-manifest",
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(ok);
         Assert.False(File.Exists(Path.Combine(liveDir, "AddOns", "LibHistoire", "bad.exe")));
@@ -297,7 +316,7 @@ public sealed class AddonInstallerServiceTests
             });
 
             using var client = new HttpClient(handler);
-            var ok = await AddonInstallerService.CheckRemoteAddonVersionAsync("https://redfur.ech-o.net/upload", client);
+            var ok = await AddonInstallerService.CheckRemoteAddonVersionAsync("https://redfur.ech-o.net/upload", client, TestContext.Current.CancellationToken);
 
             Assert.True(ok);
             Assert.Equal("9.9.9", AddonInstallerService.ActiveLatestAddonVersion);
@@ -305,8 +324,7 @@ public sealed class AddonInstallerServiceTests
         }
         finally
         {
-            AddonInstallerService.ActiveLatestAddonVersion = AddonInstallerService.LatestAddonVersion;
-            AddonInstallerService.RemoteAddonDownloadUrl = null;
+            AddonInstallerService.ResetRemoteReleaseForTesting();
         }
     }
 
@@ -325,15 +343,14 @@ public sealed class AddonInstallerServiceTests
             });
 
             using var client = new HttpClient(handler);
-            var ok = await AddonInstallerService.CheckRemoteAddonVersionAsync("https://redfur.ech-o.net/upload", client);
+            var ok = await AddonInstallerService.CheckRemoteAddonVersionAsync("https://redfur.ech-o.net/upload", client, TestContext.Current.CancellationToken);
 
             Assert.True(ok);
             Assert.Equal(AddonInstallerService.LatestAddonVersion, AddonInstallerService.ActiveLatestAddonVersion);
         }
         finally
         {
-            AddonInstallerService.ActiveLatestAddonVersion = AddonInstallerService.LatestAddonVersion;
-            AddonInstallerService.RemoteAddonDownloadUrl = null;
+            AddonInstallerService.ResetRemoteReleaseForTesting();
         }
     }
 
@@ -401,9 +418,9 @@ public sealed class AddonInstallerServiceTests
             DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
-        const string sampleLua = "FR.OfficialRaffleLedger = { sealed = true }";
-        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sampleLua))).ToLowerInvariant();
-        var manifestJson = $"{{\"ok\":true,\"weekStart\":1790550000,\"weekLabel\":\"Sep 27 - Oct 4\",\"hash\":\"{expectedHash}\",\"lua\":\"{sampleLua}\"}}";
+        const string dataJson = "{\"officialRaffleLedger\":{\"sealed\":true,\"weekStart\":1790550000,\"weekLabel\":\"Sep 27 - Oct 4\",\"sealedAt\":1790636400}}";
+        var expectedDataHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(dataJson))).ToLowerInvariant();
+        var manifestJson = $"{{\"ok\":true,\"weekStart\":1790550000,\"weekLabel\":\"Sep 27 - Oct 4\",\"dataHash\":\"{expectedDataHash}\",\"data\":{dataJson}}}";
         var syncHandler = new FakeHttpMessageHandler((_, _) =>
             Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
@@ -416,7 +433,10 @@ public sealed class AddonInstallerServiceTests
         Assert.True(success);
         var targetFile = Path.Combine(addonDir, "FissalRelay_RaffleData.lua");
         Assert.True(File.Exists(targetFile));
-        Assert.Equal(sampleLua, File.ReadAllText(targetFile).Trim());
+        var written = File.ReadAllText(targetFile);
+        Assert.Contains("FR.OfficialRaffleLedger = {", written, StringComparison.Ordinal);
+        Assert.Contains("sealed = true,", written, StringComparison.Ordinal);
+        Assert.Contains("weekStart = 1790550000,", written, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -454,9 +474,9 @@ public sealed class AddonInstallerServiceTests
             DeviceToken = "rfr_fixture_token",
             DisplayName = "Fixture"
         };
-        const string sampleLua = "FR.OfficialRaffleLedger = { sealed = true, recentDraws = {} }";
-        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sampleLua))).ToLowerInvariant();
-        var manifestJson = $"{{\"ok\":true,\"weekStart\":1797206400,\"weekLabel\":\"Dec 13 - Dec 20\",\"hash\":\"{expectedHash}\",\"lua\":\"{sampleLua}\"}}";
+        const string dataJson = "{\"officialRaffleLedger\":{\"sealed\":true,\"weekStart\":1797206400,\"weekLabel\":\"Dec 13 - Dec 20\",\"sealedAt\":1797292800}}";
+        var expectedDataHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(dataJson))).ToLowerInvariant();
+        var manifestJson = $"{{\"ok\":true,\"weekStart\":1797206400,\"weekLabel\":\"Dec 13 - Dec 20\",\"dataHash\":\"{expectedDataHash}\",\"data\":{dataJson}}}";
         var syncHandler = new FakeHttpMessageHandler((_, _) =>
             Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {

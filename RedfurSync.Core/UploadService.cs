@@ -17,13 +17,23 @@ using System.Threading.Tasks;
 
 namespace RedfurSync
 {
+    public enum UploadOutcome
+    {
+        Succeeded,
+        RetryableError,
+        PermanentError,
+        Cancelled
+    }
+
     public class UploadService : IDisposable
     {
         private const int MaxUpdateRedirects = 3;
         private const int MaxManifestBytes = 1024 * 1024;      // 1 MB
         private const int MaxRaffleManifestBytes = 2 * 1024 * 1024; // 2 MB
         private const int KioskIngestBatchSize = 400;
+        private const int VacancyIngestBatchSize = 1000;
         private const int SalesIngestBatchSize = 500;
+        private const int MaxAssistantPromptChars = 16000;
 
         private readonly HttpClient _syncHttp;
         private readonly HttpClient _updateHttp;
@@ -259,7 +269,10 @@ namespace RedfurSync
 
                 if (configDirty)
                 {
-                    _config.Save();
+                    if (!_config.Save())
+                    {
+                        Console.WriteLine("[Update Warning] Verified update sequence/key-rotation state could not be persisted to disk.");
+                    }
                 }
 
                 bool isQuarantined = _config.WithLock(cfg =>
@@ -307,7 +320,10 @@ namespace RedfurSync
             return null;
         }
 
-        public async Task<bool> DownloadUpdateAsync(UploadJob job)
+        public Task<bool> DownloadUpdateAsync(UploadJob job)
+            => DownloadUpdateAsync(job, CancellationToken.None);
+
+        public async Task<bool> DownloadUpdateAsync(UploadJob job, CancellationToken shutdownToken)
         {
             bool wroteFile = false;
             try
@@ -380,7 +396,7 @@ namespace RedfurSync
                         DownloadedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
                     });
                 }
-                await ReportEventAsync("update_available", targetVersion: job.UpdateVersion, bytes: job.FileSizeBytes, detail: "staged_ready").ConfigureAwait(false);
+                await ReportEventAsync("update_available", targetVersion: job.UpdateVersion, bytes: job.FileSizeBytes, detail: "staged_ready", cancellationToken: shutdownToken).ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex)
@@ -398,6 +414,7 @@ namespace RedfurSync
         {
             try
             {
+                bool hasToken = !string.IsNullOrWhiteSpace(_config.DeviceToken);
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TimeSpan.FromSeconds(8));
                 using var request = CreateSyncRequest(HttpMethod.Get, BuildHealthUri());
@@ -411,6 +428,37 @@ namespace RedfurSync
 
                 if (!response.IsSuccessStatusCode)
                     return (false, $"Relay service is unhealthy: {(int)response.StatusCode} {response.ReasonPhrase}");
+
+                var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(body))
+                    return (false, "Relay service returned an empty health response.");
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                        return (false, "Relay service returned an unexpected JSON payload.");
+
+                    bool hasOkTrue = doc.RootElement.TryGetProperty("ok", out var okProp)
+                        && okProp.ValueKind == JsonValueKind.True;
+                    if (hasToken)
+                    {
+                        if (!hasOkTrue)
+                            return (false, "Relay health payload did not confirm ok: true.");
+                    }
+                    else
+                    {
+                        bool hasClientVersion = doc.RootElement.TryGetProperty("clientVersion", out var verProp)
+                            && verProp.ValueKind == JsonValueKind.String
+                            && !string.IsNullOrWhiteSpace(verProp.GetString());
+                        if (!hasOkTrue && !hasClientVersion)
+                            return (false, "Relay download probe did not return valid relay metadata.");
+                    }
+                }
+                catch (JsonException)
+                {
+                    return (false, "Server returned non-JSON content (possible proxy/HTML fallback).");
+                }
 
                 return (true, "Connected — relay service is healthy");
             }
@@ -430,7 +478,7 @@ namespace RedfurSync
 
         private Uri BuildHealthUri() => !string.IsNullOrWhiteSpace(_config.DeviceToken)
             ? BuildRelayUri("/health")
-            : new Uri(_config.ServerUrl, UriKind.Absolute);
+            : BuildRelayUri("/download");
 
         public async Task<(bool ok, string message)> EnrollAnonymousAsync(CancellationToken cancellationToken = default)
         {
@@ -439,20 +487,24 @@ namespace RedfurSync
 
             try
             {
-                var initialDeviceName = NormalizeLabel(_config.DisplayName, allowReserved: false);
+                var (displayName, installId) = _config.WithLock(cfg =>
+                {
+                    if (string.IsNullOrWhiteSpace(cfg.InstallId))
+                        cfg.InstallId = Guid.NewGuid().ToString("N");
+                    return (cfg.DisplayName, cfg.InstallId);
+                });
+
+                var initialDeviceName = NormalizeLabel(displayName, allowReserved: false);
                 if (string.IsNullOrWhiteSpace(initialDeviceName) || initialDeviceName.Equals("Redfur Trader", StringComparison.OrdinalIgnoreCase))
                     initialDeviceName = "AnonRelay";
 
-                if (string.IsNullOrWhiteSpace(_config.InstallId))
-                    _config.InstallId = Guid.NewGuid().ToString("N");
-
-                var payload = JsonSerializer.Serialize(new { deviceName = initialDeviceName, installId = _config.InstallId });
+                var payload = JsonSerializer.Serialize(new { deviceName = initialDeviceName, installId });
                 using var request = new HttpRequestMessage(HttpMethod.Post, BuildRelayUri("/pair/anonymous"))
                 {
                     Content = new StringContent(payload, Encoding.UTF8, "application/json"),
                 };
                 request.Headers.TryAddWithoutValidation("X-Relay-Version", RelayVersion.Current);
-                request.Headers.TryAddWithoutValidation("X-Relay-Platform", "windows");
+                request.Headers.TryAddWithoutValidation("X-Relay-Platform", "windows-x64");
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TimeSpan.FromSeconds(10));
@@ -464,8 +516,18 @@ namespace RedfurSync
                 if (!json.RootElement.TryGetProperty("token", out var token) || string.IsNullOrWhiteSpace(token.GetString()))
                     return (false, "Anonymous enrollment response did not include a device token.");
 
-                _config.DeviceToken = token.GetString()!;
-                _config.Save();
+                string newToken = token.GetString()!.Trim();
+                string prevToken = string.Empty;
+                _config.WithLock(cfg =>
+                {
+                    prevToken = cfg.DeviceToken;
+                    cfg.DeviceToken = newToken;
+                });
+                if (!_config.Save())
+                {
+                    _config.WithLock(cfg => cfg.DeviceToken = prevToken);
+                    return (false, "Anonymous token received, but saving configuration failed.");
+                }
                 return (true, "Anonymous sync mode active (guild bank only)");
             }
             catch (Exception ex)
@@ -477,17 +539,20 @@ namespace RedfurSync
         // Pairing uses DisplayName (or fallback) as initial label; post-pair renames flow via PATCH /api/relay/v1/devices/{id}.
         public async Task<(bool ok, string message)> PairAsync(CancellationToken cancellationToken = default)
         {
-            var cleanCode = (_config.PairingCode ?? string.Empty).Replace(" ", "").Replace("-", "").Trim();
+            var (rawCode, existingToken, isAnon, displayName, installId) = _config.WithLock(cfg =>
+                (cfg.PairingCode, cfg.DeviceToken, cfg.IsAnonymousToken, cfg.DisplayName, cfg.InstallId));
+
+            var cleanCode = (rawCode ?? string.Empty).Replace(" ", "").Replace("-", "").Trim();
             if (string.IsNullOrWhiteSpace(cleanCode))
             {
-                if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
-                    return (true, _config.IsAnonymousToken ? "Anonymous sync mode active" : "Already paired");
+                if (!string.IsNullOrWhiteSpace(existingToken))
+                    return (true, isAnon ? "Anonymous sync mode active" : "Already paired");
                 return (false, "A pairing code is required.");
             }
 
             try
             {
-                var initialDeviceName = NormalizeLabel(_config.DisplayName);
+                var initialDeviceName = NormalizeLabel(displayName);
                 if (string.IsNullOrWhiteSpace(initialDeviceName) || initialDeviceName.Equals("Redfur Trader", StringComparison.OrdinalIgnoreCase))
                     initialDeviceName = "Fissal Relay";
 
@@ -495,15 +560,15 @@ namespace RedfurSync
                 {
                     code = cleanCode,
                     deviceName = initialDeviceName,
-                    installId = _config.InstallId
+                    installId
                 });
                 using var request = new HttpRequestMessage(HttpMethod.Post, BuildRelayUri("/pair"))
                 {
                     Content = new StringContent(payload, Encoding.UTF8, "application/json"),
                 };
-                if (_config.IsAnonymousToken)
+                if (isAnon && !string.IsNullOrWhiteSpace(existingToken))
                 {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.DeviceToken.Trim());
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", existingToken.Trim());
                 }
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -519,10 +584,11 @@ namespace RedfurSync
                             errDetail = errProp.GetString()!;
                     }
                     catch { }
-                    if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
+                    if (!string.IsNullOrWhiteSpace(existingToken))
                     {
-                        _config.PairingCode = string.Empty;
-                        _config.Save();
+                        _config.WithLock(cfg => cfg.PairingCode = string.Empty);
+                        if (!_config.Save())
+                            Console.WriteLine("[RedfurSync] Warning: Failed to clear rejected pairing code from config.json.");
                     }
                     return (false, errDetail);
                 }
@@ -531,13 +597,28 @@ namespace RedfurSync
                 if (!json.RootElement.TryGetProperty("token", out var token) || string.IsNullOrWhiteSpace(token.GetString()))
                     return (false, "Pairing response did not include a device token.");
 
+                string newToken = token.GetString()!.Trim();
+                Dictionary<string, string>? prevHashes = null;
                 _config.WithLock(cfg =>
                 {
-                    cfg.DeviceToken = token.GetString()!;
+                    prevHashes = new Dictionary<string, string>(cfg.SyncedFileHashes, StringComparer.OrdinalIgnoreCase);
+                    cfg.DeviceToken = newToken;
                     cfg.PairingCode = string.Empty;
                     cfg.SyncedFileHashes.Clear();
                 });
-                _config.Save();
+                if (!_config.Save())
+                {
+                    _config.WithLock(cfg =>
+                    {
+                        cfg.DeviceToken = existingToken;
+                        if (prevHashes != null)
+                        {
+                            cfg.SyncedFileHashes.Clear();
+                            foreach (var kv in prevHashes) cfg.SyncedFileHashes[kv.Key] = kv.Value;
+                        }
+                    });
+                    return (false, "Device paired on server, but saving configuration to disk failed.");
+                }
                 return (true, "Device paired successfully with the Redfur Lattice");
             }
             catch (OperationCanceledException)
@@ -552,9 +633,9 @@ namespace RedfurSync
 
         public async Task<(bool ok, string message, string model)> AskFissalAsync(string prompt, CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken))
-                return (false, "Pair Fissal Relay before using the assistant.", string.Empty);
-            if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > 12000)
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken) || _config.IsAnonymousToken)
+                return (false, "Pair Fissal Relay with a 6-digit Discord code before using the assistant.", string.Empty);
+            if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > MaxAssistantPromptChars)
                 return (false, "The assistant request is too large. Clear the chat and try a shorter question.", string.Empty);
 
             try
@@ -597,9 +678,9 @@ namespace RedfurSync
             Action<string>? onChunk = null,
             CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken))
-                return (false, "Pair Fissal Relay before using the assistant.", string.Empty);
-            if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > 12000)
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken) || _config.IsAnonymousToken)
+                return (false, "Pair Fissal Relay with a 6-digit Discord code before using the assistant.", string.Empty);
+            if (string.IsNullOrWhiteSpace(prompt) || prompt.Trim().Length > MaxAssistantPromptChars)
                 return (false, "The assistant request is too large. Clear the chat and try a shorter question.", string.Empty);
 
             try
@@ -806,6 +887,10 @@ namespace RedfurSync
                 }
                 return missing;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch
             {
                 return null;
@@ -856,23 +941,38 @@ namespace RedfurSync
                     .Select(g => g.OrderByDescending(x => x.Timestamp).First())
                     .ToList();
 
-                var vacancyBatch = (postFlipVacancies is { Count: > 0 })
-                    ? postFlipVacancies.Take(1000).ToList()
-                    : null;
+                var vacancyChunks = new List<List<PostFlipVacancyRecord>>();
+                if (postFlipVacancies is { Count: > 0 })
+                {
+                    for (int vOffset = 0; vOffset < postFlipVacancies.Count; vOffset += VacancyIngestBatchSize)
+                    {
+                        vacancyChunks.Add(postFlipVacancies.Skip(vOffset).Take(VacancyIngestBatchSize).ToList());
+                    }
+                }
 
-                bool allOk = true;
+                var kioskBatches = new List<List<KioskObservation>>();
                 for (int offset = 0; offset < deduped.Count; offset += KioskIngestBatchSize)
                 {
-                    var batch = deduped.Skip(offset).Take(KioskIngestBatchSize).ToList();
-                    bool includeKnownGuilds = offset == 0 && knownTradingGuilds is { Count: > 0 };
-                    bool includeVacancies = offset == 0 && vacancyBatch is { Count: > 0 };
+                    kioskBatches.Add(deduped.Skip(offset).Take(KioskIngestBatchSize).ToList());
+                }
+
+                int totalBatches = Math.Max(kioskBatches.Count, vacancyChunks.Count);
+                var anchorKiosk = deduped.Take(1).ToList();
+
+                bool allOk = true;
+                for (int batchIdx = 0; batchIdx < totalBatches; batchIdx++)
+                {
+                    var batch = batchIdx < kioskBatches.Count ? kioskBatches[batchIdx] : anchorKiosk;
+                    bool includeKnownGuilds = batchIdx == 0 && knownTradingGuilds is { Count: > 0 };
+                    var vacChunk = batchIdx < vacancyChunks.Count ? vacancyChunks[batchIdx] : null;
+                    bool includeVacancies = vacChunk is { Count: > 0 };
                     string payload;
                     if (includeKnownGuilds && includeVacancies)
-                        payload = JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds, postFlipVacancies = vacancyBatch });
+                        payload = JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds, postFlipVacancies = vacChunk });
                     else if (includeKnownGuilds)
                         payload = JsonSerializer.Serialize(new { kiosks = batch, knownTradingGuilds });
                     else if (includeVacancies)
-                        payload = JsonSerializer.Serialize(new { kiosks = batch, postFlipVacancies = vacancyBatch });
+                        payload = JsonSerializer.Serialize(new { kiosks = batch, postFlipVacancies = vacChunk });
                     else
                         payload = JsonSerializer.Serialize(new { kiosks = batch });
 
@@ -892,9 +992,7 @@ namespace RedfurSync
             }
         }
 
-        private Uri BuildUploadUri() => !string.IsNullOrWhiteSpace(_config.DeviceToken)
-            ? BuildRelayUri("/files")
-            : new Uri(_config.ServerUrl, UriKind.Absolute);
+        private Uri BuildUploadUri() => BuildRelayUri("/files");
 
         private Uri BuildRelayUri(string suffix)
         {
@@ -916,23 +1014,24 @@ namespace RedfurSync
             request.Headers.Add("X-Relay-Version", CurrentVersion);
             request.Headers.Add("X-Relay-Platform", "windows-x64");
             if (!string.IsNullOrWhiteSpace(_config.DeviceToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.DeviceToken);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.DeviceToken.Trim());
             return request;
         }
 
         private static string CurrentVersion => RelayVersion.Current;
 
-        public Task ReportVerifiedUpdateAsync(string targetVersion, string detail = "verified_boot")
+        public Task ReportVerifiedUpdateAsync(string targetVersion, string detail = "verified_boot", CancellationToken cancellationToken = default)
         {
-            return ReportEventAsync("updated", targetVersion: targetVersion, detail: detail);
+            return ReportEventAsync("updated", targetVersion: targetVersion, detail: detail, cancellationToken: cancellationToken);
         }
 
         private async Task ReportEventAsync(string type, string? targetVersion = null, string? filename = null,
-            long? bytes = null, long? durationMs = null, string? detail = null)
+            long? bytes = null, long? durationMs = null, string? detail = null, CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(_config.DeviceToken)) return;
+            if (string.IsNullOrWhiteSpace(_config.DeviceToken) || cancellationToken.IsCancellationRequested) return;
             try
             {
+                string? scrubbedDetail = detail == null ? null : ScrubLocalPaths(detail);
                 using var body = new StringContent(JsonSerializer.Serialize(new
                 {
                     type,
@@ -941,15 +1040,36 @@ namespace RedfurSync
                     filename,
                     bytes,
                     durationMs,
-                    detail
+                    detail = scrubbedDetail
                 }), Encoding.UTF8, "application/json");
                 using var request = CreateSyncRequest(HttpMethod.Post, BuildRelayUri("/events"), body);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(5));
                 using var response = await _syncHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
             }
             catch
             {
             }
+        }
+
+        internal static string ScrubLocalPaths(string? input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+            string s = input;
+            // Scrub Windows drive paths (e.g. C:\Users\Echo\My Folder\FissalRelay.lua) and UNC paths (\\nas01\Echo Private Share\...)
+            // Supports spaces inside directory segments and filenames before an extension, while stopping cleanly
+            // before trailing English diagnostic prose (e.g. "...\FissalRelay.lua because it is being used...") or punctuation.
+            const string segmentTail = @"(?:(?:[^\r\n\\/'""<>|*?:;,]+\\(?!\\))*(?:[^\r\n\\/'""<>|*?:;,]*?(?:\.[A-Za-z0-9]{1,8})+(?=$|[\s'""<>|*?:;,)\]])|[^\s\r\n\\/'""<>|*?:;,]+)?)";
+            s = Regex.Replace(s, @"[A-Za-z]:\\" + segmentTail, "[redacted-path]");
+            s = Regex.Replace(s, @"\\\\[^\s\\/\r\n'""<>|*?:;,]+(?:\\" + segmentTail + @")?", "[redacted-path]");
+            // Scrub Unix home paths (e.g. /home/echo/... or /Users/echo/...)
+            s = Regex.Replace(s, @"/(?:home|Users)/[^\s\r\n'""<>|*?:;,]+", "[redacted-path]");
+            var userName = Environment.UserName;
+            if (!string.IsNullOrWhiteSpace(userName) && userName.Length >= 3)
+            {
+                s = Regex.Replace(s, @"\b" + Regex.Escape(userName) + @"\b", "[user]", RegexOptions.IgnoreCase);
+            }
+            return s;
         }
 
         private static bool IsValidSha256(string value) => !string.IsNullOrEmpty(value) && value.Length == 64 && value.All(Uri.IsHexDigit);
@@ -997,20 +1117,34 @@ namespace RedfurSync
             return trimmed.Length > maxLen ? trimmed[..maxLen] + "..." : trimmed;
         }
 
+        private static bool IsPermanentUploadStatus(HttpStatusCode statusCode) => (int)statusCode is 400 or 401 or 403 or 410 or 413;
+
         public async Task<bool> UploadAsync(UploadJob job)
+            => await UploadWithOutcomeAsync(job, CancellationToken.None).ConfigureAwait(false) == UploadOutcome.Succeeded;
+
+        public async Task<UploadOutcome> UploadWithOutcomeAsync(UploadJob job, CancellationToken shutdownToken = default)
         {
             var stopwatch = Stopwatch.StartNew();
             string? tempGzipPath = null;
             string? uploadError = null;
+            string? telemetryDetail = null;
             try
             {
+                if (string.IsNullOrWhiteSpace(_config.DeviceToken))
+                {
+                    uploadError = "Pair Fissal Relay before uploading.";
+                    job.ErrorMessage = uploadError;
+                    LastError = uploadError;
+                    return UploadOutcome.PermanentError;
+                }
+
                 var fileInfo = new FileInfo(job.FilePath);
                 if (!fileInfo.Exists)
                 {
                     uploadError = "File not found on disk";
                     job.ErrorMessage = uploadError;
                     LastError = uploadError;
-                    return false;
+                    return UploadOutcome.PermanentError;
                 }
 
                 string uploadPath = job.FilePath;
@@ -1048,13 +1182,6 @@ namespace RedfurSync
 
                 form.Add(streamContent, "file", job.FileName);
 
-                if (string.IsNullOrWhiteSpace(_config.DeviceToken))
-                {
-                    string finalName = _config.DisplayName;
-                    if (string.IsNullOrWhiteSpace(finalName)) finalName = "Redfur Trader";
-                    form.Add(new StringContent(finalName), "displayName");
-                }
-
                 using var request = CreateSyncRequest(HttpMethod.Post, BuildUploadUri(), form);
                 if (shouldGzip)
                 {
@@ -1069,47 +1196,57 @@ namespace RedfurSync
                     var cleanBody = SanitizeHttpErrorBody(body);
                     uploadError = $"Server returned {(int)response.StatusCode} {response.ReasonPhrase}" +
                         (string.IsNullOrWhiteSpace(cleanBody) ? "" : $": {cleanBody}");
+                    telemetryDetail = uploadError;
                     job.ErrorMessage = uploadError;
                     LastError = uploadError;
-                    return false;
+                    return IsPermanentUploadStatus(response.StatusCode)
+                        ? UploadOutcome.PermanentError
+                        : UploadOutcome.RetryableError;
                 }
 
                 job.Progress = 1f;
                 await ReportEventAsync("sync_completed", filename: job.FileName,
                     bytes: fileInfo.Length, durationMs: stopwatch.ElapsedMilliseconds,
-                    detail: shouldGzip ? $"gzip:{uploadLength}" : null).ConfigureAwait(false);
-                return true;
+                    detail: shouldGzip ? $"gzip:{uploadLength}" : null,
+                    cancellationToken: shutdownToken).ConfigureAwait(false);
+                return UploadOutcome.Succeeded;
             }
             catch (OperationCanceledException)
             {
-                uploadError = job.Cts.Token.IsCancellationRequested
+                bool userCancelled = job.Cts.Token.IsCancellationRequested;
+                uploadError = userCancelled
                     ? "Cancelled by user"
                     : "Upload timed out. The connection may be unstable or too slow.";
+                telemetryDetail = uploadError;
                 job.ErrorMessage = uploadError;
                 LastError = uploadError;
-                return false;
+                return userCancelled ? UploadOutcome.Cancelled : UploadOutcome.RetryableError;
             }
             catch (IOException ex)
             {
-                uploadError = $"File IO error (possibly locked): {ex.Message}";
+                string scrubbed = ScrubLocalPaths(ex.Message);
+                uploadError = $"File IO error (possibly locked): {scrubbed}";
+                telemetryDetail = uploadError;
                 job.ErrorMessage = uploadError;
                 LastError = uploadError;
-                return false;
+                return UploadOutcome.RetryableError;
             }
             catch (HttpRequestException ex)
             {
                 uploadError = $"Connection failed: {ex.Message}" +
                     (ex.InnerException != null ? $" ({ex.InnerException.Message})" : "");
+                telemetryDetail = ScrubLocalPaths(uploadError);
                 job.ErrorMessage = uploadError;
                 LastError = uploadError;
-                return false;
+                return UploadOutcome.RetryableError;
             }
             catch (Exception ex)
             {
                 uploadError = ex.Message;
+                telemetryDetail = ScrubLocalPaths(ex.Message);
                 job.ErrorMessage = uploadError;
                 LastError = uploadError;
-                return false;
+                return UploadOutcome.RetryableError;
             }
             finally
             {
@@ -1120,7 +1257,8 @@ namespace RedfurSync
                 if (!string.IsNullOrWhiteSpace(uploadError) && !job.Cts.Token.IsCancellationRequested)
                 {
                     await ReportEventAsync("sync_failed", filename: job.FileName,
-                        durationMs: stopwatch.ElapsedMilliseconds, detail: uploadError).ConfigureAwait(false);
+                        durationMs: stopwatch.ElapsedMilliseconds, detail: telemetryDetail ?? uploadError,
+                        cancellationToken: shutdownToken).ConfigureAwait(false);
                 }
             }
         }
@@ -1138,7 +1276,30 @@ namespace RedfurSync
             return null;
         }
 
-        public async Task<(bool ok, string? luaContent, string? weekLabel, long? weekStart, string? hash, string? signature, string? error)> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
+        public sealed record RaffleManifestFetchResult(
+            bool Ok,
+            string? LuaContent,
+            string? RawDataJson,
+            string? WeekLabel,
+            long? WeekStart,
+            string? Hash,
+            string? DataHash,
+            string? Signature,
+            string? Error);
+
+        public sealed record BidPlanManifestFetchResult(
+            bool Ok,
+            bool Forbidden,
+            string? LuaContent,
+            string? RawDataJson,
+            string? Label,
+            long? UpdatedAt,
+            string? Hash,
+            string? DataHash,
+            string? Signature,
+            string? Error);
+
+        public async Task<RaffleManifestFetchResult> FetchLatestRaffleManifestAsync(CancellationToken cancellationToken = default)
         {
             try
             {
@@ -1148,16 +1309,24 @@ namespace RedfurSync
                 using var response = await _syncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
-                    return (false, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
+                    return new RaffleManifestFetchResult(false, null, null, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
                 }
 
                 var rawBytes = await ReadBoundedBytesAsync(response.Content, MaxRaffleManifestBytes, cts.Token).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(rawBytes);
                 if (doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
                 {
-                    string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) ? luaProp.GetString() : null;
-                    string? label = doc.RootElement.TryGetProperty("weekLabel", out var labelProp) ? labelProp.GetString() : null;
+                    string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) && luaProp.ValueKind == JsonValueKind.String
+                        ? luaProp.GetString()
+                        : null;
+                    string? rawDataJson = doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Object
+                        ? dataProp.GetRawText()
+                        : null;
+                    string? label = doc.RootElement.TryGetProperty("weekLabel", out var labelProp) && labelProp.ValueKind == JsonValueKind.String
+                        ? labelProp.GetString()
+                        : null;
                     string? hash = TryGetOptionalString(doc.RootElement, "hash", "sha256");
+                    string? dataHash = TryGetOptionalString(doc.RootElement, "dataHash", "dataSha256");
                     string? signature = TryGetOptionalString(doc.RootElement, "signature", "ed25519Signature", "sig");
                     long? weekStart = null;
                     if (doc.RootElement.TryGetProperty("weekStart", out var wsProp) && wsProp.TryGetInt64(out var wsVal))
@@ -1165,20 +1334,20 @@ namespace RedfurSync
                         weekStart = wsVal;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(lua))
+                    if (!string.IsNullOrWhiteSpace(rawDataJson) || !string.IsNullOrWhiteSpace(lua))
                     {
-                        return (true, lua, label, weekStart, hash, signature, null);
+                        return new RaffleManifestFetchResult(true, lua, rawDataJson, label, weekStart, hash, dataHash, signature, null);
                     }
                 }
-                return (false, null, null, null, null, null, "Invalid manifest payload received from server.");
+                return new RaffleManifestFetchResult(false, null, null, null, null, null, null, null, "Invalid manifest payload received from server.");
             }
             catch (Exception ex)
             {
-                return (false, null, null, null, null, null, ex.Message);
+                return new RaffleManifestFetchResult(false, null, null, null, null, null, null, null, ex.Message);
             }
         }
 
-        public async Task<(bool ok, bool forbidden, string? luaContent, string? label, long? updatedAt, string? hash, string? signature, string? error)> FetchLatestBidPlanManifestAsync(CancellationToken cancellationToken = default)
+        public async Task<BidPlanManifestFetchResult> FetchLatestBidPlanManifestAsync(CancellationToken cancellationToken = default)
         {
             try
             {
@@ -1189,20 +1358,28 @@ namespace RedfurSync
                 if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
                     response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
-                    return (false, true, null, null, null, null, null, null);
+                    return new BidPlanManifestFetchResult(false, true, null, null, null, null, null, null, null, null);
                 }
                 if (!response.IsSuccessStatusCode)
                 {
-                    return (false, false, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
+                    return new BidPlanManifestFetchResult(false, false, null, null, null, null, null, null, null, $"HTTP {(int)response.StatusCode}: {response.ReasonPhrase}");
                 }
 
                 var rawBytes = await ReadBoundedBytesAsync(response.Content, MaxRaffleManifestBytes, cts.Token).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(rawBytes);
                 if (doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
                 {
-                    string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) ? luaProp.GetString() : null;
-                    string? label = doc.RootElement.TryGetProperty("label", out var labelProp) ? labelProp.GetString() : null;
+                    string? lua = doc.RootElement.TryGetProperty("lua", out var luaProp) && luaProp.ValueKind == JsonValueKind.String
+                        ? luaProp.GetString()
+                        : null;
+                    string? rawDataJson = doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Object
+                        ? dataProp.GetRawText()
+                        : null;
+                    string? label = doc.RootElement.TryGetProperty("label", out var labelProp) && labelProp.ValueKind == JsonValueKind.String
+                        ? labelProp.GetString()
+                        : null;
                     string? hash = TryGetOptionalString(doc.RootElement, "hash", "sha256");
+                    string? dataHash = TryGetOptionalString(doc.RootElement, "dataHash", "dataSha256");
                     string? signature = TryGetOptionalString(doc.RootElement, "signature", "ed25519Signature", "sig");
                     long? updatedAt = null;
                     if (doc.RootElement.TryGetProperty("updatedAt", out var updProp) && updProp.TryGetInt64(out var updVal))
@@ -1210,16 +1387,16 @@ namespace RedfurSync
                         updatedAt = updVal;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(lua))
+                    if (!string.IsNullOrWhiteSpace(rawDataJson) || !string.IsNullOrWhiteSpace(lua))
                     {
-                        return (true, false, lua, label, updatedAt, hash, signature, null);
+                        return new BidPlanManifestFetchResult(true, false, lua, rawDataJson, label, updatedAt, hash, dataHash, signature, null);
                     }
                 }
-                return (false, false, null, null, null, null, null, "Invalid bid plan manifest payload received from server.");
+                return new BidPlanManifestFetchResult(false, false, null, null, null, null, null, null, null, "Invalid bid plan manifest payload received from server.");
             }
             catch (Exception ex)
             {
-                return (false, false, null, null, null, null, null, ex.Message);
+                return new BidPlanManifestFetchResult(false, false, null, null, null, null, null, null, null, ex.Message);
             }
         }
 

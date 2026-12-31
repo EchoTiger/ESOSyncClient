@@ -8,13 +8,17 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
+local REDFUR_DEALERS_ID = FR.REDFUR_DEALERS_ID or 865409
+local REDFUR_POST_ID    = FR.REDFUR_POST_ID or 788815
+local REDFUR_CARAVAN_ID = FR.REDFUR_CARAVAN_ID or 822467
+
 local CANONICAL_GUILD_ALIASES = {
-    ["post"]    = { guildKey = "post",    guildId = 788815, guildName = "Redfur Trading Post",    shortName = "Post" },
-    ["rtp"]     = { guildKey = "post",    guildId = 788815, guildName = "Redfur Trading Post",    shortName = "Post" },
-    ["caravan"] = { guildKey = "caravan", guildId = 822467, guildName = "Redfur Trading Caravan", shortName = "Caravan" },
-    ["rtc"]     = { guildKey = "caravan", guildId = 822467, guildName = "Redfur Trading Caravan", shortName = "Caravan" },
-    ["dealers"] = { guildKey = "dealers", guildId = 865409, guildName = "Redfur Dealers",         shortName = "Dealers" },
-    ["rd"]      = { guildKey = "dealers", guildId = 865409, guildName = "Redfur Dealers",         shortName = "Dealers" },
+    ["post"]    = { guildKey = "post",    guildId = REDFUR_POST_ID,    guildName = "Redfur Trading Post",    shortName = "Post" },
+    ["rtp"]     = { guildKey = "post",    guildId = REDFUR_POST_ID,    guildName = "Redfur Trading Post",    shortName = "Post" },
+    ["caravan"] = { guildKey = "caravan", guildId = REDFUR_CARAVAN_ID, guildName = "Redfur Trading Caravan", shortName = "Caravan" },
+    ["rtc"]     = { guildKey = "caravan", guildId = REDFUR_CARAVAN_ID, guildName = "Redfur Trading Caravan", shortName = "Caravan" },
+    ["dealers"] = { guildKey = "dealers", guildId = REDFUR_DEALERS_ID, guildName = "Redfur Dealers",         shortName = "Dealers" },
+    ["rd"]      = { guildKey = "dealers", guildId = REDFUR_DEALERS_ID, guildName = "Redfur Dealers",         shortName = "Dealers" },
 }
 
 local FRIENDLY_IKIIA_GUILD_IDS = {
@@ -23,27 +27,24 @@ local FRIENDLY_IKIIA_GUILD_IDS = {
     [876787] = "I'kiia Home and Hearth",
 }
 
-local REDFUR_DEALERS_ID = 865409
-local REDFUR_POST_ID    = 788815
-local REDFUR_CARAVAN_ID = 822467
-
 local REDFUR_TIER_RANK = {
-    [865409] = 3, -- Dealers (HIGH)
-    [788815] = 2, -- Post (MID)
-    [822467] = 1, -- Caravan (LOW)
+    [REDFUR_DEALERS_ID] = 3, -- Dealers (HIGH)
+    [REDFUR_POST_ID]    = 2, -- Post (MID)
+    [REDFUR_CARAVAN_ID] = 1, -- Caravan (LOW)
 }
 
 local REDFUR_SHORT_BY_ID = {
-    [865409] = "Dealers",
-    [788815] = "Post",
-    [822467] = "Caravan",
+    [REDFUR_DEALERS_ID] = "Dealers",
+    [REDFUR_POST_ID]    = "Post",
+    [REDFUR_CARAVAN_ID] = "Caravan",
 }
 
 local WAR_ROOM_CODE_PRIORITY = {
     IKIIA_FRIENDLY        = 1,
-    REDFUR_TIER_INVERSION = 2,
-    REDFUR_COLLISION      = 3,
-    TIE_BREAK_TRAP        = 4,
+    TROLL_GUILD_KIOSK     = 2,
+    REDFUR_TIER_INVERSION = 3,
+    REDFUR_COLLISION      = 4,
+    TIE_BREAK_TRAP        = 5,
 }
 
 FR.bidPlanGuildFilter = FR.bidPlanGuildFilter or "ALL"
@@ -114,53 +115,11 @@ function FR:RecordLiveWeeklyBidsMade(guildId, count, isFloor)
     end
 end
 
-local function CleanStr(s)
-    if not s or type(s) ~= "string" then return "" end
-    return s:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function StripEsoMarkup(s)
-    if not s or type(s) ~= "string" then return "" end
-    return (s:gsub("|H%d+:[^|]-|h(.-)|h", "%1"):gsub("|[tT][%d%.%%]+:[%d%.%%]+:[^|]-|[tT]", ""):gsub("|[cC]%x%x%x%x%x%x", ""):gsub("|[rR]", ""))
-end
-
-local function KioskNamesMatch(a, b)
-    if FR.KioskNamesMatch then
-        return FR.KioskNamesMatch(a, b)
-    end
-    if not a or a == "" or not b or b == "" then return false end
-    local ca = string.lower(CleanStr(tostring(a)))
-    local cb = string.lower(CleanStr(tostring(b)))
-    if ca == cb then return true end
-    local ta = ca:match("^(.-)%s+in%s+.+$") or ca
-    local tb = cb:match("^(.-)%s+in%s+.+$") or cb
-    return ta == tb
-end
-
-local function TruncateStr(str, maxLen)
-    str = tostring(str or "")
-    if #str <= maxLen then return str end
-    return str:sub(1, math.max(1, maxLen - 2)) .. ".."
-end
-
-local function FormatGoldShort(amt)
-    local n = tonumber(amt) or 0
-    if n >= 1000000 then
-        local m = n / 1000000
-        if math.abs(m - math.floor(m + 0.5)) < 0.005 then
-            return string.format("%dM", math.floor(m + 0.5))
-        end
-        return string.format("%.2fM", m):gsub("0M$", "M")
-    elseif n >= 1000 then
-        local k = n / 1000
-        if math.abs(k - math.floor(k + 0.5)) < 0.05 then
-            return string.format("%dk", math.floor(k + 0.5))
-        end
-        return string.format("%.1fk", k)
-    end
-    return tostring(math.floor(n))
-end
-FR.FormatBidGoldShort = FormatGoldShort
+local CleanStr = FR.CleanEsoStr
+local StripEsoMarkup = FR.StripColorCodes
+local KioskNamesMatch = FR.KioskNamesMatch
+local TruncateStr = FR.TruncateLabel
+local FormatGoldShort = FR.FormatGoldShort
 
 function FR:ParseGoldAmount(raw)
     if type(raw) == "number" then
@@ -943,12 +902,7 @@ end
 ========================================================================= ]]--
 
 local function FormatGoldNum(n)
-    local num = tonumber(n) or 0
-    if num ~= num or num == math.huge or num == -math.huge then num = 0 end
-    if ZO_LocalizeDecimalNumber then
-        return ZO_LocalizeDecimalNumber(math.floor(num))
-    end
-    return tostring(math.floor(num))
+    return FR.FormatGold(math.floor(FR.SanitizeFiniteNonNeg(n)))
 end
 
 local function IsFriendlyIkiiaGuild(guildId, guildName)
@@ -1179,17 +1133,28 @@ local function EvaluateRowWarRoomWarnings(row, ctx)
     local myFirstTs = (meta and meta.firstObservedTs) or 0
     row.firstObservedTs = myFirstTs
 
-    -- 1. Friendly I'kiia Shield (non-blocking)
+    -- 1. Friendly I'kiia Shield & Troll Guild 536021 ("Available Trader Kiosk")
     local holder = ctx.kioskHolders[traderLow]
-    if holder and not holder.isVacant and holder.guildId ~= gId and IsFriendlyIkiiaGuild(holder.guildId, holder.guildName) then
-        local hName = (holder.guildName ~= "" and holder.guildName) or FRIENDLY_IKIIA_GUILD_IDS[holder.guildId] or "I'kiia"
-        AddWarRoomWarning(
-            row,
-            "IKIIA_FRIENDLY",
-            "danger",
-            "|cFF66CC[I'KIIA]|r",
-            string.format("Friendly Shield: %s holds %s - avoid bidding against I'kiia!", hName, row.trader or "?")
-        )
+    if holder and not holder.isVacant and holder.guildId ~= gId then
+        if IsFriendlyIkiiaGuild(holder.guildId, holder.guildName) then
+            local hName = (holder.guildName ~= "" and holder.guildName) or FRIENDLY_IKIIA_GUILD_IDS[holder.guildId] or "I'kiia"
+            AddWarRoomWarning(
+                row,
+                "IKIIA_FRIENDLY",
+                "danger",
+                "|cFF66CC[I'KIIA]|r",
+                string.format("Friendly Shield: %s holds %s - avoid bidding against I'kiia!", hName, row.trader or "?")
+            )
+        elseif tonumber(holder.guildId) == 536021 or string.lower(CleanStr(holder.guildName or "")) == "available trader kiosk" then
+            local hName = (holder.guildName ~= "" and holder.guildName) or "Available Trader Kiosk"
+            AddWarRoomWarning(
+                row,
+                "TROLL_GUILD_KIOSK",
+                "danger",
+                "|cFFAA00[TROLL!]|r",
+                string.format("Troll Guild Warning: %s holds %s (536021) - real player guild, NOT an unclaimed stall!", hName, row.trader or "?")
+            )
+        end
     end
 
     -- 2. Redfur Self-Collision & Tier Inversion (865409 Dealers > 788815 Post > 822467 Caravan)
@@ -2660,15 +2625,6 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
         local lowFunds = (liveBankGold ~= nil and liveBankGold < requiredBankGold)
         local extraTxt = (#matches > 1) and string.format(" (+%d more guild here)", #matches - 1) or ""
         local hasWarWarn = (stop.hasWarRoomWarning == true)
-        local hasDangerWarWarn = false
-        if hasWarWarn and type(stop.warRoomWarnings) == "table" then
-            for _, w in ipairs(stop.warRoomWarnings) do
-                if w and w.severity == "danger" then
-                    hasDangerWarWarn = true
-                    break
-                end
-            end
-        end
         local warTagPrefix = (hasWarWarn and stop.warRoomPrimaryTag) and (stop.warRoomPrimaryTag .. " ") or ""
         local warNoteLine = (hasWarWarn and stop.warRoomSummary and stop.warRoomSummary ~= "")
             and ("|cFFAA33[!] " .. stop.warRoomSummary .. "|r")
@@ -2717,7 +2673,7 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             ban.actionBtn:SetText("Bid " .. FormatGoldShort(stop.amount))
 
             -- Safety-guarded Auto-Bid: when the user explicitly clicks 'Bid on Trader' in Bid Trail mode with Bid: AUTO,
-            -- submit 1 fresh exact-matched planned bid automatically (1 click = 1 bid; pauses on existing bids or danger alerts).
+            -- submit 1 fresh exact-matched planned bid automatically (1 click = 1 bid; pauses on existing bids or ANY War-Room alert).
             self._lastAutoBidStopTs = self._lastAutoBidStopTs or {}
             local nowMs = (GetGameTimeMilliseconds and GetGameTimeMilliseconds()) or 0
             local lastAutoMs = self._lastAutoBidStopTs[stop.key] or 0
@@ -2728,7 +2684,7 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                 and (not self._bidSubmitInFlight)
                 and bankVerifiedOk
                 and (not hasExistingBid)
-                and (not hasDangerWarWarn)
+                and (not hasWarWarn)
                 and autoCooldownOk
 
             if canAutoSubmitNow then
@@ -2804,6 +2760,8 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
                     stop.guildName, activeBids, maxBids, ZO_LocalizeDecimalNumber(stop.amount), bankTxt))
                 if warNoteLine then
                     ban.subLbl:SetText(warNoteLine .. "\n|cFFD700Paused for review:|r Click [Bid] or native Place Bid (E) to proceed.")
+                elseif hasWarWarn then
+                    ban.subLbl:SetText("|cFFD700Paused for review (War-Room alert):|r Click [Bid] or native Place Bid (E) to proceed.")
                 elseif isAutoBid and self._autoBidConsumedThisOpen then
                     ban.subLbl:SetText("|cFFD7002nd Guild Ready (1 click = 1 bid):|r Click [Bid] or native Place Bid (E) to place!")
                 else
@@ -2812,7 +2770,7 @@ function FR:UpdateBidCopilotBannerForInteract(npcName, isBidWindowOpen)
             end
         else
             -- In NPC chatter before clicking "Bid on Trader"
-            local autoReadyOnClick = isAutoBid and (not hasExistingBid) and (not hasDangerWarWarn)
+            local autoReadyOnClick = isAutoBid and (not hasExistingBid) and (not hasWarWarn)
             if hasWarWarn and stop.warRoomPrimaryCode == "IKIIA_FRIENDLY" then
                 ban.bg:SetEdgeColor(1.0, 0.35, 0.75, 1.0)
             elseif autoReadyOnClick then
@@ -3145,7 +3103,7 @@ end
 
 local MAX_BID_TEMPLATES = 30
 local MAX_TEMPLATE_ENTRIES = 50
-local TEMPLATE_TOMBSTONE_DAYS = 90
+local TEMPLATE_TOMBSTONE_DAYS = 60
 local TEMPLATE_ROWS_PER_PAGE = 9
 
 local function SanitizeTemplateName(rawName)

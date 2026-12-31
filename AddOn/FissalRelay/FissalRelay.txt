@@ -1,13 +1,14 @@
-## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.4.9|r
+## Title: |cFF9900Fissal's|r Cogwork Relay |c888888v2.5.0|r
 ## Author: Echo & Fissal
-## Version: 2.4.9
-## AddOnVersion: 24900
+## Version: 2.5.0
+## AddOnVersion: 25000
 ## APIVersion: 101051 101052
 ## SavedVariables: FissalRelay_SavedVariables
 ## OptionalDependsOn: LibHistoire>=1062 LibAddonMenu-2.0>=41 LibCustomMenu TamrielTradeCentre MasterMerchant LibGuildStore AwesomeGuildStore RaffleGold
 
 FissalRelay_Templates.xml
 FissalRelay.lua
+FissalRelay_Util.lua
 FissalRelay_UI.lua
 FissalRelay_RaffleData.lua
 FissalRelay_BidPlan.lua
@@ -23,4 +24,5 @@ FissalRelay_Nav3D.lua
 FissalRelay_BidTrail.lua
 FissalRelay_Bids.lua
 FissalRelay_Ranks.lua
+FissalRelay_AutoWelcome.lua
 Bindings.xml

@@ -31,9 +31,10 @@ namespace RedfurSync
 
         private readonly SynchronizationContext? _uiContext;
         private RelayMainWindow?    _mainWindow;
-        private UploadProgressForm? _compactWindow;
         private EventWaitHandle?    _wakeEvent;
         private RegisteredWaitHandle? _wakeRegistration;
+        private bool                _shuttingDown;
+        private bool                _goodbyeDialogOpen;
 
         // Mono glyphs derived from v2 tokens.css --theme-mark '◈' / '◆' — not emoji.
         private const string Checked   = "◆  ";
@@ -61,7 +62,7 @@ namespace RedfurSync
 
             _trayIcon.MouseClick += OnTrayClick;
 
-            _watcher = new FileWatcherService(UpdateStatus);
+            _watcher = new FileWatcherService(UpdateStatus, _uiContext);
             _watcher.JobsChanged       += OnJobsChanged;
             _watcher.ConnectionChecked += OnConnectionChecked;
             AppConfig.SettingsChanged  += OnConfigSettingsChanged;
@@ -78,14 +79,7 @@ namespace RedfurSync
                 _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WakeEventName);
                 _wakeRegistration = ThreadPool.RegisterWaitForSingleObject(
                     _wakeEvent,
-                    (_, _) =>
-                    {
-                        if (_disposed) return;
-                        if (_uiContext != null)
-                            _uiContext.Post(_ => OpenMainWindow("sync"), null);
-                        else if (!_menu.IsDisposed && _menu.IsHandleCreated)
-                            _menu.BeginInvoke(() => OpenMainWindow("sync"));
-                    },
+                    (_, _) => SafeInvokeOnUi(() => OpenMainWindow("sync")),
                     null,
                     -1,
                     false);
@@ -105,11 +99,36 @@ namespace RedfurSync
                     : AppConfig.Instance.CompactMode
                         ? () => OpenCompactWindow()
                         : () => OpenMainWindow("sync");
-                if (_uiContext != null)
-                    _uiContext.Post(_ => showInitial(), null);
-                else
-                    showInitial();
+                SafeInvokeOnUi(showInitial);
             }
+        }
+
+        private void SafeInvokeOnUi(Action action)
+        {
+            if (_disposed) return;
+            if (_uiContext != null)
+            {
+                try
+                {
+                    _uiContext.Post(_ =>
+                    {
+                        if (!_disposed) action();
+                    }, null);
+                }
+                catch { }
+                return;
+            }
+
+            try
+            {
+                if (_menu.IsDisposed || !_menu.IsHandleCreated) return;
+                if (_menu.InvokeRequired)
+                    _menu.BeginInvoke(() => { if (!_disposed) action(); });
+                else
+                    action();
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
         private System.Windows.Forms.Timer? _batchAlertTimer;
         private bool _disposed;
@@ -153,15 +172,7 @@ namespace RedfurSync
 
         private void OnConfigSettingsChanged()
         {
-            if (_disposed) return;
-            if (_uiContext != null)
-            {
-                _uiContext.Post(_ => SyncMenuFromConfig(), null);
-            }
-            else if (!_menu.IsDisposed && _menu.IsHandleCreated)
-            {
-                try { _menu.BeginInvoke(SyncMenuFromConfig); } catch { }
-            }
+            SafeInvokeOnUi(SyncMenuFromConfig);
         }
 
         private void SyncMenuFromConfig()
@@ -171,6 +182,13 @@ namespace RedfurSync
             SetPerformanceMode(cfg.VisualFidelity, saveConfig: false);
             UpdateStartupText(cfg.RunOnStartup);
             UpdateSilentSyncText(cfg.SilentSync);
+            try
+            {
+                float sysScale = _menu.IsHandleCreated ? GetScale(_menu.Handle) : GetSystemScale();
+                _menu.Font = Title(11f, sysScale);
+                _statusItem.Font = Body(9.5f, sysScale, FontStyle.Italic);
+            }
+            catch { }
         }
 
         private void OnConnectionChecked(bool ok, string msg)
@@ -182,7 +200,7 @@ namespace RedfurSync
                 {
                     ShowCustomAlert("Frequencies Synced!",
                         "Fissal is carefully monitoring your tracked sales!",
-                        Color.FromArgb(60, 180, 220),
+                        CAccent,
                         10,
                         5000,
                         () => OpenMainWindow("sync"));
@@ -201,12 +219,6 @@ namespace RedfurSync
         {
             if (e.Button != MouseButtons.Left) return;
 
-            if (_compactWindow != null && !_compactWindow.IsDisposed && _compactWindow.Visible)
-            {
-                _compactWindow.Hide();
-                return;
-            }
-
             if (_mainWindow != null && !_mainWindow.IsDisposed && _mainWindow.Visible)
             {
                 _mainWindow.Hide();
@@ -217,6 +229,15 @@ namespace RedfurSync
                 OpenCompactWindow();
             else
                 OpenMainWindow("sync");
+        }
+
+        private RelayMainWindow EnsureMainWindow()
+        {
+            if (_mainWindow == null || _mainWindow.IsDisposed)
+            {
+                _mainWindow = new RelayMainWindow(_watcher, ApplyUpdate, null, UpdateStartupText, UpdateSilentSyncText);
+            }
+            return _mainWindow;
         }
 
         public void ActivateMainWindow()
@@ -232,48 +253,23 @@ namespace RedfurSync
             _mainWindow.Focus();
         }
 
-        private void OpenCompactWindow(Point? anchorTopRight = null)
+        private void OpenCompactWindow()
         {
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => OpenCompactWindow(anchorTopRight));
+                SafeInvokeOnUi(OpenCompactWindow);
                 return;
             }
 
-            if (_mainWindow != null && !_mainWindow.IsDisposed && _mainWindow.Visible)
-                _mainWindow.Hide();
-
-            bool newlyCreated = false;
-            if (_compactWindow == null || _compactWindow.IsDisposed)
+            bool newlyCreated = _mainWindow == null || _mainWindow.IsDisposed;
+            var win = EnsureMainWindow();
+            win.SetCompactMode(true, persist: false);
+            if (newlyCreated)
             {
-                _compactWindow = new UploadProgressForm(_watcher, ApplyUpdate, SwapToFullWindow);
-                newlyCreated = true;
+                win.PositionAboveTray();
             }
-
-            if (anchorTopRight.HasValue)
-            {
-                var scr = Screen.FromPoint(anchorTopRight.Value) ?? Screen.PrimaryScreen;
-                var wa = scr?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-                int x = Math.Clamp(anchorTopRight.Value.X - _compactWindow.Width, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - _compactWindow.Width - 8));
-                int y = Math.Clamp(anchorTopRight.Value.Y, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - _compactWindow.Height - 8));
-                _compactWindow.StartPosition = FormStartPosition.Manual;
-                _compactWindow.Location = new Point(x, y);
-            }
-            else if (newlyCreated)
-            {
-                _compactWindow.PositionAboveTray();
-            }
-
-            if (!_compactWindow.Visible) _compactWindow.Show();
-            if (_compactWindow.WindowState == FormWindowState.Minimized)
-                _compactWindow.WindowState = FormWindowState.Normal;
-            _compactWindow.TopMost = true;
-            _compactWindow.TopMost = false;
-            _compactWindow.BringToFront();
-            _compactWindow.Activate();
-            _compactWindow.Focus();
+            ActivateMainWindow();
         }
 
         private void SwapToCompactWindow()
@@ -281,22 +277,18 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(SwapToCompactWindow);
+                SafeInvokeOnUi(SwapToCompactWindow);
                 return;
             }
 
-            AppConfig.Instance.CompactMode = true;
-            AppConfig.Instance.Save();
-
-            Point? anchor = null;
-            if (_mainWindow != null && !_mainWindow.IsDisposed && _mainWindow.Visible && _mainWindow.WindowState != FormWindowState.Minimized)
+            bool newlyCreated = _mainWindow == null || _mainWindow.IsDisposed;
+            var win = EnsureMainWindow();
+            win.SetCompactMode(true, persist: true);
+            if (newlyCreated)
             {
-                anchor = new Point(_mainWindow.Right, _mainWindow.Top);
-                _mainWindow.Hide();
+                win.PositionAboveTray();
             }
-
-            OpenCompactWindow(anchor);
+            ActivateMainWindow();
         }
 
         private void SwapToFullWindow()
@@ -304,18 +296,14 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(SwapToFullWindow);
+                SafeInvokeOnUi(SwapToFullWindow);
                 return;
             }
 
-            AppConfig.Instance.CompactMode = false;
-            AppConfig.Instance.Save();
-
-            if (_compactWindow != null && !_compactWindow.IsDisposed && _compactWindow.Visible)
-                _compactWindow.Hide();
-
-            OpenMainWindow("sync", forceFull: true);
+            var win = EnsureMainWindow();
+            win.SetCompactMode(false, persist: true);
+            win.NavigateToTab("sync");
+            ActivateMainWindow();
         }
 
         private void OpenMainWindow(string tabId = "sync", bool forceFull = false)
@@ -323,8 +311,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => OpenMainWindow(tabId, forceFull));
+                SafeInvokeOnUi(() => OpenMainWindow(tabId, forceFull));
                 return;
             }
 
@@ -334,23 +321,14 @@ namespace RedfurSync
                 return;
             }
 
-            if (_compactWindow != null && !_compactWindow.IsDisposed && _compactWindow.Visible)
+            var win = EnsureMainWindow();
+            if (win.IsCompactMode)
             {
-                _compactWindow.Hide();
-                // Only turn off CompactMode when user explicitly opens the full Sync terminal (not Setup/Themes/Diagnostics)
-                if (forceFull && tabId == "sync" && AppConfig.Instance.CompactMode)
-                {
-                    AppConfig.Instance.CompactMode = false;
-                    AppConfig.Instance.Save();
-                }
+                // Persist CompactMode=false only when user explicitly opens the full Sync terminal
+                win.SetCompactMode(false, persist: forceFull && tabId == "sync");
             }
 
-            if (_mainWindow == null || _mainWindow.IsDisposed)
-            {
-                _mainWindow = new RelayMainWindow(_watcher, ApplyUpdate, SwapToCompactWindow, UpdateStartupText, UpdateSilentSyncText);
-            }
-
-            _mainWindow.NavigateToTab(tabId);
+            win.NavigateToTab(tabId);
             ActivateMainWindow();
         }
 
@@ -359,35 +337,20 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(OpenAssistantDialog);
+                SafeInvokeOnUi(OpenAssistantDialog);
                 return;
             }
 
             using var dlg = new RelayAssistantForm(_watcher);
             if (_mainWindow != null && !_mainWindow.IsDisposed && _mainWindow.Visible)
                 dlg.ShowDialog(_mainWindow);
-            else if (_compactWindow != null && !_compactWindow.IsDisposed && _compactWindow.Visible)
-                dlg.ShowDialog(_compactWindow);
             else
                 dlg.ShowDialog();
         }
-        
+
         private void OnJobsChanged()
         {
-            if (_disposed) return;
-            if (_uiContext != null)
-            {
-                _uiContext.Post(_ => HandleJobsChangedOnUI(), null);
-            }
-            else if (_menu != null && !_menu.IsDisposed && _menu.IsHandleCreated && _menu.InvokeRequired)
-            {
-                _menu.BeginInvoke(new Action(HandleJobsChangedOnUI));
-            }
-            else if (!_disposed)
-            {
-                HandleJobsChangedOnUI();
-            }
+            SafeInvokeOnUi(HandleJobsChangedOnUI);
         }
 
         private void HandleJobsChangedOnUI()
@@ -441,7 +404,7 @@ namespace RedfurSync
                     string names = activeJobs.Count == 1 ? activeJobs[0].FileName : $"{activeJobs.Count} files";
                     if (!AppConfig.Instance.SilentSync)
                     {
-                        ShowCustomAlert("Transmission Initiated", $"Fissal is syncing {names} to the Redfur lattice!", Color.FromArgb(200, 160, 60), 6, 4000, () => OpenMainWindow("sync"));
+                        ShowCustomAlert("Transmission Initiated", $"Fissal is syncing {names} to the Redfur lattice!", CGoldBrt, 6, 4000, () => OpenMainWindow("sync"));
                     }
                 }
 
@@ -467,7 +430,7 @@ namespace RedfurSync
                         {
                             ShowCustomAlert("Update Prepared!",
                                 "A new module has been received from Redfur!\n\nOpen the terminal to apply the upgrade.",
-                                Color.FromArgb(180, 100, 220), 4, 10000, () => OpenMainWindow("sync"));
+                                CAccent, 4, 10000, () => OpenMainWindow("sync"));
                         }
                         else if (hasFailedUpdate)
                         {
@@ -489,7 +452,7 @@ namespace RedfurSync
                                          $"✦ Verified: {totalSynced} files\n" +
                                          $"✦ Errors: 0\n\n" +
                                          $"All data securely delivered to the lattice!";
-                            ShowCustomAlert("Sync Complete!", msg, Color.FromArgb(60, 180, 220), 6, 6000, () => OpenMainWindow("sync"));
+                            ShowCustomAlert("Sync Complete!", msg, CGreen, 6, 6000, () => OpenMainWindow("sync"));
                         }
                     }
                 }
@@ -546,12 +509,17 @@ namespace RedfurSync
             _startupItem.Click += (_, _) =>
             {
                 bool nowOn = _startupItem?.Text != null && !_startupItem.Text.StartsWith(Checked);
-                StartupHelper.SetStartup(nowOn);
-                
                 var cfg = AppConfig.Instance;
+                bool prev = cfg.RunOnStartup;
+                StartupHelper.SetStartup(nowOn);
                 cfg.RunOnStartup = nowOn;
-                cfg.Save();
-                
+                if (!cfg.Save())
+                {
+                    cfg.RunOnStartup = prev;
+                    StartupHelper.SetStartup(prev);
+                    UpdateStartupText(prev);
+                    return;
+                }
                 UpdateStartupText(nowOn);
             };
             menu.Items.Add(_startupItem);
@@ -563,9 +531,15 @@ namespace RedfurSync
             _silentSyncItem.Click += (_, _) =>
             {
                 var cfg = AppConfig.Instance;
-                bool nowSilent = !cfg.SilentSync;
+                bool prev = cfg.SilentSync;
+                bool nowSilent = !prev;
                 cfg.SilentSync = nowSilent;
-                cfg.Save();
+                if (!cfg.Save())
+                {
+                    cfg.SilentSync = prev;
+                    UpdateSilentSyncText(prev);
+                    return;
+                }
                 UpdateSilentSyncText(nowSilent);
             };
             menu.Items.Add(_silentSyncItem);
@@ -590,20 +564,26 @@ namespace RedfurSync
 
         private void SetPerformanceMode(FidelityMode mode, bool saveConfig)
         {
-            UploadProgressForm.AppConfig.SetMode(mode);
-            _compactWindow?.ApplyAnimationInterval();
+            var prevMode = VisualFxConfig.CurrentMode;
+            if (saveConfig)
+            {
+                var config = AppConfig.Instance;
+                var prevCfgMode = config.VisualFidelity;
+                config.VisualFidelity = mode;
+                if (!config.Save())
+                {
+                    config.VisualFidelity = prevCfgMode;
+                    VisualFxConfig.SetMode(prevMode);
+                    return;
+                }
+            }
+
+            VisualFxConfig.SetMode(mode);
             _mainWindow?.UpdateIdleTimerInterval();
 
             _perfLowItem.Text  = (mode == FidelityMode.Low ? Checked : Unchecked) + "Minimal (Low FX)";
             _perfMedItem.Text  = (mode == FidelityMode.Medium ? Checked : Unchecked) + "Balanced";
             _perfHighItem.Text = (mode == FidelityMode.High ? Checked : Unchecked) + "Full Glow (Max FX)";
-
-            if (saveConfig)
-            {
-                var config = AppConfig.Instance;
-                config.VisualFidelity = mode;
-                config.Save();
-            }
         }
 
         private void UpdateStartupText(bool on)
@@ -611,8 +591,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => UpdateStartupText(on));
+                SafeInvokeOnUi(() => UpdateStartupText(on));
                 return;
             }
             _startupItem.Text = (on ? Checked : Unchecked) + "Run Fissal on startup";
@@ -624,8 +603,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => UpdateSilentSyncText(silent));
+                SafeInvokeOnUi(() => UpdateSilentSyncText(silent));
                 return;
             }
             if (_silentSyncItem != null)
@@ -638,8 +616,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => UpdateStatus(msg));
+                SafeInvokeOnUi(() => UpdateStatus(msg));
                 return;
             }
             _statusItem.Text = "⚙  " + msg;
@@ -647,14 +624,31 @@ namespace RedfurSync
             _trayIcon.Text = full.Length > 63 ? full[..63] : full;
         }
 
-        private void OnShutdown(object? sender, EventArgs e)
+        private async void OnShutdown(object? sender, EventArgs e)
         {
-            using var goodbye = new GoodbyeForm();
-            if (goodbye.ShowDialog() == DialogResult.OK)
+            if (_shuttingDown || _disposed || _goodbyeDialogOpen) return;
+            _goodbyeDialogOpen = true;
+            DialogResult dr;
+            try
             {
-                _trayIcon.Visible = false;
-                Application.Exit();
+                using var goodbye = new GoodbyeForm();
+                dr = goodbye.ShowDialog();
             }
+            finally
+            {
+                _goodbyeDialogOpen = false;
+            }
+            if (dr != DialogResult.OK || _disposed) return;
+
+            _shuttingDown = true;
+            _trayIcon.Visible = false;
+            try { _mainWindow?.Hide(); } catch { }
+            try
+            {
+                await _watcher.DisposeAsync();
+            }
+            catch { }
+            Application.Exit();
         }
 
         private void ShowAlert(string title, string text, FissalAlert.AlertLevel level = FissalAlert.AlertLevel.Normal, int timeoutMs = 7000, Action? onClick = null)
@@ -662,8 +656,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => ShowAlert(title, text, level, timeoutMs, onClick));
+                SafeInvokeOnUi(() => ShowAlert(title, text, level, timeoutMs, onClick));
                 return;
             }
             FissalAlert.Show(title, text, level, timeoutMs, onClick);
@@ -674,8 +667,7 @@ namespace RedfurSync
             if (_disposed) return;
             if (_menu.InvokeRequired)
             {
-                if (_disposed || _menu.IsDisposed || !_menu.IsHandleCreated) return;
-                _menu.BeginInvoke(() => ShowCustomAlert(title, text, lightColor, flashSpeed, timeoutMs, onClick));
+                SafeInvokeOnUi(() => ShowCustomAlert(title, text, lightColor, flashSpeed, timeoutMs, onClick));
                 return;
             }
             FissalAlert.ShowCustom(title, text, lightColor, flashSpeed, timeoutMs, onClick);
@@ -747,8 +739,7 @@ namespace RedfurSync
                 if (!outcome.Ok)
                 {
                     UpdateInstaller.ClearStagedUpdate(stagedPath);
-                    job.ErrorMessage = outcome.Message;
-                    job.Status = UploadStatus.Failed; // staged file is gone; do not leave Apply re-armed
+                    _watcher.MarkUpdateApplyFailed(job, outcome.Message);
                     if (seq > 0)
                     {
                         var cfg = AppConfig.Instance;
@@ -759,7 +750,10 @@ namespace RedfurSync
                                 c.QuarantinedSequences.Add(seq);
                             return true;
                         });
-                        cfg.Save();
+                        if (!cfg.Save())
+                        {
+                            Debug.WriteLine($"[TrayApp] Failed to persist quarantined sequence {seq}.");
+                        }
                     }
                     _applyingUpdate = false;
                     UpdateStatus($"Update failed — running v{RelayVersion.Current}");
@@ -770,6 +764,7 @@ namespace RedfurSync
                 // Exit message loop cleanly; Program.Main disposes TrayApp BEFORE releasing the single-instance mutex
                 UpdateInstaller.ClearStagedUpdate(stagedPath);
                 _trayIcon.Visible = false;
+                try { await _watcher.DisposeAsync(); } catch { }
                 Application.Exit();
             }
             catch (Exception ex)
@@ -849,12 +844,20 @@ namespace RedfurSync
             _watcher.ConnectionChecked -= OnConnectionChecked;
             _watcher.Dispose();
 
-            _wakeRegistration?.Unregister(null);
+            if (_wakeRegistration != null)
+            {
+                try
+                {
+                    using var waitDone = new System.Threading.ManualResetEvent(false);
+                    if (_wakeRegistration.Unregister(waitDone))
+                        waitDone.WaitOne(1000);
+                }
+                catch { }
+            }
             _wakeEvent?.Dispose();
 
             _batchAlertTimer?.Stop();
             _batchAlertTimer?.Dispose();
-            _compactWindow?.Dispose();
             _mainWindow?.Dispose();
             _trayIcon.Icon = null;
             _trayIcon.Dispose();

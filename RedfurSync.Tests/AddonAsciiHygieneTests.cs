@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using RedfurSync;
 using Xunit;
 
 namespace RedfurSync.Tests;
@@ -179,6 +181,61 @@ public sealed class AddonAsciiHygieneTests
         Assert.NotEmpty(foundPaths);
         Assert.True(failures.Count == 0,
             "Unverified .dds texture path(s) (missing from TextureIt_TexturePaths_101031.lua allow-list):\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void AddonFileManifest_Has22FileParityAcrossDiskCsprojCoreAndManifests()
+    {
+        var addonDir = FindAddonDirectory();
+        Assert.True(addonDir != null, "Could not locate AddOn/FissalRelay/FissalRelay.txt above " + AppContext.BaseDirectory);
+
+        var relayRoot = Directory.GetParent(Directory.GetParent(addonDir!)!.FullName)!.FullName;
+        var coreCsprojPath = Path.Combine(relayRoot, "RedfurSync.Core", "RedfurSync.Core.csproj");
+        Assert.True(File.Exists(coreCsprojPath), "Missing RedfurSync.Core.csproj at " + coreCsprojPath);
+
+        var validExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".lua", ".txt", ".addon", ".xml" };
+        var diskFiles = Directory.EnumerateFiles(addonDir!, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(f => validExts.Contains(Path.GetExtension(f)))
+            .Select(Path.GetFileName)
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Cast<string>()
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        Assert.Equal(22, diskFiles.Length);
+
+        var coreFiles = AddonInstallerService.AddonFiles
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.Equal(diskFiles, coreFiles);
+
+        var csprojDoc = XDocument.Load(coreCsprojPath);
+        var embeddedFiles = csprojDoc.Descendants()
+            .Where(e => e.Name.LocalName == "EmbeddedResource")
+            .Select(e => e.Attribute("Include")?.Value ?? string.Empty)
+            .Select(v => v.Replace('\\', '/'))
+            .Where(v => v.Contains("AddOn/FissalRelay/", StringComparison.OrdinalIgnoreCase))
+            .Select(v => Path.GetFileName(v))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.Equal(diskFiles, embeddedFiles);
+
+        static string[] ReadManifestEntries(string path) =>
+            File.ReadAllLines(path, Encoding.UTF8)
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0 && !l.StartsWith("#", StringComparison.Ordinal))
+                .ToArray();
+
+        var txtEntries = ReadManifestEntries(Path.Combine(addonDir!, "FissalRelay.txt"));
+        var addonEntries = ReadManifestEntries(Path.Combine(addonDir!, "FissalRelay.addon"));
+        Assert.Equal(txtEntries, addonEntries);
+
+        var expectedLoaded = diskFiles
+            .Where(f => !string.Equals(f, "FissalRelay.txt", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(f, "FissalRelay.addon", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.Equal(expectedLoaded, txtEntries.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
     [Fact]

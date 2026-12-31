@@ -36,6 +36,7 @@ namespace RedfurSync
 
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             FissalTheme.EnableDarkModeSupport();
+            VisualFxConfig.ReducedMotionProvider = () => !SystemInformation.UIEffectsEnabled;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -104,13 +105,8 @@ namespace RedfurSync
                 if (e.ExceptionObject is Exception ex)
                 {
                     LogCrash(ex);
-                    MessageBox.Show(
-                        "Fissal encountered a fatal core disturbance:\n\n" +
-                        ex.Message + "\n\n" +
-                        "A trace has been recorded to crash.log.",
-                        "Fissal Relay Fatal Disturbance",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    // Never block background / non-UI threads with MessageBox.Show;
+                    // fatal details are written durably to crash.log.
                 }
             };
 
@@ -176,32 +172,7 @@ namespace RedfurSync
                     UpdateInstaller.RecoverPendingUpdate(installDir);
                 }
 
-                // Only the primary instance may clean stale update backups
                 string? exePath = Environment.ProcessPath;
-                if (!string.IsNullOrEmpty(exePath))
-                {
-                    foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp", ".new" })
-                    {
-                        string stale = exePath + suffix;
-                        if (File.Exists(stale))
-                        {
-                            try { File.Delete(stale); } catch { }
-                        }
-                    }
-                    try
-                    {
-                        var baseDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
-                        foreach (var p in Directory.EnumerateFiles(baseDir, "*.prev"))
-                        {
-                            try { File.Delete(p); } catch { }
-                        }
-                        foreach (var f in Directory.EnumerateFiles(baseDir, "*.failed.*"))
-                        {
-                            try { File.Delete(f); } catch { }
-                        }
-                    }
-                    catch { }
-                }
 
                 // ── Self-Relocation into %LOCALAPPDATA%\Programs\FissalRelay ──────────
                 if (!isPostUpdateVerify && AddonInstallerService.ShouldRelocate(out var targetExePath, out var esoLiveDir))
@@ -341,6 +312,16 @@ namespace RedfurSync
                 {
                     _uiContext = SynchronizationContext.Current;
                     _uiReady = true;
+
+                    // Defer stale .prev/.old backup cleanup until TrayApp boots healthy and enters idle loop
+                    EventHandler? postBootCleanup = null;
+                    postBootCleanup = (_, _) =>
+                    {
+                        Application.Idle -= postBootCleanup;
+                        CleanupStaleUpdateBackups(exePath);
+                    };
+                    Application.Idle += postBootCleanup;
+
                     TraceLog("Starting Application.Run...");
                     Application.Run();
                     TraceLog("Application.Run returned!");
@@ -411,7 +392,10 @@ namespace RedfurSync
                             c.QuarantinedSequences.Add(stagedMeta.Sequence);
                         return true;
                     });
-                    cfg.Save();
+                    if (!cfg.Save())
+                    {
+                        TraceLog($"Warning: Failed to persist quarantined sequence {stagedMeta.Sequence} to config.json.");
+                    }
                 }
             }
             catch (Exception ex)
@@ -441,6 +425,32 @@ namespace RedfurSync
             try
             {
                 MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
+        }
+
+        private static void CleanupStaleUpdateBackups(string? exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return;
+            foreach (var suffix in new[] { ".old", ".prev", ".xvol.tmp", ".new" })
+            {
+                string stale = exePath + suffix;
+                if (File.Exists(stale))
+                {
+                    try { File.Delete(stale); } catch { }
+                }
+            }
+            try
+            {
+                var baseDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
+                foreach (var p in Directory.EnumerateFiles(baseDir, "*.prev"))
+                {
+                    try { File.Delete(p); } catch { }
+                }
+                foreach (var f in Directory.EnumerateFiles(baseDir, "*.failed.*"))
+                {
+                    try { File.Delete(f); } catch { }
+                }
             }
             catch { }
         }

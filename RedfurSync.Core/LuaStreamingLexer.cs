@@ -40,6 +40,9 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
     private readonly StringBuilder _sb = new(128);
     private readonly CancellationToken _cancellationToken;
     private int _tokenCount;
+    private bool _hasPeeked;
+    private LuaTokenKind _peekKind;
+    private string _peekText = string.Empty;
 
     public LuaTokenKind CurrentKind { get; private set; }
     public string CurrentText { get; private set; } = string.Empty;
@@ -215,7 +218,33 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
         return _sb.ToString();
     }
 
+    public LuaTokenKind PeekToken()
+    {
+        if (!_hasPeeked)
+        {
+            ReadNextTokenCore(out _peekKind, out _peekText);
+            _hasPeeked = true;
+        }
+        return _peekKind;
+    }
+
     public LuaTokenKind NextToken()
+    {
+        if (_hasPeeked)
+        {
+            CurrentKind = _peekKind;
+            CurrentText = _peekText;
+            _hasPeeked = false;
+            return CurrentKind;
+        }
+
+        ReadNextTokenCore(out var kind, out var text);
+        CurrentKind = kind;
+        CurrentText = text;
+        return CurrentKind;
+    }
+
+    private void ReadNextTokenCore(out LuaTokenKind kind, out string text)
     {
         if ((++_tokenCount & 0x3FF) == 0)
             _cancellationToken.ThrowIfCancellationRequested();
@@ -229,57 +258,68 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
             int next = PeekChar();
             if (next >= '0' && next <= '9')
             {
-                CurrentText = ReadNumber(negative: true);
-                CurrentKind = LuaTokenKind.Number;
-                return CurrentKind;
+                text = ReadNumber(negative: true);
+                kind = LuaTokenKind.Number;
+                return;
             }
-            CurrentText = "-";
-            CurrentKind = LuaTokenKind.Other;
-            return CurrentKind;
+            text = "-";
+            kind = LuaTokenKind.Other;
+            return;
         }
 
         int ch = ReadChar();
         if (ch < 0)
         {
-            CurrentText = string.Empty;
-            CurrentKind = LuaTokenKind.Eof;
-            return CurrentKind;
+            text = string.Empty;
+            kind = LuaTokenKind.Eof;
+            return;
         }
 
         switch (ch)
         {
-            case '{': CurrentText = "{"; CurrentKind = LuaTokenKind.LeftBrace; return CurrentKind;
-            case '}': CurrentText = "}"; CurrentKind = LuaTokenKind.RightBrace; return CurrentKind;
+            case '{': text = "{"; kind = LuaTokenKind.LeftBrace; return;
+            case '}': text = "}"; kind = LuaTokenKind.RightBrace; return;
             case '[':
-                if (PeekChar() == '[' || PeekChar() == '=')
+                if (PeekChar() == '[')
                 {
-                    // Check for Lua long string [[ ... ]] vs bracketed key [ ["..."] ]
+                    ReadChar();
+                    text = ReadLongBracketString(0);
+                    kind = LuaTokenKind.String;
+                    return;
+                }
+                if (PeekChar() == '=')
+                {
+                    int eqCount = 0;
+                    while (PeekChar() == '=') { ReadChar(); eqCount++; }
                     if (PeekChar() == '[')
                     {
                         ReadChar();
-                        CurrentText = ReadLongBracketString(0);
-                        CurrentKind = LuaTokenKind.String;
-                        return CurrentKind;
+                        text = ReadLongBracketString(eqCount);
+                        kind = LuaTokenKind.String;
+                        return;
                     }
+                    text = "[" + new string('=', eqCount);
+                    kind = LuaTokenKind.Other;
+                    return;
                 }
-                CurrentText = "[";
-                CurrentKind = LuaTokenKind.LeftBracket;
-                return CurrentKind;
-            case ']': CurrentText = "]"; CurrentKind = LuaTokenKind.RightBracket; return CurrentKind;
-            case '=': CurrentText = "="; CurrentKind = LuaTokenKind.Equals; return CurrentKind;
-            case ',': CurrentText = ","; CurrentKind = LuaTokenKind.Comma; return CurrentKind;
+                text = "[";
+                kind = LuaTokenKind.LeftBracket;
+                return;
+            case ']': text = "]"; kind = LuaTokenKind.RightBracket; return;
+            case '=': text = "="; kind = LuaTokenKind.Equals; return;
+            case ',': text = ","; kind = LuaTokenKind.Comma; return;
             case '"':
             case '\'':
-                CurrentText = ReadQuotedString((char)ch);
-                CurrentKind = LuaTokenKind.String;
-                return CurrentKind;
+                text = ReadQuotedString((char)ch);
+                kind = LuaTokenKind.String;
+                return;
         }
 
         if (ch >= '0' && ch <= '9')
         {
-            CurrentText = ReadNumber(negative: false, firstChar: (char)ch);
-            CurrentKind = LuaTokenKind.Number;
-            return CurrentKind;
+            text = ReadNumber(negative: false, firstChar: (char)ch);
+            kind = LuaTokenKind.Number;
+            return;
         }
 
         if (IsIdentStart(ch))
@@ -292,30 +332,85 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
                 if (p < 0 || !IsIdentPart(p)) break;
                 _sb.Append((char)ReadChar());
             }
-            CurrentText = _sb.ToString();
-            CurrentKind = LuaTokenKind.Identifier;
-            return CurrentKind;
+            text = _sb.ToString();
+            kind = LuaTokenKind.Identifier;
+            return;
         }
 
-        CurrentText = ((char)ch).ToString();
-        CurrentKind = LuaTokenKind.Other;
-        return CurrentKind;
+        text = ((char)ch).ToString();
+        kind = LuaTokenKind.Other;
     }
 
     private string ReadNumber(bool negative, char? firstChar = null)
     {
         _sb.Clear();
         if (negative) _sb.Append('-');
-        if (firstChar.HasValue) _sb.Append(firstChar.Value);
+
+        char lead;
+        if (firstChar.HasValue)
+        {
+            lead = firstChar.Value;
+        }
+        else
+        {
+            int c = ReadChar();
+            lead = c >= 0 ? (char)c : '0';
+        }
+        _sb.Append(lead);
+
+        if (lead == '0' && (PeekChar() == 'x' || PeekChar() == 'X'))
+        {
+            _sb.Append((char)ReadChar());
+            bool seenHexDot = false;
+            bool seenHexExp = false;
+            while (true)
+            {
+                int p = PeekChar();
+                if ((p >= '0' && p <= '9') || (p >= 'a' && p <= 'f') || (p >= 'A' && p <= 'F'))
+                {
+                    _sb.Append((char)ReadChar());
+                    continue;
+                }
+                if (p == '.' && !seenHexDot && !seenHexExp)
+                {
+                    seenHexDot = true;
+                    _sb.Append((char)ReadChar());
+                    continue;
+                }
+                if ((p == 'p' || p == 'P') && !seenHexExp)
+                {
+                    seenHexExp = true;
+                    _sb.Append((char)ReadChar());
+                    if (PeekChar() == '+' || PeekChar() == '-')
+                        _sb.Append((char)ReadChar());
+                    continue;
+                }
+                break;
+            }
+            return _sb.ToString();
+        }
+
+        bool seenDot = false;
+        bool seenExp = false;
         while (true)
         {
             int p = PeekChar();
-            if (p >= '0' && p <= '9') { _sb.Append((char)ReadChar()); continue; }
-            if (p == '.' || p == 'e' || p == 'E' || p == 'x' || p == 'X'
-                || (p >= 'a' && p <= 'f') || (p >= 'A' && p <= 'F'))
+            if (p >= '0' && p <= '9')
             {
                 _sb.Append((char)ReadChar());
-                if ((p == 'e' || p == 'E') && (PeekChar() == '+' || PeekChar() == '-'))
+                continue;
+            }
+            if (p == '.' && !seenDot && !seenExp)
+            {
+                seenDot = true;
+                _sb.Append((char)ReadChar());
+                continue;
+            }
+            if ((p == 'e' || p == 'E') && !seenExp)
+            {
+                seenExp = true;
+                _sb.Append((char)ReadChar());
+                if (PeekChar() == '+' || PeekChar() == '-')
                     _sb.Append((char)ReadChar());
                 continue;
             }
@@ -332,8 +427,9 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
 
     /// <summary>
     /// Reads a table key assuming CurrentKind is LeftBracket ([) or Identifier.
-    /// Advances past the key and its closing ']' + '=' when bracketed.
-    /// Returns false if not a valid key assignment.
+    /// Uses 1-token lookahead so bare array identifiers (true, false, nil) are never consumed
+    /// before returning false. Advances past the key and '=' when matched, leaving CurrentKind
+    /// positioned on the value token.
     /// </summary>
     public bool TryReadEntryKeyAndEquals(out string key, out bool isNumericKey)
     {
@@ -341,31 +437,27 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
         isNumericKey = false;
         if (CurrentKind == LuaTokenKind.LeftBracket)
         {
-            var k = NextToken();
-            if (k == LuaTokenKind.String)
-            {
-                key = CurrentText;
-                isNumericKey = false;
-            }
-            else if (k == LuaTokenKind.Number)
-            {
-                key = CurrentText;
-                isNumericKey = true;
-            }
-            else
-            {
+            var peekKey = PeekToken();
+            if (peekKey != LuaTokenKind.String && peekKey != LuaTokenKind.Number)
                 return false;
-            }
-            if (NextToken() != LuaTokenKind.RightBracket) return false;
-            if (NextToken() != LuaTokenKind.Equals) return false;
+
+            var k = NextToken();
+            key = CurrentText;
+            isNumericKey = k == LuaTokenKind.Number;
+
+            if (PeekToken() != LuaTokenKind.RightBracket) return false;
+            NextToken(); // consume ']'
+            if (PeekToken() != LuaTokenKind.Equals) return false;
+            NextToken(); // consume '='
             NextToken(); // position on value token
             return true;
         }
         if (CurrentKind == LuaTokenKind.Identifier)
         {
+            if (PeekToken() != LuaTokenKind.Equals) return false;
             key = CurrentText;
-            if (NextToken() != LuaTokenKind.Equals) return false;
-            NextToken();
+            NextToken(); // consume '='
+            NextToken(); // position on value token
             return true;
         }
         return false;
@@ -412,32 +504,49 @@ internal sealed class LuaSavedVarsTokenizer : IDisposable
 /// </summary>
 public static class LuaStreamingReader
 {
-    public static List<KioskObservation> ReadKioskObservations(string filePath)
+    public static List<KioskObservation> ReadKioskObservations(string filePath, CancellationToken cancellationToken = default)
     {
-        var (kiosks, _, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: false, wantVacancies: false);
+        var (kiosks, _, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: false, wantVacancies: false, cancellationToken);
         return kiosks;
     }
 
-    public static Dictionary<int, string> ReadKnownTradingGuilds(string filePath)
+    public static Dictionary<int, string> ReadKnownTradingGuilds(string filePath, CancellationToken cancellationToken = default)
     {
-        var (_, guilds, _) = ReadFileCore(filePath, wantKiosks: false, wantKnownGuilds: true, wantVacancies: false);
+        var (_, guilds, _) = ReadFileCore(filePath, wantKiosks: false, wantKnownGuilds: true, wantVacancies: false, cancellationToken);
         return guilds;
     }
 
-    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadKiosksAndKnownGuilds(string filePath)
+    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds) ReadKiosksAndKnownGuilds(string filePath, CancellationToken cancellationToken = default)
     {
-        var (kiosks, guilds, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: false);
+        var (kiosks, guilds, _) = ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: false, cancellationToken);
         return (kiosks, guilds);
     }
 
-    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadKiosksKnownGuildsAndVacancies(string filePath)
+    public static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadKiosksKnownGuildsAndVacancies(string filePath, CancellationToken cancellationToken = default)
     {
-        return ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: true);
+        return ReadFileCore(filePath, wantKiosks: true, wantKnownGuilds: true, wantVacancies: true, cancellationToken);
+    }
+
+    private static readonly HashSet<string> MetadataParentKeys = new(StringComparer.Ordinal)
+    {
+        "audit",
+        "domains",
+        "categorySync",
+    };
+
+    private static bool IsInsideMetadataParent(Stack<string> pathStack)
+    {
+        foreach (var p in pathStack)
+        {
+            if (MetadataParentKeys.Contains(p)) return true;
+        }
+        return false;
     }
 
     private static (List<KioskObservation> Kiosks, Dictionary<int, string> KnownGuilds, List<PostFlipVacancyRecord> PostFlipVacancies) ReadFileCore(
-        string filePath, bool wantKiosks, bool wantKnownGuilds, bool wantVacancies)
+        string filePath, bool wantKiosks, bool wantKnownGuilds, bool wantVacancies, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var byTrader = new Dictionary<string, KioskObservation>(StringComparer.OrdinalIgnoreCase);
         var byVacancyKey = new Dictionary<string, PostFlipVacancyRecord>(StringComparer.OrdinalIgnoreCase);
         var guilds = new Dictionary<int, string>();
@@ -445,43 +554,62 @@ public static class LuaStreamingReader
 
         try
         {
-            using var tok = new LuaSavedVarsTokenizer(filePath);
+            using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
             var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var pathStack = new Stack<string>();
             tok.NextToken();
 
             while (tok.CurrentKind != LuaTokenKind.Eof)
             {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    pathStack.Push(string.Empty);
+                    tok.NextToken();
+                    continue;
+                }
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                {
+                    if (pathStack.Count > 0) pathStack.Pop();
+                    tok.NextToken();
+                    continue;
+                }
                 if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
                     if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
                         if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            if (wantKiosks && string.Equals(key, "kiosks", StringComparison.OrdinalIgnoreCase))
+                            if (wantKiosks && string.Equals(key, "kiosks", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
                             {
                                 ParseKiosksTable(tok, fields, byTrader);
                                 tok.NextToken();
                                 continue;
                             }
-                            if (wantVacancies && string.Equals(key, "postFlipVacancies", StringComparison.OrdinalIgnoreCase))
+                            if (wantVacancies && string.Equals(key, "postFlipVacancies", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
                             {
                                 ParseVacanciesTable(tok, fields, byVacancyKey);
                                 tok.NextToken();
                                 continue;
                             }
-                            if (wantKnownGuilds && string.Equals(key, "knownTradingGuilds", StringComparison.OrdinalIgnoreCase))
+                            if (wantKnownGuilds && string.Equals(key, "knownTradingGuilds", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
                             {
                                 ParseKnownGuildsTable(tok, guilds);
                                 tok.NextToken();
                                 continue;
                             }
+                            pathStack.Push(key);
+                            tok.NextToken();
+                            continue;
                         }
-                        // For unmatched table keys, continue walking into nested tables (accounts / $AccountWide)
-                        continue;
+                        tok.SkipValue();
                     }
                 }
                 tok.NextToken();
             }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -491,7 +619,7 @@ public static class LuaStreamingReader
         return (new List<KioskObservation>(byTrader.Values), guilds, new List<PostFlipVacancyRecord>(byVacancyKey.Values));
     }
 
-    private static void ParseKiosksTable(
+    internal static void ParseKiosksTable(
         LuaSavedVarsTokenizer tok,
         Dictionary<string, string> fields,
         Dictionary<string, KioskObservation> byTrader)
@@ -525,7 +653,7 @@ public static class LuaStreamingReader
         }
     }
 
-    private static void ParseVacanciesTable(
+    internal static void ParseVacanciesTable(
         LuaSavedVarsTokenizer tok,
         Dictionary<string, string> fields,
         Dictionary<string, PostFlipVacancyRecord> byVacancyKey)
@@ -563,7 +691,7 @@ public static class LuaStreamingReader
         }
     }
 
-    private static void ParseKnownGuildsTable(LuaSavedVarsTokenizer tok, Dictionary<int, string> guilds)
+    internal static void ParseKnownGuildsTable(LuaSavedVarsTokenizer tok, Dictionary<int, string> guilds)
     {
         tok.NextToken();
         while (tok.CurrentKind != LuaTokenKind.Eof && tok.CurrentKind != LuaTokenKind.RightBrace)
@@ -634,6 +762,35 @@ public static class LuaStreamingReader
         }
     }
 
+    private static bool TryParseInt64Invariant(string text, out long value)
+    {
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            return true;
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+            && double.IsFinite(d)
+            && d >= long.MinValue && d <= long.MaxValue
+            && Math.Abs(d - Math.Truncate(d)) < 0.0001)
+        {
+            value = (long)Math.Truncate(d);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParseInt32Invariant(string text, out int value)
+    {
+        if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            return true;
+        if (TryParseInt64Invariant(text, out long l) && l >= int.MinValue && l <= int.MaxValue)
+        {
+            value = (int)l;
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
     private static KioskObservation? MaterializeKiosk(string key, Dictionary<string, string> fields)
     {
         fields.TryGetValue("guildName", out var guildName);
@@ -650,13 +807,13 @@ public static class LuaStreamingReader
         fields.TryGetValue("source", out var source);
 
         int guildId = 0;
-        if (fields.TryGetValue("guildId", out var gIdStr)) int.TryParse(gIdStr, out guildId);
+        if (fields.TryGetValue("guildId", out var gIdStr)) TryParseInt32Invariant(gIdStr, out guildId);
 
         long timestamp = 0;
-        if (fields.TryGetValue("timestamp", out var tsStr)) long.TryParse(tsStr, out timestamp);
+        if (fields.TryGetValue("timestamp", out var tsStr)) TryParseInt64Invariant(tsStr, out timestamp);
 
         long? firstVacantAt = null;
-        if (fields.TryGetValue("firstVacantAt", out var fvStr) && long.TryParse(fvStr, out var fvVal) && fvVal > 0)
+        if (fields.TryGetValue("firstVacantAt", out var fvStr) && TryParseInt64Invariant(fvStr, out var fvVal) && fvVal > 0)
         {
             firstVacantAt = fvVal;
         }
@@ -688,24 +845,24 @@ public static class LuaStreamingReader
         if (string.IsNullOrWhiteSpace(trader)) return null;
 
         long firstVacantAt = 0;
-        if (fields.TryGetValue("firstVacantAt", out var fvStr)) long.TryParse(fvStr, out firstVacantAt);
+        if (fields.TryGetValue("firstVacantAt", out var fvStr)) TryParseInt64Invariant(fvStr, out firstVacantAt);
         if (firstVacantAt <= 0) return null;
 
         long weekStart = 0;
-        if (fields.TryGetValue("weekStart", out var wsStr)) long.TryParse(wsStr, out weekStart);
+        if (fields.TryGetValue("weekStart", out var wsStr)) TryParseInt64Invariant(wsStr, out weekStart);
 
         long lastVacantAt = firstVacantAt;
-        if (fields.TryGetValue("lastVacantAt", out var lvStr) && long.TryParse(lvStr, out var lvParsed) && lvParsed > firstVacantAt)
+        if (fields.TryGetValue("lastVacantAt", out var lvStr) && TryParseInt64Invariant(lvStr, out var lvParsed) && lvParsed > firstVacantAt)
             lastVacantAt = lvParsed;
 
         int priorGuildId = 0;
-        if (fields.TryGetValue("priorGuildId", out var pgIdStr)) int.TryParse(pgIdStr, out priorGuildId);
+        if (fields.TryGetValue("priorGuildId", out var pgIdStr)) TryParseInt32Invariant(pgIdStr, out priorGuildId);
 
         long claimedAt = 0;
-        if (fields.TryGetValue("claimedAt", out var caStr)) long.TryParse(caStr, out claimedAt);
+        if (fields.TryGetValue("claimedAt", out var caStr)) TryParseInt64Invariant(caStr, out claimedAt);
 
         int claimedByGuildId = 0;
-        if (fields.TryGetValue("claimedByGuildId", out var cgIdStr)) int.TryParse(cgIdStr, out claimedByGuildId);
+        if (fields.TryGetValue("claimedByGuildId", out var cgIdStr)) TryParseInt32Invariant(cgIdStr, out claimedByGuildId);
 
         fields.TryGetValue("city", out var city);
         fields.TryGetValue("zone", out var zone);

@@ -70,7 +70,7 @@ namespace RedfurSync
                         _flashSpeed = 24;
                         break;
                     case AlertLevel.Success:
-                        _themeColor = Color.FromArgb(60, 180, 220);
+                        _themeColor = CAccent;
                         _flashSpeed = 24;
                         break;
                     case AlertLevel.Normal:
@@ -94,14 +94,15 @@ namespace RedfurSync
             BackColor = CBg;
             DoubleBuffered = true;
             StartPosition = FormStartPosition.Manual;
-            
+
+            CreateHandle();
             _scale = GetScale(Handle);
 
             using (var bmp = new Bitmap(1, 1))
             using (var g = Graphics.FromImage(bmp))
-            using (var tf = Title(12f, _scale, FontStyle.Bold))
-            using (var bf = Body(9.5f, _scale))
             {
+                var tf = Title(12f, _scale, FontStyle.Bold);
+                var bf = Body(9.5f, _scale);
                 string titleDisplay = $"> {_alertTitle.ToUpper()}";
                 float titleW = g.MeasureString(titleDisplay, tf).Width;
                 float textRawW = g.MeasureString(_alertText, bf).Width;
@@ -135,21 +136,66 @@ namespace RedfurSync
             _targetY = Math.Max(wa.Top + S(10), wa.Bottom - Height - S(10) - stackOffset);
             _startY = wa.Bottom + S(10); // Hidden just below the screen edge
             _activeAlerts.Add(this);
-            FormClosed += (_, _) => _activeAlerts.Remove(this);
-
-            Location = new Point(targetX, _startY);
-            Opacity = 0;
+            FormClosed += (_, _) =>
+            {
+                _activeAlerts.Remove(this);
+                ReflowActiveAlerts();
+            };
 
             int clampedTimeoutMs = Math.Max(1000, timeoutMs);
-            _fadeStartAtMs = Environment.TickCount64 + Math.Max(500, clampedTimeoutMs - (SlideDuration * 33));
-            _animTimer = new System.Windows.Forms.Timer { Interval = 33 };
-            _animTimer.Tick += OnTick;
-            _animTimer.Start();
+            if (VisualFxConfig.ReducedMotionEnabled)
+            {
+                _lightAlpha = 200;
+                _glow = 0.5f;
+                _slideFrame = SlideDuration;
+                Location = new Point(targetX, _targetY);
+                Opacity = 1.0;
+                _fadeStartAtMs = Environment.TickCount64 + clampedTimeoutMs;
+                _animTimer = new System.Windows.Forms.Timer { Interval = clampedTimeoutMs };
+                _animTimer.Tick += (_, _) => { _animTimer.Stop(); Close(); };
+                _animTimer.Start();
+            }
+            else
+            {
+                Location = new Point(targetX, _startY);
+                Opacity = 0;
+                _fadeStartAtMs = Environment.TickCount64 + Math.Max(500, clampedTimeoutMs - (SlideDuration * 33));
+                _animTimer = new System.Windows.Forms.Timer { Interval = 33 };
+                _animTimer.Tick += OnTick;
+                _animTimer.Start();
+            }
 
             MouseClick += (_, _) => {
                 onClick?.Invoke();
-                BeginFadeOut();
+                if (VisualFxConfig.ReducedMotionEnabled)
+                {
+                    _animTimer.Stop();
+                    Close();
+                }
+                else
+                {
+                    BeginFadeOut();
+                }
             };
+        }
+
+        private static void ReflowActiveAlerts()
+        {
+            var wa = Screen.PrimaryScreen?.WorkingArea
+                ?? (Screen.AllScreens.Length > 0 ? Screen.AllScreens[0].WorkingArea : new Rectangle(0, 0, 1920, 1080));
+            int stackOffset = 0;
+            for (int i = 0; i < _activeAlerts.Count; i++)
+            {
+                var alert = _activeAlerts[i];
+                if (alert.IsDisposed || alert._fadingOut) continue;
+                int newTargetY = Math.Max(wa.Top + alert.S(10), wa.Bottom - alert.Height - alert.S(10) - stackOffset);
+                alert._targetY = newTargetY;
+                if (VisualFxConfig.ReducedMotionEnabled || alert._slideFrame >= SlideDuration)
+                {
+                    alert.Top = newTargetY;
+                }
+                stackOffset += alert.Height + alert.S(8);
+            }
         }
 
         private int S(int v) => (int)Math.Round(v * _scale);
@@ -240,7 +286,7 @@ namespace RedfurSync
             using var reflectionBrush = new SolidBrush(Color.FromArgb(reflectionAlpha, _themeColor));
             g.FillEllipse(reflectionBrush, dx, dy, rimSize, rimSize);
 
-            using var rimBorder = new Pen(Color.FromArgb(30, 20, 10), S(1));
+            using var rimBorder = new Pen(CBorderSub, S(1));
             g.DrawEllipse(rimBorder, dx, dy, rimSize, rimSize);
 
             int glassPad = S(2);
@@ -258,7 +304,7 @@ namespace RedfurSync
             using var glintBrush = new SolidBrush(Color.FromArgb(160, Color.White));
             g.FillEllipse(glintBrush, gx + gSize / 4, gy + gSize / 6, gSize / 3, gSize / 3);
 
-            using var tf = Title(12f, _scale, FontStyle.Bold);
+            var tf = Title(12f, _scale, FontStyle.Bold);
             string titleDisplay = $"> {_alertTitle.ToUpper()}";
             
             int baseGlow = (int)(30 + (50 * _glow)); 
@@ -284,7 +330,7 @@ namespace RedfurSync
             int boxW = Width - S(20);
             int boxH = Height - S(40);
 
-            using var crtBg = new SolidBrush(Color.FromArgb(8, 8, 10)); 
+            using var crtBg = new SolidBrush(CScreenBg);
             g.FillRectangle(crtBg, boxX, boxY, boxW, boxH);
 
             using var crtBorder = new Pen(Color.FromArgb(50, _themeColor), S(1));
@@ -296,7 +342,7 @@ namespace RedfurSync
                 g.DrawLine(scanPen, boxX + 1, i, boxX + boxW - 1, i);
             }
 
-            using var bf = Body(9.5f, _scale);
+            var bf = Body(9.5f, _scale);
             using var bodyTextBrush = new SolidBrush(CText);
             var textRect = new RectangleF(boxX + S(8), boxY + S(8), boxW - S(16), boxH - S(16));
             g.DrawString(_alertText, bf, bodyTextBrush, textRect);

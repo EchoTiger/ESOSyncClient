@@ -1211,7 +1211,6 @@ function FR:ResetHUDPosition()
             x = self.hud:GetLeft(),
             y = self.hud:GetTop(),
         }
-        self.savedVars.settings.speedrunHudPos = { x = 0, y = 0 }
         if self.ResetHistoryDockPosition then self:ResetHistoryDockPosition(true) end
         self.PrintChat("Unified HUD position reset to top right.")
         self:UpdateHUD()
@@ -2270,7 +2269,8 @@ function FR:UpdateBumperUI(customStatus)
             end
 
             if kioskName and kioskName ~= "" then
-                local location = kioskName:match(" in (.*)") or kioskName
+                local _, parsedLoc = FR.ParseKioskLocation(kioskName)
+                local location = parsedLoc or kioskName
                 rowData.kioskBadge:SetText(string.format("|c00FF00[%s]|r", location))
             else
                 rowData.kioskBadge:SetText("|c666666[No Kiosk]|r")
@@ -2448,15 +2448,15 @@ function FR:ToggleMotDUI(show, initialGuildIndex)
     end
 end
 
-function FR:ResetMotDPosition()
+function FR:ResetConsolePosition()
+    if self.savedVars and self.savedVars.settings then
+        self.savedVars.settings.consolePos = { x = 0, y = 0 }
+    end
     if self.consoleWindow then
         self.consoleWindow:ClearAnchors()
         self.consoleWindow:SetAnchor(CENTER, GuiRoot, CENTER, 0, -20)
-        if self.savedVars and self.savedVars.settings then
-            self.savedVars.settings.consolePos = { x = 0, y = 0 }
-        end
-        self.PrintChat("Master Console / MotD Studio position reset to screen center.")
     end
+    self.PrintChat("Master Console position reset to screen center.")
 end
 
 --[[ =========================================================================
@@ -2544,12 +2544,12 @@ function FR:CreateSettingsMenu()
         {
             type = "slider",
             name = "History Depth (Days)",
-            tooltip = "How many days of guild history to harvest if starting fresh.",
-            min = 7,
+            tooltip = "How many days of guild sales and bank deposits to retain locally (kiosk bids always retain at least 30 days).",
+            min = 15,
             max = 60,
             step = 1,
-            getFunc = function() return FR.savedVars.historyDepthDays end,
-            setFunc = function(value) FR.savedVars.historyDepthDays = value end,
+            getFunc = function() return math.max(15, tonumber(FR.savedVars.historyDepthDays) or 15) end,
+            setFunc = function(value) FR.savedVars.historyDepthDays = math.max(15, tonumber(value) or 15) end,
             default = 15,
         },
         {
@@ -2558,13 +2558,14 @@ function FR:CreateSettingsMenu()
             tooltip = "Immediately purge local sales records older than your configured History Depth.",
             func = function()
                 local pruned = FR:PruneExpiredData(true)
+                local depthDays = math.max(15, tonumber(FR.savedVars.historyDepthDays) or 15)
                 local msg
                 if pruned and pruned > 0 then
                     msg = string.format("Pruning complete! Purged %s expired sales records (> %d days old).",
-                        ZO_LocalizeDecimalNumber(pruned), FR.savedVars.historyDepthDays or 15)
+                        ZO_LocalizeDecimalNumber(pruned), depthDays)
                 else
                     msg = string.format("All records are fresh! No sales older than %d days found.",
-                        FR.savedVars.historyDepthDays or 15)
+                        depthDays)
                 end
                 ZO_Alert(UI_ALERT_CATEGORY_ALERT, nil, "|cFF9900[Fissal]|r " .. msg)
                 if FR.PlayFissalSound then
@@ -2610,6 +2611,15 @@ function FR:CreateSettingsMenu()
             width = "half",
         },
         {
+            type = "button",
+            name = "Reset Console Position",
+            tooltip = "Reset the Fissal Command Console window back to screen center.",
+            func = function()
+                FR:ResetConsolePosition()
+            end,
+            width = "full",
+        },
+        {
             type = "header",
             name = "TTC Guild Bumper",
         },
@@ -2628,6 +2638,7 @@ function FR:CreateSettingsMenu()
                     pcall(function() FR.bumperFragment:Refresh() end)
                 end
                 if not value and FR.bumperWindow then FR.bumperWindow:SetHidden(true) end
+                if FR.UpdateTTCBumperTab then FR.UpdateTTCBumperTab() end
             end,
             default = true,
         },
@@ -2639,6 +2650,7 @@ function FR:CreateSettingsMenu()
             setFunc = function(value)
                 FR.savedVars.settings.bumperAutoReload = value
                 if FR.UpdateBumperUI then FR:UpdateBumperUI() end
+                if FR.UpdateTTCBumperTab then FR.UpdateTTCBumperTab() end
             end,
             default = false,
         },
@@ -2650,6 +2662,7 @@ function FR:CreateSettingsMenu()
             setFunc = function(value)
                 FR.savedVars.settings.bumperWaitForLibHistoire = value
                 if FR.UpdateBumperUI then FR:UpdateBumperUI() end
+                if FR.UpdateTTCBumperTab then FR.UpdateTTCBumperTab() end
             end,
             disabled = function() return not FR.savedVars.settings.bumperAutoReload end,
             default = true,
@@ -2695,6 +2708,14 @@ function FR:CreateSettingsMenu()
             default = false,
         },
         {
+            type = "checkbox",
+            name = "Auto-Learn 3D Wayfinder Corridors",
+            tooltip = "Passively records clean walking routes between hub wayshrines/houses and guild traders to improve 3D breadcrumb paths.",
+            getFunc = function() return FR.savedVars.settings.navCorridorAutoLearn ~= false end,
+            setFunc = function(value) FR.savedVars.settings.navCorridorAutoLearn = (value == true) end,
+            default = true,
+        },
+        {
             type = "header",
             name = "Ground Recon & Scouting",
         },
@@ -2703,11 +2724,27 @@ function FR:CreateSettingsMenu()
             text = "Visiting any Guild Trader in Tamriel automatically records the holding guild and coordinates, grounding Redfur Relay with authoritative in-game truth.",
         },
         {
+            type = "checkbox",
+            name = "Auto-Sweep Kiosks on Weekly Reset",
+            tooltip = "Automatically launches a polite Tamriel kiosk sweep shortly after Tuesday trader flip to detect open stalls and updated guild holdings.",
+            getFunc = function() return FR.savedVars.settings.autoSweepKiosksOnReset ~= false end,
+            setFunc = function(value) FR.savedVars.settings.autoSweepKiosksOnReset = (value == true) end,
+            default = true,
+        },
+        {
+            type = "checkbox",
+            name = "Background Kiosk Guild Probes",
+            tooltip = "Allow gentle background Guild ID probing during recon speedruns to clear verified stalls without physically visiting each trader.",
+            getFunc = function() return FR.savedVars.settings.autoTrickleKioskProbes ~= false end,
+            setFunc = function(value) FR.savedVars.settings.autoTrickleKioskProbes = (value == true) end,
+            default = true,
+        },
+        {
             type = "button",
             name = "View Scouted Kiosks",
             tooltip = "Display all in-person verified kiosks in chat.",
             func = function()
-                FR:HandleSlashCommand("scout")
+                FR:HandleSlashCommand("scout chat")
             end,
             width = "half",
         },
@@ -2725,7 +2762,7 @@ function FR:CreateSettingsMenu()
             name = "View Kiosk Bids Ledger",
             tooltip = "Display all recorded bids, winning stalls, and refunds in chat.",
             func = function()
-                FR:HandleSlashCommand("bids")
+                FR:HandleSlashCommand("bids chat")
             end,
             width = "full",
         },
@@ -2771,7 +2808,7 @@ function FR:CreateSettingsMenu()
             tooltip = "Capture current member list, ranks, and notes for all guilds.",
             func = function()
                 local count = FR:TakeRosterSnapshot()
-                d(string.format("|cFF9900[Fissal]|r Snapped roster for %d guild(s).", count))
+                FR.PrintChat(string.format("Snapped roster for %d guild(s).", count))
             end,
             width = "full",
         })
@@ -2802,10 +2839,12 @@ function FR:CreateSettingsMenu()
             type = "button",
             name = "Push MotD Raffle (Selected Guild)",
             tooltip = "Surgically update the in-game Message of the Day with fresh raffle data from bank deposits for the currently selected guild.",
+            isDangerous = true,
+            warning = "Opens a confirmation prompt before overwriting the live Guild Message of the Day.",
             func = function()
                 if FR.UpdateGuildMotDRaffle then
                     local idx = (FR.selectedGuildIndex and FR.selectedGuildIndex >= 1) and FR.selectedGuildIndex or (FR.lastSingleGuildIndex or 1)
-                    FR:UpdateGuildMotDRaffle(idx, false, 7)
+                    FR:UpdateGuildMotDRaffle(idx, false, 7, nil, true)
                 end
             end,
             width = "half",
@@ -2904,6 +2943,9 @@ function FR:CreateSettingsMenu()
                 if FR.SetupProcessors then FR:SetupProcessors() end
                 if FR.UpdateHUD then FR:UpdateHUD() end
             end,
+            disabled = function()
+                return not (DoesGuildHavePrivilege and DoesGuildHavePrivilege(guildId, GUILD_PRIVILEGE_TRADING_HOUSE))
+            end,
             default = hasTrader and true or false,
         })
     end
@@ -2955,6 +2997,12 @@ function FR:CreateSettingsMenu()
                 FR.savedVars.settings.bankGuilds[guildId] = value
                 if FR.SetupProcessors then FR:SetupProcessors() end
                 if FR.UpdateHUD then FR:UpdateHUD() end
+            end,
+            disabled = function()
+                local livePriv = DoesGuildHavePrivilege and DoesGuildHavePrivilege(guildId, GUILD_PRIVILEGE_BANK_DEPOSIT)
+                local livePerm = DoesPlayerHaveGuildPermission and GUILD_PERMISSION_BANK_VIEW_GOLD and DoesPlayerHaveGuildPermission(guildId, GUILD_PERMISSION_BANK_VIEW_GOLD)
+                local liveGM = IsPlayerGuildMaster and IsPlayerGuildMaster(guildId)
+                return not (liveGM or (livePriv and livePerm))
             end,
             default = (isGM or hasPermission) and true or false,
         })

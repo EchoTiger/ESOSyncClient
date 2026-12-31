@@ -187,19 +187,9 @@ function FR:EnsureReconMasterCache()
 
     local reconMap = {}
 
-    local function SanitizeFiniteTs(raw)
-        local n = tonumber(raw)
-        if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
-            return 0
-        end
-        return n
-    end
+    local SanitizeFiniteTs = FR.SanitizeFiniteNonNeg
     local function SanitizeFiniteGid(raw)
-        local n = tonumber(raw)
-        if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
-            return 0
-        end
-        return math.floor(n)
+        return math.floor(FR.SanitizeFiniteNonNeg(raw))
     end
 
     local function IsKioskVacant(k)
@@ -528,24 +518,10 @@ function FR:CollectReconData()
 end
 
 --[[ =========================================================================
-     UI CONSTRUCTION
+     UI CONSTRUCTION (MODULAR SUB-BUILDERS)
 ========================================================================= ]]--
 
-function FR:BuildBidsReconUI(parent)
-    local wm = WINDOW_MANAGER
-    local panel = wm:CreateControl("FissalRelay_Console_Tab4", parent, CT_CONTROL)
-    panel:SetAnchorFill()
-    panel:SetHidden(true)
-    self.consoleTabs[4] = panel
-
-    -- 1. Main Backdrop Card
-    local card = wm:CreateControl("$(parent)_Card", panel, CT_BACKDROP)
-    card:SetAnchorFill()
-    card:SetCenterColor(0.06, 0.06, 0.08, 0.85)
-    card:SetEdgeColor(0.30, 0.25, 0.18, 0.70)
-    card:SetEdgeTexture("", 8, 1, 0)
-    card:SetMouseEnabled(true)
-
+local function BuildBidsHeaderControls(self, wm, card)
     -- 2. Sub-View Switcher Bar (Bids Ledger | Ground Recon | Flip Speedrun | Bid Planner)
     local bidsBtn = wm:CreateControl("$(parent)_BidsBtn", card, CT_BUTTON)
     bidsBtn:SetAnchor(TOPLEFT, card, TOPLEFT, 12, 6)
@@ -1132,7 +1108,9 @@ function FR:BuildBidsReconUI(parent)
         end
         self:UpdateBidsUI()
     end)
+end
 
+local function BuildBidsTemplateVaultBar(self, wm, card)
     -- 3D. Interactive In-Game Bid Planner Control Bar (Isolated Row 1 & Row 2 containers so dropdowns and buttons never collide)
     local bidPlanBar = wm:CreateControl("$(parent)_BidPlanBar", card, CT_CONTROL)
     bidPlanBar:SetAnchor(TOPLEFT, card, TOPLEFT, 12, 36)
@@ -1229,94 +1207,6 @@ function FR:BuildBidsReconUI(parent)
     end
     bpAddBtn:SetHandler("OnClicked", CommitAddPlannedBid)
     bpAmtEdit:SetHandler("OnEnter", CommitAddPlannedBid)
-
-    -- Populate cascading Zone -> Trader dropdowns
-    local function PopulateBpTradersForZone(zoneUpper)
-        if not self.bpTraderComboBox or not self.GetZoneTradersForDropdown then return end
-        self.bpTraderComboBox:ClearItems()
-        local list = self:GetZoneTradersForDropdown(zoneUpper)
-        local firstEntry = nil
-        for _, item in ipairs(list) do
-            local entry = self.bpTraderComboBox:CreateItemEntry(item.label, function(_, _, sel)
-                self._bpSelectedTrader = sel.traderName
-            end)
-            entry.traderName = item.trader
-            self.bpTraderComboBox:AddItem(entry)
-            if not firstEntry then firstEntry = entry end
-        end
-        if firstEntry then
-            self.bpTraderComboBox:SelectItem(firstEntry)
-            self._bpSelectedTrader = firstEntry.traderName
-        else
-            self._bpSelectedTrader = nil
-        end
-    end
-    self.PopulateBpTradersForZone = PopulateBpTradersForZone
-
-    function FR:RefreshBidPlannerDropdowns()
-        if not self.bpGuildComboBox or not self.bpZoneComboBox then return end
-        -- Guild dropdown (player's guilds first, fallback to Redfur 3)
-        self.bpGuildComboBox:ClearItems()
-        local addedGuilds = {}
-        local firstG = nil
-        local function AddGuildOpt(label, spec)
-            local entry = self.bpGuildComboBox:CreateItemEntry(label, function(_, _, sel)
-                self._bpSelectedGuild = sel.guildSpec
-            end)
-            entry.guildSpec = spec
-            self.bpGuildComboBox:AddItem(entry)
-            if not firstG then firstG = entry end
-            if self._bpSelectedGuild == spec then firstG = entry end
-        end
-        if GetNumGuilds and GetGuildId and GetGuildName then
-            for i = 1, GetNumGuilds() do
-                local gId = GetGuildId(i)
-                local gName = GetGuildName(gId) or ""
-                if gId and gId > 0 and gName ~= "" then
-                    local low = string.lower(gName)
-                    local short = string.find(low, "post", 1, true) and "Redfur Post"
-                        or (string.find(low, "caravan", 1, true) and "Redfur Caravan"
-                        or (string.find(low, "dealer", 1, true) and "Redfur Dealers" or gName:sub(1, 18)))
-                    AddGuildOpt(short, gId)
-                    addedGuilds[gId] = true
-                end
-            end
-        end
-        if not firstG then
-            AddGuildOpt("Redfur Post", "post")
-            AddGuildOpt("Redfur Caravan", "caravan")
-            AddGuildOpt("Redfur Dealers", "dealers")
-        end
-        if firstG then
-            self.bpGuildComboBox:SelectItem(firstG)
-            self._bpSelectedGuild = firstG.guildSpec
-        end
-
-        -- Zone dropdown (all canonical Tamriel zones alphabetically; auto-selects current zone if not yet chosen)
-        if not self._bpZonesPopulated and self.GetSortedZonesList then
-            self._bpZonesPopulated = true
-            self.bpZoneComboBox:ClearItems()
-            local curZone = self.DetectCurrentCanonicalZone and self:DetectCurrentCanonicalZone() or "DESHAAN"
-            local zones = self:GetSortedZonesList()
-            local defaultEntry = nil
-            for _, z in ipairs(zones) do
-                local entry = self.bpZoneComboBox:CreateItemEntry(z.zoneDisplay, function(_, _, sel)
-                    self._bpSelectedZone = sel.zoneUpper
-                    PopulateBpTradersForZone(sel.zoneUpper)
-                end)
-                entry.zoneUpper = z.zone
-                self.bpZoneComboBox:AddItem(entry)
-                if not defaultEntry or z.zone == curZone or (not curZone and z.zone == "DESHAAN") then
-                    defaultEntry = entry
-                end
-            end
-            if defaultEntry then
-                self.bpZoneComboBox:SelectItem(defaultEntry)
-                self._bpSelectedZone = defaultEntry.zoneUpper
-                PopulateBpTradersForZone(defaultEntry.zoneUpper)
-            end
-        end
-    end
 
     -- Row 2 Container (y = 40..68, clean 8px gap below Row 1 dropdowns): Navigator & Plan Controls
     local bpRow2 = wm:CreateControl("$(parent)_BpRow2", bidPlanBar, CT_CONTROL)
@@ -1517,7 +1407,236 @@ function FR:BuildBidsReconUI(parent)
     bpZoneNavBtn:SetHandler("OnClicked", function(ctrl)
         if self.ShowZoneTradersMenu then self:ShowZoneTradersMenu(ctrl) end
     end)
+end
 
+local function AddBidsPinPortMenuItems(self, hubKey, cityLabel, methods)
+    if not hubKey or hubKey == "" or not self.PinPreferredHubPort then return end
+    local cityDisp = cityLabel or "Hub"
+    local pinnedAdded = 0
+    for mIdx = 1, #(methods or {}) do
+        local m = methods[mIdx]
+        if m and (m.kind == "house_out" or m.kind == "wayshrine") and pinnedAdded < 4 then
+            pinnedAdded = pinnedAdded + 1
+            local routeName = m.shortLabel or m.name or m.displayName or "Route"
+            AddMenuItem("|cFFD700* Pin as Preferred Port for " .. cityDisp .. ":|r " .. routeName, function()
+                self:PinPreferredHubPort(hubKey, m, cityDisp)
+            end)
+        end
+    end
+    if self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hubKey] and self.ClearPreferredHubPort then
+        AddMenuItem("|cCCCCCCx Clear Pinned Port for " .. cityDisp .. "|r", function()
+            self:ClearPreferredHubPort(hubKey, cityDisp)
+        end)
+    end
+end
+
+local function ShowBidsRowContextMenu(self, control)
+    if not ClearMenu or not AddMenuItem or not ShowMenu then return end
+    if control.bidPlanData then
+        local bp = control.bidPlanData
+        ClearMenu()
+        local methods = bp.altMethods or {}
+        for mIdx = 1, #methods do
+            local m = methods[mIdx]
+            local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+            AddMenuItem("Port -> " .. (bp.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                if self.PortToBidStop then self:PortToBidStop(bp, m) end
+            end)
+        end
+        AddBidsPinPortMenuItems(self, bp.hubKey, bp.city, methods)
+        AddMenuItem(bp.isPlaced and "Uncheck Placed Status" or "Mark Bid Stop Placed OK", function()
+            if self.ToggleBidStopPlaced then self:ToggleBidStopPlaced(bp.key) end
+        end)
+        AddMenuItem("|cFF5555Remove from Bid Plan|r", function()
+            if self.RemoveBidPlanEntry then self:RemoveBidPlanEntry(bp.key) end
+        end)
+        ShowMenu(control)
+    elseif control.speedrunData then
+        local h = control.speedrunData
+        ClearMenu()
+        local methods = h.altMethods or {}
+        for mIdx = 1, #methods do
+            local m = methods[mIdx]
+            local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+            AddMenuItem("Port: " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                if self.ExecuteHubTeleport then
+                    self:ExecuteHubTeleport(h, m)
+                end
+            end)
+        end
+        if #methods == 0 then
+            AddMenuItem("|c888888No unlocked teleport available|r", function() end)
+        else
+            AddBidsPinPortMenuItems(self, h.hubKey, h.city, methods)
+        end
+        AddMenuItem(h.checked and "Uncheck Hub (Re-open Stop)" or "Mark Hub Checked / Done", function()
+            if self.ToggleHubChecked then
+                self:ToggleHubChecked(h.hubKey)
+            end
+        end)
+        ShowMenu(control)
+    elseif control.reconData and self.ResolveBestHubTeleport then
+        local rData = control.reconData
+        local hKey = string.lower(rData.zone or "") .. "|" .. string.lower(rData.city or "")
+        local tmpHub = { hubKey = hKey, zone = rData.zone or "", city = rData.city or "" }
+        local _, methods = self:ResolveBestHubTeleport(tmpHub)
+        ClearMenu()
+        for mIdx = 1, #(methods or {}) do
+            local m = methods[mIdx]
+            local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
+            AddMenuItem("Port to " .. (rData.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
+                if self.ExecuteHubTeleport then
+                    self:ExecuteHubTeleport(tmpHub, m)
+                end
+            end)
+        end
+        if not methods or #methods == 0 then
+            AddMenuItem(string.format("|c888888No unlocked port to %s (%s)|r", rData.city or "?", rData.zone or "?"), function() end)
+        else
+            AddBidsPinPortMenuItems(self, hKey, rData.city, methods)
+        end
+        AddMenuItem("Open in Flip Speedrun", function()
+            self.bidsSubView = "speedrun"
+            self.speedrunSearchQuery = rData.city or rData.trader or ""
+            if self.speedrunSearchEdit then
+                self.speedrunSearchEdit:SetText(self.speedrunSearchQuery)
+            end
+            self:UpdateBidsUI()
+        end)
+        ShowMenu(control)
+    end
+end
+
+local function BuildBidsDetailInspector(self, control)
+    if control.bidData then
+        local b = control.bidData
+        InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
+        InformationTooltip:AddLine(string.format("|c00FFCC%s|r", b.kioskName), "ZoFontGameBold")
+        InformationTooltip:AddLine(string.format("- Guild: |cFFFFFF%s|r", b.guildName), "ZoFontGameSmall")
+        InformationTooltip:AddLine(string.format("- Bid Amount: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(b.amount)), "ZoFontGameSmall")
+        InformationTooltip:AddLine(string.format("- Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
+        InformationTooltip:AddLine(string.format("- Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
+        if b.refundTime and b.refundTime > 0 and b.refundTime < math.huge then
+            local refAgo = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - b.refundTime))
+            InformationTooltip:AddLine(string.format("- Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
+        end
+        InformationTooltip:AddLine(string.format("- Timestamp: |c888888%s|r", FormatTimestampESO(b.timestamp)), "ZoFontGameSmall")
+    elseif control.reconData then
+        local rData = control.reconData
+        InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
+        InformationTooltip:AddLine(string.format("|c00FFCC%s|r", rData.trader or "Trader"), "ZoFontGameBold")
+        InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r", rData.city or "?", rData.zone or "?"), "ZoFontGameSmall")
+        InformationTooltip:AddLine(string.format("- Controlling Guild: |cFFD700%s|r", rData.guildName or "Unverified"), "ZoFontGameSmall")
+        if rData.priorGuildName and rData.priorGuildName ~= "" then
+            InformationTooltip:AddLine(string.format("- Prior-Week Holder: |cCCCCCC%s|r", rData.priorGuildName), "ZoFontGameSmall")
+        end
+        if rData.postFlipRec then
+            local pf = rData.postFlipRec
+            if pf.firstVacantAt and pf.firstVacantAt > 0 then
+                InformationTooltip:AddLine(string.format("- Post-Flip Confirmed Empty: |c59E08A%s|r (%s)",
+                    FormatTimestampESO(pf.firstVacantAt), pf.vacantSource or "Recon"), "ZoFontGameSmall")
+            end
+            if pf.status == "claimed" then
+                local durStr = (self.FormatVacancyDurationShort and self.FormatVacancyDurationShort(pf.vacancyDurationSec)) or "later"
+                InformationTooltip:AddLine(string.format("- Claimed Post-Flip By: |cFF9900%s|r (after %s open)",
+                    pf.claimedByGuildName or rData.guildName or "Guild", durStr), "ZoFontGameSmall")
+                local dispNote = (pf.displacedFromTrader and pf.displacedFromTrader ~= "")
+                    and string.format(" - displaced from %s (%s)", pf.displacedFromTrader, pf.displacedFromCity or "?")
+                    or ""
+                InformationTooltip:AddLine("|cFFAA33- Intel: Confirms claiming guild LOST their Tuesday auction bids" .. dispNote .. "!|r", "ZoFontGameSmall")
+            end
+        end
+        InformationTooltip:AddLine(string.format("- Source: |c59E08A%s|r", rData.source or "Directory"), "ZoFontGameSmall")
+        if rData.notes and rData.notes ~= "" then
+            InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
+        end
+        if rData.timestamp and rData.timestamp > 0 then
+            InformationTooltip:AddLine(string.format("- Scouted: |c888888%s|r", FormatTimestampESO(rData.timestamp)), "ZoFontGameSmall")
+        else
+            InformationTooltip:AddLine("- Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
+        end
+        InformationTooltip:AddLine("- Right-click row to teleport to this hub", "ZoFontGameSmall")
+    elseif control.bidPlanData then
+        local bp = control.bidPlanData
+        local reqGold = (bp.requiredBankGold ~= nil) and bp.requiredBankGold or (bp.amount or 0)
+        InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
+        InformationTooltip:AddLine(string.format("|cFFD700#%d %s|r |c00FFCC[%s]|r", bp.routeRank or 1, bp.trader or "?", bp.guildName or "Guild"), "ZoFontGameBold")
+        InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r%s", bp.city or "?", bp.zoneDisplay or bp.zone or "?", bp.isOutlaw and " |cFF66CC(Outlaw)|r" or ""), "ZoFontGameSmall")
+        InformationTooltip:AddLine(string.format("- Planned Bid: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(bp.amount or 0)), "ZoFontGameSmall")
+        if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
+            InformationTooltip:AddLine(string.format("- Raise Escrow: |c00FFCC%s gold escrowed|r (need |cFFD700%s gold|r bank delta)",
+                ZO_LocalizeDecimalNumber(bp.escrowedBidAmount), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
+        end
+        if bp.bankGold then
+            local bColor = (bp.bankGold >= reqGold) and "59E08A" or "FF5555"
+            if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
+                InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r (delta needed: %sg)",
+                    bColor, ZO_LocalizeDecimalNumber(bp.bankGold), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
+            else
+                InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
+            end
+        end
+        local statusText = bp.isPlaced and ("|c59E08AOK " .. (bp.placedSource or "Placed") .. "|r")
+            or (bp.isGuildCapped and string.format("|cFF6633[!] Guild Full (%d/%d)|r", bp.guildActiveBids or 10, bp.guildMaxBids or 10))
+            or (bp.isBidRaise and "|c00FFCC^ Raise Pending|r")
+            or "|cFFD700o Pending|r"
+        InformationTooltip:AddLine(string.format("- Status: %s", statusText), "ZoFontGameSmall")
+        if type(bp.warRoomWarnings) == "table" and #bp.warRoomWarnings > 0 then
+            for _, w in ipairs(bp.warRoomWarnings) do
+                local wColor = (w.severity == "danger") and "FF66AA" or "FFBB33"
+                InformationTooltip:AddLine(string.format("- |c%s[!] %s|r", wColor, tostring(w.message or "")), "ZoFontGameSmall")
+            end
+        end
+        if bp.notes and bp.notes ~= "" then
+            InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", bp.notes), "ZoFontGameSmall")
+        end
+        if bp.teleport then
+            local costStr = (bp.teleport.cost and bp.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(bp.teleport.cost) .. "g") or "Free (0g)"
+            InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", bp.teleport.label or "None", costStr), "ZoFontGameSmall")
+        end
+        if bp.hubKey and self.GetHubPathingStatus then
+            local ps = self:GetHubPathingStatus(bp.hubKey)
+            if ps then
+                InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
+            end
+        end
+        InformationTooltip:AddLine("- Right-click row for alternate ports or removal", "ZoFontGameSmall")
+    elseif control.speedrunData then
+        local h = control.speedrunData
+        InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
+        InformationTooltip:AddLine(string.format("|c00FFCC#%d %s|r |cAAAAAA(%s)|r", h.rank or 1, h.city or "?", h.zone or "?"), "ZoFontGameBold")
+        InformationTooltip:AddLine(string.format("- Candidate Stalls: |cFFFFFF%d / %d|r  (Vacant: |c59E08A%d|r, Vacated: |cFF9900%d|r, Owned: |c888888%d|r)",
+            #(h.candidates or {}), h.totalStalls or 0, h.vacantStalls or 0, h.vacatedStalls or 0, h.ownedStalls or 0), "ZoFontGameSmall")
+        for cIdx = 1, math.min(6, #(h.candidates or {})) do
+            local c = h.candidates[cIdx]
+            InformationTooltip:AddLine(string.format("  - |cFFD700%s|r (%s): |cCCCCCC%s|r",
+                c.trader or "?", c.reasonTag or "", c.reasonDetail or ""), "ZoFontGameSmall")
+        end
+        if h.teleport then
+            local costStr = (h.teleport.cost and h.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(h.teleport.cost) .. "g") or "Free (0g)"
+            InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
+            if h.teleport.hint and h.teleport.hint ~= "" then
+                InformationTooltip:AddLine(string.format("  |c59E08A%s|r", h.teleport.hint), "ZoFontGameSmall")
+            end
+        end
+        if h.hubKey and self.GetHubPathingStatus then
+            local ps = self:GetHubPathingStatus(h.hubKey)
+            if ps then
+                InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
+            end
+        end
+        if h.altMethods and #h.altMethods > 1 then
+            InformationTooltip:AddLine(string.format("- %d Teleport Options (Right-click row to choose)", #h.altMethods), "ZoFontGameSmall")
+        else
+            InformationTooltip:AddLine("- Right-click row for travel & check options", "ZoFontGameSmall")
+        end
+        if h.tipNote and h.tipNote ~= "" then
+            InformationTooltip:AddLine(string.format("- |cE6C387%s|r", h.tipNote), "ZoFontGameSmall")
+        end
+    end
+end
+
+local function BuildBidsLedgerScrollList(self, wm, card)
     -- 4. Financial & Recon Telemetry Ribbon + 4px Brass Sweep Progress Bar
     local ribbon = wm:CreateControl("$(parent)_Ribbon", card, CT_BACKDROP)
     ribbon:SetAnchor(TOPLEFT, card, TOPLEFT, 10, 64)
@@ -1791,107 +1910,9 @@ function FR:BuildBidsReconUI(parent)
             end)
             row.bpDelBtn = bpDelBtn
 
-            local function AddPinPortMenuItems(hubKey, cityLabel, methods)
-                if not hubKey or hubKey == "" or not self.PinPreferredHubPort then return end
-                local cityDisp = cityLabel or "Hub"
-                local pinnedAdded = 0
-                for mIdx = 1, #(methods or {}) do
-                    local m = methods[mIdx]
-                    if m and (m.kind == "house_out" or m.kind == "wayshrine") and pinnedAdded < 4 then
-                        pinnedAdded = pinnedAdded + 1
-                        local routeName = m.shortLabel or m.name or m.displayName or "Route"
-                        AddMenuItem("|cFFD700* Pin as Preferred Port for " .. cityDisp .. ":|r " .. routeName, function()
-                            self:PinPreferredHubPort(hubKey, m, cityDisp)
-                        end)
-                    end
-                end
-                if self.savedVars and self.savedVars.preferredHubPorts and self.savedVars.preferredHubPorts[hubKey] and self.ClearPreferredHubPort then
-                    AddMenuItem("|cCCCCCCx Clear Pinned Port for " .. cityDisp .. "|r", function()
-                        self:ClearPreferredHubPort(hubKey, cityDisp)
-                    end)
-                end
-            end
-
-            local function ShowRowContextMenu(control)
-                if not ClearMenu or not AddMenuItem or not ShowMenu then return end
-                if control.bidPlanData then
-                    local bp = control.bidPlanData
-                    ClearMenu()
-                    local methods = bp.altMethods or {}
-                    for mIdx = 1, #methods do
-                        local m = methods[mIdx]
-                        local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
-                        AddMenuItem("Port -> " .. (bp.city or "Hub") .. ": " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
-                            if self.PortToBidStop then self:PortToBidStop(bp, m) end
-                        end)
-                    end
-                    AddPinPortMenuItems(bp.hubKey, bp.city, methods)
-                    AddMenuItem(bp.isPlaced and "Uncheck Placed Status" or "Mark Bid Stop Placed OK", function()
-                        if self.ToggleBidStopPlaced then self:ToggleBidStopPlaced(bp.key) end
-                    end)
-                    AddMenuItem("|cFF5555Remove from Bid Plan|r", function()
-                        if self.RemoveBidPlanEntry then self:RemoveBidPlanEntry(bp.key) end
-                    end)
-                    ShowMenu(control)
-                elseif control.speedrunData then
-                    local h = control.speedrunData
-                    ClearMenu()
-                    local methods = h.altMethods or {}
-                    for mIdx = 1, #methods do
-                        local m = methods[mIdx]
-                        local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
-                        AddMenuItem("Port: " .. (m.label or m.shortLabel or m.name or "Route") .. costTxt, function()
-                            if self.ExecuteHubTeleport then
-                                self:ExecuteHubTeleport(h, m)
-                            end
-                        end)
-                    end
-                    if #methods == 0 then
-                        AddMenuItem("|c888888No unlocked teleport available|r", function() end)
-                    else
-                        AddPinPortMenuItems(h.hubKey, h.city, methods)
-                    end
-                    AddMenuItem(h.checked and "Uncheck Hub (Re-open Stop)" or "Mark Hub Checked / Done", function()
-                        if self.ToggleHubChecked then
-                            self:ToggleHubChecked(h.hubKey)
-                        end
-                    end)
-                    ShowMenu(control)
-                elseif control.reconData and self.ResolveBestHubTeleport then
-                    local rData = control.reconData
-                    local hKey = string.lower(rData.zone or "") .. "|" .. string.lower(rData.city or "")
-                    local tmpHub = { hubKey = hKey, zone = rData.zone or "", city = rData.city or "" }
-                    local _, methods = self:ResolveBestHubTeleport(tmpHub)
-                    ClearMenu()
-                    for mIdx = 1, #(methods or {}) do
-                        local m = methods[mIdx]
-                        local costTxt = (m.cost and m.cost > 0) and (" (" .. ZO_LocalizeDecimalNumber(m.cost) .. "g)") or " (Free)"
-                        AddMenuItem("Port to " .. (rData.city or "Hub") .. ": " .. (m.label or m.shortLabel or "Route") .. costTxt, function()
-                            if self.ExecuteHubTeleport then
-                                self:ExecuteHubTeleport(tmpHub, m)
-                            end
-                        end)
-                    end
-                    if not methods or #methods == 0 then
-                        AddMenuItem(string.format("|c888888No unlocked port to %s (%s)|r", rData.city or "?", rData.zone or "?"), function() end)
-                    else
-                        AddPinPortMenuItems(hKey, rData.city, methods)
-                    end
-                    AddMenuItem("Open in Flip Speedrun", function()
-                        self.bidsSubView = "speedrun"
-                        self.speedrunSearchQuery = rData.city or rData.trader or ""
-                        if self.speedrunSearchEdit then
-                            self.speedrunSearchEdit:SetText(self.speedrunSearchQuery)
-                        end
-                        self:UpdateBidsUI()
-                    end)
-                    ShowMenu(control)
-                end
-            end
-
             srPortBtn:SetHandler("OnMouseUp", function(_, button, upInside)
                 if button == 2 and upInside then
-                    ShowRowContextMenu(row)
+                    ShowBidsRowContextMenu(self, row)
                 end
             end)
 
@@ -1900,132 +1921,7 @@ function FR:BuildBidsReconUI(parent)
                     control.rowBg:SetCenterColor(0.10, 0.10, 0.16, 0.92)
                     control.rowBg:SetEdgeColor(0.90, 0.70, 0.20, 0.85)
                 end
-                if control.bidData then
-                    local b = control.bidData
-                    InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
-                    InformationTooltip:AddLine(string.format("|c00FFCC%s|r", b.kioskName), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("- Guild: |cFFFFFF%s|r", b.guildName), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("- Bid Amount: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(b.amount)), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("- Bidder: |cFFFFFF%s|r", b.bidder), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("- Status: |c%s%s|r", b.statusColor or "FFFFFF", b.statusText or "Pending"), "ZoFontGameSmall")
-                    if b.refundTime and b.refundTime > 0 and b.refundTime < math.huge then
-                        local refAgo = ZO_FormatDurationAgo(math.max(0, GetTimeStamp() - b.refundTime))
-                        InformationTooltip:AddLine(string.format("- Refunded: |c888888%s ago|r", refAgo), "ZoFontGameSmall")
-                    end
-                    InformationTooltip:AddLine(string.format("- Timestamp: |c888888%s|r", FormatTimestampESO(b.timestamp)), "ZoFontGameSmall")
-                elseif control.reconData then
-                    local rData = control.reconData
-                    InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
-                    InformationTooltip:AddLine(string.format("|c00FFCC%s|r", rData.trader or "Trader"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r", rData.city or "?", rData.zone or "?"), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("- Controlling Guild: |cFFD700%s|r", rData.guildName or "Unverified"), "ZoFontGameSmall")
-                    if rData.priorGuildName and rData.priorGuildName ~= "" then
-                        InformationTooltip:AddLine(string.format("- Prior-Week Holder: |cCCCCCC%s|r", rData.priorGuildName), "ZoFontGameSmall")
-                    end
-                    if rData.postFlipRec then
-                        local pf = rData.postFlipRec
-                        if pf.firstVacantAt and pf.firstVacantAt > 0 then
-                            InformationTooltip:AddLine(string.format("- Post-Flip Confirmed Empty: |c59E08A%s|r (%s)",
-                                FormatTimestampESO(pf.firstVacantAt), pf.vacantSource or "Recon"), "ZoFontGameSmall")
-                        end
-                        if pf.status == "claimed" then
-                            local durStr = (self.FormatVacancyDurationShort and self.FormatVacancyDurationShort(pf.vacancyDurationSec)) or "later"
-                            InformationTooltip:AddLine(string.format("- Claimed Post-Flip By: |cFF9900%s|r (after %s open)",
-                                pf.claimedByGuildName or rData.guildName or "Guild", durStr), "ZoFontGameSmall")
-                            local dispNote = (pf.displacedFromTrader and pf.displacedFromTrader ~= "")
-                                and string.format(" - displaced from %s (%s)", pf.displacedFromTrader, pf.displacedFromCity or "?")
-                                or ""
-                            InformationTooltip:AddLine("|cFFAA33- Intel: Confirms claiming guild LOST their Tuesday auction bids" .. dispNote .. "!|r", "ZoFontGameSmall")
-                        end
-                    end
-                    InformationTooltip:AddLine(string.format("- Source: |c59E08A%s|r", rData.source or "Directory"), "ZoFontGameSmall")
-                    if rData.notes and rData.notes ~= "" then
-                        InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", rData.notes), "ZoFontGameSmall")
-                    end
-                    if rData.timestamp and rData.timestamp > 0 then
-                        InformationTooltip:AddLine(string.format("- Scouted: |c888888%s|r", FormatTimestampESO(rData.timestamp)), "ZoFontGameSmall")
-                    else
-                        InformationTooltip:AddLine("- Scouted: |c888888Unverified this week|r", "ZoFontGameSmall")
-                    end
-                    InformationTooltip:AddLine("- Right-click row to teleport to this hub", "ZoFontGameSmall")
-                elseif control.bidPlanData then
-                    local bp = control.bidPlanData
-                    local reqGold = (bp.requiredBankGold ~= nil) and bp.requiredBankGold or (bp.amount or 0)
-                    InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
-                    InformationTooltip:AddLine(string.format("|cFFD700#%d %s|r |c00FFCC[%s]|r", bp.routeRank or 1, bp.trader or "?", bp.guildName or "Guild"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("- Location: |cFFFFFF%s, %s|r%s", bp.city or "?", bp.zoneDisplay or bp.zone or "?", bp.isOutlaw and " |cFF66CC(Outlaw)|r" or ""), "ZoFontGameSmall")
-                    InformationTooltip:AddLine(string.format("- Planned Bid: |cFFD700%s gold|r", ZO_LocalizeDecimalNumber(bp.amount or 0)), "ZoFontGameSmall")
-                    if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
-                        InformationTooltip:AddLine(string.format("- Raise Escrow: |c00FFCC%s gold escrowed|r (need |cFFD700%s gold|r bank delta)",
-                            ZO_LocalizeDecimalNumber(bp.escrowedBidAmount), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
-                    end
-                    if bp.bankGold then
-                        local bColor = (bp.bankGold >= reqGold) and "59E08A" or "FF5555"
-                        if bp.isBidRaise and (bp.escrowedBidAmount or 0) > 0 and not bp.isPlaced then
-                            InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r (delta needed: %sg)",
-                                bColor, ZO_LocalizeDecimalNumber(bp.bankGold), ZO_LocalizeDecimalNumber(reqGold)), "ZoFontGameSmall")
-                        else
-                            InformationTooltip:AddLine(string.format("- Guild Bank: |c%s%s gold|r", bColor, ZO_LocalizeDecimalNumber(bp.bankGold)), "ZoFontGameSmall")
-                        end
-                    end
-                    local statusText = bp.isPlaced and ("|c59E08AOK " .. (bp.placedSource or "Placed") .. "|r")
-                        or (bp.isGuildCapped and string.format("|cFF6633[!] Guild Full (%d/%d)|r", bp.guildActiveBids or 10, bp.guildMaxBids or 10))
-                        or (bp.isBidRaise and "|c00FFCC^ Raise Pending|r")
-                        or "|cFFD700o Pending|r"
-                    InformationTooltip:AddLine(string.format("- Status: %s", statusText), "ZoFontGameSmall")
-                    if type(bp.warRoomWarnings) == "table" and #bp.warRoomWarnings > 0 then
-                        for _, w in ipairs(bp.warRoomWarnings) do
-                            local wColor = (w.severity == "danger") and "FF66AA" or "FFBB33"
-                            InformationTooltip:AddLine(string.format("- |c%s[!] %s|r", wColor, tostring(w.message or "")), "ZoFontGameSmall")
-                        end
-                    end
-                    if bp.notes and bp.notes ~= "" then
-                        InformationTooltip:AddLine(string.format("- Notes: |cCCCCCC%s|r", bp.notes), "ZoFontGameSmall")
-                    end
-                    if bp.teleport then
-                        local costStr = (bp.teleport.cost and bp.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(bp.teleport.cost) .. "g") or "Free (0g)"
-                        InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", bp.teleport.label or "None", costStr), "ZoFontGameSmall")
-                    end
-                    if bp.hubKey and self.GetHubPathingStatus then
-                        local ps = self:GetHubPathingStatus(bp.hubKey)
-                        if ps then
-                            InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
-                        end
-                    end
-                    InformationTooltip:AddLine("- Right-click row for alternate ports or removal", "ZoFontGameSmall")
-                elseif control.speedrunData then
-                    local h = control.speedrunData
-                    InitializeTooltip(InformationTooltip, control, RIGHT, 5, 0)
-                    InformationTooltip:AddLine(string.format("|c00FFCC#%d %s|r |cAAAAAA(%s)|r", h.rank or 1, h.city or "?", h.zone or "?"), "ZoFontGameBold")
-                    InformationTooltip:AddLine(string.format("- Candidate Stalls: |cFFFFFF%d / %d|r  (Vacant: |c59E08A%d|r, Vacated: |cFF9900%d|r, Owned: |c888888%d|r)",
-                        #(h.candidates or {}), h.totalStalls or 0, h.vacantStalls or 0, h.vacatedStalls or 0, h.ownedStalls or 0), "ZoFontGameSmall")
-                    for cIdx = 1, math.min(6, #(h.candidates or {})) do
-                        local c = h.candidates[cIdx]
-                        InformationTooltip:AddLine(string.format("  - |cFFD700%s|r (%s): |cCCCCCC%s|r",
-                            c.trader or "?", c.reasonTag or "", c.reasonDetail or ""), "ZoFontGameSmall")
-                    end
-                    if h.teleport then
-                        local costStr = (h.teleport.cost and h.teleport.cost > 0) and (ZO_LocalizeDecimalNumber(h.teleport.cost) .. "g") or "Free (0g)"
-                        InformationTooltip:AddLine(string.format("- Best Port: %s |cAAAAAA[%s]|r", h.teleport.label or "None", costStr), "ZoFontGameSmall")
-                        if h.teleport.hint and h.teleport.hint ~= "" then
-                            InformationTooltip:AddLine(string.format("  |c59E08A%s|r", h.teleport.hint), "ZoFontGameSmall")
-                        end
-                    end
-                    if h.hubKey and self.GetHubPathingStatus then
-                        local ps = self:GetHubPathingStatus(h.hubKey)
-                        if ps then
-                            InformationTooltip:AddLine(string.format("- 3D Pathing: %s |cAAAAAA%s|r", ps.shortBadge or "", ps.detail or ""), "ZoFontGameSmall")
-                        end
-                    end
-                    if h.altMethods and #h.altMethods > 1 then
-                        InformationTooltip:AddLine(string.format("- %d Teleport Options (Right-click row to choose)", #h.altMethods), "ZoFontGameSmall")
-                    else
-                        InformationTooltip:AddLine("- Right-click row for travel & check options", "ZoFontGameSmall")
-                    end
-                    if h.tipNote and h.tipNote ~= "" then
-                        InformationTooltip:AddLine(string.format("- |cE6C387%s|r", h.tipNote), "ZoFontGameSmall")
-                    end
-                end
+                BuildBidsDetailInspector(self, control)
             end)
 
             row:SetHandler("OnMouseExit", function(control)
@@ -2048,7 +1944,7 @@ function FR:BuildBidsReconUI(parent)
 
             row:SetHandler("OnMouseUp", function(control, button, upInside)
                 if button == 2 and upInside then
-                    ShowRowContextMenu(control)
+                    ShowBidsRowContextMenu(self, control)
                 end
             end)
         end,
@@ -2077,6 +1973,111 @@ function FR:BuildBidsReconUI(parent)
     statLbl:SetFont("ZoFontGameSmall")
     statLbl:SetText("Bids Ledger: Initializing...")
     self.bidsStatLbl = statLbl
+end
+
+local function WireBidsRefreshCallbacks(self)
+    local function PopulateBpTradersForZone(zoneUpper)
+        if not self.bpTraderComboBox or not self.GetZoneTradersForDropdown then return end
+        self.bpTraderComboBox:ClearItems()
+        local list = self:GetZoneTradersForDropdown(zoneUpper)
+        local firstEntry = nil
+        for _, item in ipairs(list) do
+            local entry = self.bpTraderComboBox:CreateItemEntry(item.label, function(_, _, sel)
+                self._bpSelectedTrader = sel.traderName
+            end)
+            entry.traderName = item.trader
+            self.bpTraderComboBox:AddItem(entry)
+            if not firstEntry then firstEntry = entry end
+        end
+        if firstEntry then
+            self.bpTraderComboBox:SelectItem(firstEntry)
+            self._bpSelectedTrader = firstEntry.traderName
+        else
+            self._bpSelectedTrader = nil
+        end
+    end
+    self.PopulateBpTradersForZone = PopulateBpTradersForZone
+
+    function FR:RefreshBidPlannerDropdowns()
+        if not self.bpGuildComboBox or not self.bpZoneComboBox then return end
+        self.bpGuildComboBox:ClearItems()
+        local firstG = nil
+        local function AddGuildOpt(label, spec)
+            local entry = self.bpGuildComboBox:CreateItemEntry(label, function(_, _, sel)
+                self._bpSelectedGuild = sel.guildSpec
+            end)
+            entry.guildSpec = spec
+            self.bpGuildComboBox:AddItem(entry)
+            if not firstG then firstG = entry end
+            if self._bpSelectedGuild == spec then firstG = entry end
+        end
+        if GetNumGuilds and GetGuildId and GetGuildName then
+            for i = 1, GetNumGuilds() do
+                local gId = GetGuildId(i)
+                local gName = GetGuildName(gId) or ""
+                if gId and gId > 0 and gName ~= "" then
+                    local low = string.lower(gName)
+                    local short = string.find(low, "post", 1, true) and "Redfur Post"
+                        or (string.find(low, "caravan", 1, true) and "Redfur Caravan"
+                        or (string.find(low, "dealer", 1, true) and "Redfur Dealers" or gName:sub(1, 18)))
+                    AddGuildOpt(short, gId)
+                end
+            end
+        end
+        if not firstG then
+            AddGuildOpt("Redfur Post", "post")
+            AddGuildOpt("Redfur Caravan", "caravan")
+            AddGuildOpt("Redfur Dealers", "dealers")
+        end
+        if firstG then
+            self.bpGuildComboBox:SelectItem(firstG)
+            self._bpSelectedGuild = firstG.guildSpec
+        end
+
+        if not self._bpZonesPopulated and self.GetSortedZonesList then
+            self._bpZonesPopulated = true
+            self.bpZoneComboBox:ClearItems()
+            local curZone = self.DetectCurrentCanonicalZone and self:DetectCurrentCanonicalZone() or "DESHAAN"
+            local zones = self:GetSortedZonesList()
+            local defaultEntry = nil
+            for _, z in ipairs(zones) do
+                local entry = self.bpZoneComboBox:CreateItemEntry(z.zoneDisplay, function(_, _, sel)
+                    self._bpSelectedZone = sel.zoneUpper
+                    PopulateBpTradersForZone(sel.zoneUpper)
+                end)
+                entry.zoneUpper = z.zone
+                self.bpZoneComboBox:AddItem(entry)
+                if not defaultEntry or z.zone == curZone or (not curZone and z.zone == "DESHAAN") then
+                    defaultEntry = entry
+                end
+            end
+            if defaultEntry then
+                self.bpZoneComboBox:SelectItem(defaultEntry)
+                self._bpSelectedZone = defaultEntry.zoneUpper
+                PopulateBpTradersForZone(defaultEntry.zoneUpper)
+            end
+        end
+    end
+end
+
+function FR:BuildBidsReconUI(parent)
+    local wm = WINDOW_MANAGER
+    local panel = wm:CreateControl("FissalRelay_Console_Tab4", parent, CT_CONTROL)
+    panel:SetAnchorFill()
+    panel:SetHidden(true)
+    self.consoleTabs[4] = panel
+
+    local card = wm:CreateControl("$(parent)_Card", panel, CT_BACKDROP)
+    card:SetAnchorFill()
+    card:SetCenterColor(0.06, 0.06, 0.08, 0.85)
+    card:SetEdgeColor(0.30, 0.25, 0.18, 0.70)
+    card:SetEdgeTexture("", 8, 1, 0)
+    card:SetMouseEnabled(true)
+
+    BuildBidsHeaderControls(self, wm, card)
+    BuildBidsTemplateVaultBar(self, wm, card)
+    WireBidsRefreshCallbacks(self)
+    BuildBidsLedgerScrollList(self, wm, card)
 end
 
 --[[ =========================================================================

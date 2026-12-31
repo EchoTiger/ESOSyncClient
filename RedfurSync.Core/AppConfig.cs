@@ -12,7 +12,7 @@ namespace RedfurSync
     {
         // Network variables
         [JsonPropertyName("ServerUrl")]
-        public string ServerUrl { get; set; } = "https://redfur.ech-o.net/upload";
+        public string ServerUrl { get; set; } = "https://redfur.ech-o.net";
 
         [JsonPropertyName("UpdateUrl")]
         public string UpdateUrl { get; set; } = "https://redfur.ech-o.net/api/relay/v1/update-manifest";
@@ -122,7 +122,7 @@ namespace RedfurSync
             get => _appScale;
             set
             {
-                float clamped = float.IsFinite(value) ? Math.Clamp(value, 0.75f, 2.0f) : 1.0f;
+                float clamped = float.IsFinite(value) ? Math.Clamp(value, 0.75f, 1.75f) : 1.0f;
                 _appScale = clamped;
                 if (ReferenceEquals(this, _instance))
                     _cachedAppScale = clamped;
@@ -257,9 +257,29 @@ namespace RedfurSync
             }
         }
 
-        private static (AppConfig Config, (string Title, string Message)? Fault) LoadLocked()
+        private static string ReadAllTextWithRetry(string path)
         {
-            var path = ConfigPath;
+            const int maxAttempts = 3;
+            int delayMs = 50;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return File.ReadAllText(path);
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    System.Threading.Thread.Sleep(delayMs);
+                    delayMs *= 3;
+                }
+            }
+        }
+
+        private static (AppConfig Config, (string Title, string Message)? Fault) LoadLocked()
+            => LoadFromPathLocked(ConfigPath);
+
+        internal static (AppConfig Config, (string Title, string Message)? Fault) LoadFromPathLocked(string path)
+        {
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             if (!File.Exists(path))
@@ -269,9 +289,19 @@ namespace RedfurSync
                 return (d, saveFault);
             }
 
+            string json;
             try
             {
-                string json = File.ReadAllText(path);
+                json = ReadAllTextWithRetry(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Transient lock or permission fault: NEVER overwrite config.json with a blank default!
+                return (new AppConfig(), ("Load Error", $"Fissal could not read memory (existing config preserved on disk):\n\n{ex.Message}"));
+            }
+
+            try
+            {
                 if (string.IsNullOrWhiteSpace(json) || json.Trim() == "{}")
                 {
                     var d = new AppConfig();
@@ -297,7 +327,7 @@ namespace RedfurSync
 
                 return (config, saveFaultAfterLoad);
             }
-            catch (Exception ex)
+            catch (JsonException ex)
             {
                 try
                 {
@@ -310,7 +340,12 @@ namespace RedfurSync
 
                 var d = new AppConfig();
                 SaveInternal(d, path);
-                return (d, ("Load Error", $"Fissal's memory clouded:\n\n{ex.Message}"));
+                return (d, ("Load Error", $"Fissal's memory clouded (corrupt JSON backed up to .corrupted.bak):\n\n{ex.Message}"));
+            }
+            catch (Exception ex)
+            {
+                // Non-JSON unexpected failure: preserve on-disk file instead of clobbering it
+                return (new AppConfig(), ("Load Error", $"Fissal's memory clouded (existing config preserved):\n\n{ex.Message}"));
             }
         }
 
@@ -329,7 +364,7 @@ namespace RedfurSync
 
             if (string.IsNullOrWhiteSpace(ServerUrl))
             {
-                ServerUrl = "https://redfur.ech-o.net/upload";
+                ServerUrl = "https://redfur.ech-o.net";
                 changed = true;
             }
             else if (ServerUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
@@ -359,7 +394,7 @@ namespace RedfurSync
                 changed = true;
             }
 
-            float clampedScale = float.IsFinite(_appScale) ? Math.Clamp(_appScale, 0.75f, 2.0f) : 1.0f;
+            float clampedScale = float.IsFinite(_appScale) ? Math.Clamp(_appScale, 0.75f, 1.75f) : 1.0f;
             if (Math.Abs(_appScale - clampedScale) > 0.0001f || !float.IsFinite(_appScale))
             {
                 _appScale = clampedScale;
@@ -372,6 +407,14 @@ namespace RedfurSync
             if (SyncedFileHashes == null) { SyncedFileHashes = new(StringComparer.OrdinalIgnoreCase); changed = true; }
 
             return changed;
+        }
+
+        internal string? ResolveStoragePath()
+        {
+            lock (_fileLock)
+            {
+                return StoragePath ?? OverrideConfigPath ?? (ReferenceEquals(this, _instance) ? ConfigPath : null);
+            }
         }
 
         public bool Save()
@@ -458,15 +501,22 @@ namespace RedfurSync
 
         public bool IsConfigured()
         {
-            if (!string.IsNullOrWhiteSpace(ServerUrl) && ServerUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
-                ServerUrl = "https://" + ServerUrl.Substring("http://".Length);
-            if (!string.IsNullOrWhiteSpace(UpdateUrl))
-                UpdateUrl = NormalizeUpdateUrl(UpdateUrl);
+            string serverUrl;
+            string updateUrl;
+            lock (_fileLock)
+            {
+                if (!string.IsNullOrWhiteSpace(ServerUrl) && ServerUrl.StartsWith("http://redfur.ech-o.net", StringComparison.OrdinalIgnoreCase))
+                    ServerUrl = "https://" + ServerUrl.Substring("http://".Length);
+                if (!string.IsNullOrWhiteSpace(UpdateUrl))
+                    UpdateUrl = NormalizeUpdateUrl(UpdateUrl);
+                serverUrl = ServerUrl;
+                updateUrl = UpdateUrl;
+            }
 
-            if (!IsSecureEndpoint(ServerUrl))
+            if (!IsSecureEndpoint(serverUrl))
                 return false;
 
-            return string.IsNullOrWhiteSpace(UpdateUrl) || IsSecureEndpoint(UpdateUrl);
+            return string.IsNullOrWhiteSpace(updateUrl) || IsSecureEndpoint(updateUrl);
         }
 
         public static bool IsSecureEndpoint(string value)

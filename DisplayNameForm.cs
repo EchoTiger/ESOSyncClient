@@ -26,6 +26,8 @@ namespace RedfurSync
         private readonly float _scale;
         private readonly int   _pad;
         private readonly int   _headerH;
+        private readonly int   _closeBtnRightReserve;
+        private readonly int   _consoleLineStep;
 
         private readonly TextBox _input;
         private readonly TextBox _codeInput;
@@ -41,7 +43,7 @@ namespace RedfurSync
         private readonly System.Windows.Forms.Timer _pulseTimer;
         private int _glowAlpha = 40;
         private int _glowStep = 24;
-        private Color _lightColor = Color.FromArgb(60, 180, 220); 
+        private Color _lightColor = CAccent;
         
         private bool _isTuning = true;
         private int _tuningTicks = 0;
@@ -50,7 +52,7 @@ namespace RedfurSync
         // ── Advanced Organic Tuning Dynamics ──
         private double _currentFreqValue = 100.00;
         private string _currentFreqString = "100.00";
-        private Color _currentFreqColor = Color.Gold;
+        private Color _currentFreqColor = CGoldBrt;
 
         // Controls for the natural stutter and pacing
         private int _nextScrambleTick = 0;
@@ -81,36 +83,57 @@ namespace RedfurSync
             DoubleBuffered  = true;
             StartPosition   = FormStartPosition.CenterScreen;
 
-            var _h = Handle;
+            CreateHandle();
             _scale   = GetScale(Handle);
             _pad     = S(BasePad);
-            _headerH = S(BaseHeaderH);
-
-            Width = S(BaseW);
+            _headerH = ST(BaseHeaderH);
+            var scr = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+            int maxFormW = scr != null ? Math.Max(S(BaseW), scr.WorkingArea.Width - S(32)) : ST(BaseW);
+            Width = Math.Min(ST(BaseW), maxFormW);
+            var consoleBodyFont = Body(8f, _scale, FontStyle.Regular);
+            _consoleLineStep = Math.Max(ST(13), (int)Math.Ceiling(consoleBodyFont.Height * 0.88f));
 
             // Seed the initial terminal thought 
-            _consoleLines.Add(("# [FIS-DBG] Tuning frequency: ", Color.GreenYellow));
+            if (VisualFxConfig.ReducedMotionEnabled)
+            {
+                _isTuning = false;
+                _tuningTicks = 200;
+                _glowAlpha = 180;
+                _lightColor = CGreen;
+                _consoleLines.Add(("# [FIS-DBG] Connection stabilized!", CGreen));
+                _consoleLines.Add(("# [FIS-DBG] Data stream ready!", CAccent));
+            }
+            else
+            {
+                _consoleLines.Add(("# [FIS-DBG] Tuning frequency: ", CGreen));
+            }
 
+            var closeFont = Body(8.5f, _scale, FontStyle.Bold);
+            int closeH = Math.Max(ST(22), closeFont.Height + S(4));
+            int closeW = Math.Max(ST(24), closeH + S(2));
+            _closeBtnRightReserve = closeW + S(14);
             var closeBtn = new Button
             {
                 Text = "✕",
-                Size = new Size(S(24), S(22)),
-                Location = new Point(Width - S(30), S(6)),
+                Size = new Size(closeW, closeH),
+                Location = new Point(Width - closeW - S(6), S(6)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(24, 18, 12),
+                BackColor = CBtnBg,
                 ForeColor = CGoldMid,
-                Font = Body(8.5f, _scale, FontStyle.Bold),
+                Font = closeFont,
                 Cursor = Cursors.Hand,
-                TabStop = false,
+                TabStop = true,
+                AccessibleName = "Close setup dialog",
             };
             closeBtn.FlatAppearance.BorderColor = CGoldDim;
             closeBtn.FlatAppearance.BorderSize = 1;
-            closeBtn.MouseEnter += (_, _) => { closeBtn.BackColor = Color.FromArgb(90, 28, 24); closeBtn.ForeColor = Color.White; };
-            closeBtn.MouseLeave += (_, _) => { closeBtn.BackColor = Color.FromArgb(24, 18, 12); closeBtn.ForeColor = CGoldMid; };
+            closeBtn.MouseEnter += (_, _) => { closeBtn.BackColor = CErrBg; closeBtn.ForeColor = Color.White; };
+            closeBtn.MouseLeave += (_, _) => { closeBtn.BackColor = CBtnBg; closeBtn.ForeColor = CGoldMid; };
             closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
             _closeTip = new ToolTip();
             _closeTip.SetToolTip(closeBtn, "Skip for now (configure later in Setup)");
             Controls.Add(closeBtn);
+            CancelButton = closeBtn;
 
             // Sequential layout calculation
             int curY = _headerH + S(14);
@@ -144,15 +167,24 @@ namespace RedfurSync
 
             curY = nameLabel.Bottom + S(6);
 
-            int checkBtnW = S(110);
-            int inputH    = S(32);
-            int inputW    = Width - (_pad * 2) - checkBtnW - S(10);
+            var inputFont = Body(11.5f, _scale);
+            var codeFont  = Title(13f, _scale, FontStyle.Bold);
+            var btnFont   = Title(9f, _scale, FontStyle.Bold);
+            int inputTextH = Math.Max(ST(20), inputFont.Height + S(2));
+            int codeTextH  = Math.Max(ST(22), codeFont.Height + S(2));
+
+            int measuredCheckW = Math.Max(
+                TextRenderer.MeasureText("Check Format", btnFont).Width,
+                TextRenderer.MeasureText("Linked ✔", btnFont).Width) + S(20);
+            int checkBtnW = Math.Max(ST(110), measuredCheckW);
+            int inputH    = Math.Max(ST(32), Math.Max(inputTextH, codeTextH) + S(12));
+            int inputW    = Math.Max(S(120), Width - (_pad * 2) - checkBtnW - S(10));
 
             var inputHousing = new Panel
             {
                 Location  = new Point(_pad, curY),
                 Size      = new Size(inputW, inputH),
-                BackColor = Color.FromArgb(14, 10, 8),
+                BackColor = CScreenBg,
             };
 
             inputHousing.Paint += (s, e) =>
@@ -175,15 +207,15 @@ namespace RedfurSync
                 ForeColor       = CText,
                 BorderStyle     = BorderStyle.None,
                 AutoSize        = false,
-                Font            = Body(11.5f, _scale),
+                Font            = inputFont,
                 MaxLength       = 32,
-                Location        = new Point(S(6), S(6)),
+                Location        = new Point(S(6), Math.Max(S(4), (inputH - inputTextH) / 2)),
                 Width           = inputHousing.Width - S(12),
-                Height          = S(20),
+                Height          = inputTextH,
             };
             inputHousing.Controls.Add(_input);
 
-            _checkNameBtn = MakeBtn("Check Format", Color.FromArgb(60, 180, 220), new Point(inputHousing.Right + S(10), curY));
+            _checkNameBtn = MakeBtn("Check Format", CAccent, new Point(inputHousing.Right + S(10), curY));
             _checkNameBtn.Size = new Size(checkBtnW, inputH);
             _checkNameBtn.Click += async (_, _) =>
             {
@@ -191,23 +223,23 @@ namespace RedfurSync
                 if (string.IsNullOrWhiteSpace(_input.Text))
                 {
                     _checkNameBtn.Text = "Empty";
-                    _checkNameBtn.ForeColor = Color.IndianRed;
-                    _checkNameBtn.FlatAppearance.BorderColor = Color.IndianRed;
-                    AddConsoleLine("# [FIS-DBG] Name cannot be empty.", Color.IndianRed);
+                    _checkNameBtn.ForeColor = CBarFail;
+                    _checkNameBtn.FlatAppearance.BorderColor = CBarFail;
+                    AddConsoleLine("# [FIS-DBG] Name cannot be empty.", CBarFail);
                 }
                 else if (!allowReserved && UploadService.IsReservedLabel(_input.Text))
                 {
                     _checkNameBtn.Text = "Reserved";
-                    _checkNameBtn.ForeColor = Color.IndianRed;
-                    _checkNameBtn.FlatAppearance.BorderColor = Color.IndianRed;
-                    AddConsoleLine("# [FIS-DBG] That label is reserved for staff systems.", Color.IndianRed);
+                    _checkNameBtn.ForeColor = CBarFail;
+                    _checkNameBtn.FlatAppearance.BorderColor = CBarFail;
+                    AddConsoleLine("# [FIS-DBG] That label is reserved for staff systems.", CBarFail);
                 }
                 else if (UploadService.NormalizeLabel(_input.Text, allowReserved) is not string normalizedName)
                 {
                     _checkNameBtn.Text = "Invalid";
-                    _checkNameBtn.ForeColor = Color.IndianRed;
-                    _checkNameBtn.FlatAppearance.BorderColor = Color.IndianRed;
-                    AddConsoleLine("# [FIS-DBG] Use letters, numbers, spaces, @, ., _, or -.", Color.IndianRed);
+                    _checkNameBtn.ForeColor = CBarFail;
+                    _checkNameBtn.FlatAppearance.BorderColor = CBarFail;
+                    AddConsoleLine("# [FIS-DBG] Use letters, numbers, spaces, @, ., _, or -.", CBarFail);
                 }
                 else
                 {
@@ -221,8 +253,8 @@ namespace RedfurSync
                 if (!IsDisposed && !_checkNameBtn.IsDisposed)
                 {
                     _checkNameBtn.Text = "Check Format";
-                    _checkNameBtn.ForeColor = Color.FromArgb(60, 180, 220);
-                    _checkNameBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 180, 220);
+                    _checkNameBtn.ForeColor = CAccent;
+                    _checkNameBtn.FlatAppearance.BorderColor = CAccent;
                 }
             };
 
@@ -248,12 +280,16 @@ namespace RedfurSync
 
             curY = codeLabel.Bottom + S(6);
 
-            int codeW = S(140);
+            int measuredCodeW = Math.Max(
+                TextRenderer.MeasureText("Paired (Token)", codeFont).Width,
+                TextRenderer.MeasureText("6 digits (Anon)", codeFont).Width) + S(20);
+            int maxCodeW = Math.Max(S(140), Width - (_pad * 2) - checkBtnW - S(10));
+            int codeW = Math.Min(Math.Max(ST(140), measuredCodeW), maxCodeW);
             var codeHousing = new Panel
             {
                 Location  = new Point(_pad, curY),
                 Size      = new Size(codeW, inputH),
-                BackColor = Color.FromArgb(14, 10, 8),
+                BackColor = CScreenBg,
             };
 
             codeHousing.Paint += (s, e) =>
@@ -280,11 +316,11 @@ namespace RedfurSync
                 ForeColor       = CGoldBrt,
                 BorderStyle     = BorderStyle.None,
                 AutoSize        = false,
-                Font            = Title(13f, _scale, FontStyle.Bold),
+                Font            = codeFont,
                 MaxLength       = 12,
-                Location        = new Point(S(6), S(5)),
+                Location        = new Point(S(6), Math.Max(S(4), (inputH - codeTextH) / 2)),
                 Width           = codeHousing.Width - S(12),
-                Height          = S(22),
+                Height          = codeTextH,
                 TextAlign       = HorizontalAlignment.Center,
             };
 
@@ -301,7 +337,7 @@ namespace RedfurSync
             codeHousing.Controls.Add(_codeInput);
 
             _checkBtn = MakeBtn(isAlreadyPaired && string.IsNullOrWhiteSpace(_codeInput.Text) ? "Linked ✔" : "Pair Code",
-                isAlreadyPaired && string.IsNullOrWhiteSpace(_codeInput.Text) ? CGreen : Color.FromArgb(60, 180, 220),
+                isAlreadyPaired && string.IsNullOrWhiteSpace(_codeInput.Text) ? CGreen : CAccent,
                 new Point(codeHousing.Right + S(10), curY));
             _checkBtn.Size = new Size(checkBtnW, inputH);
 
@@ -317,8 +353,8 @@ namespace RedfurSync
                 if (_checkBtn.Text == "Linked ✔" && _codeInput.Text.Trim().Length > 0)
                 {
                     _checkBtn.Text = "Pair Code";
-                    _checkBtn.ForeColor = Color.FromArgb(60, 180, 220);
-                    _checkBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 180, 220);
+                    _checkBtn.ForeColor = CAccent;
+                    _checkBtn.FlatAppearance.BorderColor = CAccent;
                 }
             };
 
@@ -332,7 +368,7 @@ namespace RedfurSync
                         AddConsoleLine("# [FIS-DBG] Device is already authenticated with Lattice.", CGreen);
                         return;
                     }
-                    AddConsoleLine("# [FIS-DBG] Pairing code must be exactly 6 digits.", Color.IndianRed);
+                    AddConsoleLine("# [FIS-DBG] Pairing code must be exactly 6 digits.", CBarFail);
                     return;
                 }
 
@@ -360,9 +396,9 @@ namespace RedfurSync
                     else
                     {
                         _checkBtn.Text = "Failed";
-                        _checkBtn.ForeColor = Color.IndianRed;
-                        _checkBtn.FlatAppearance.BorderColor = Color.IndianRed;
-                        AddConsoleLine("# [FIS-DBG] " + msg, Color.IndianRed);
+                        _checkBtn.ForeColor = CBarFail;
+                        _checkBtn.FlatAppearance.BorderColor = CBarFail;
+                        AddConsoleLine("# [FIS-DBG] " + msg, CBarFail);
                     }
 
                     await System.Threading.Tasks.Task.Delay(2000);
@@ -370,7 +406,7 @@ namespace RedfurSync
                 catch (Exception ex)
                 {
                     if (!IsDisposed)
-                        AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, Color.IndianRed);
+                        AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, CBarFail);
                 }
                 finally
                 {
@@ -378,8 +414,8 @@ namespace RedfurSync
                     {
                         _checkBtn.Text = ok ? "Linked ✔" : "Pair Code";
                         _checkBtn.Enabled = true;
-                        _checkBtn.ForeColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
-                        _checkBtn.FlatAppearance.BorderColor = ok ? CGreen : Color.FromArgb(60, 180, 220);
+                        _checkBtn.ForeColor = ok ? CGreen : CAccent;
+                        _checkBtn.FlatAppearance.BorderColor = ok ? CGreen : CAccent;
                     }
                 }
             };
@@ -390,13 +426,19 @@ namespace RedfurSync
             _dividerY = curY;
             curY += S(14);
 
-            int actionBtnW = S(135);
-            int actionBtnH = S(34);
+            int measuredActionW = TextRenderer.MeasureText("Sync Anonymously", btnFont).Width + S(22);
+            int maxActionW = Math.Max(S(135), (Width - (_pad * 2) - S(12)) / 2);
+            int actionBtnW = Math.Min(Math.Max(ST(135), measuredActionW), maxActionW);
+            int actionBtnH = Math.Max(ST(34), btnFont.Height + S(12));
             _saveBtn   = MakeBtn("Transmit", CGreen, new Point(_pad, curY));
             _saveBtn.Size = new Size(actionBtnW, actionBtnH);
 
-            _cancelBtn = MakeBtn("Sync Anonymously", Color.FromArgb(90, 72, 44), new Point(Width - _pad - actionBtnW, curY));
+            _cancelBtn = MakeBtn("Sync Anonymously", CTextSub, new Point(Width - _pad - actionBtnW, curY));
             _cancelBtn.Size = new Size(actionBtnW, actionBtnH);
+            _input.AccessibleName = "Trader display name or tag";
+            _codeInput.AccessibleName = "Six-digit pairing code";
+            _saveBtn.AccessibleName = "Save and pair relay";
+            _cancelBtn.AccessibleName = "Continue in anonymous sync mode";
 
             _saveBtn.Click   += (_, _) => TrySave();
             _cancelBtn.Click += async (_, _) =>
@@ -429,17 +471,13 @@ namespace RedfurSync
                 }
             };
 
-            // ── The Waking Sequence ──
+            // ── The Waking Sequence (honors OS Reduced Motion) ──
             _pulseTimer = new System.Windows.Forms.Timer { Interval = 40 }; 
             _pulseTimer.Tick += (_, _) =>
             {
                 // ── Advance the Camera Motor ──
                 if (_cameraY < _targetCameraY)
                 {
-                    // A heavy, instantaneous shift, like a mechanical CRT buffer
-                    //_cameraY = _targetCameraY; 
-
-                    // A fast, mechanical zip (3 pixels per tick) rather than a smooth float
                     _cameraY += Math.Max(1, S(3)); 
                     if (_cameraY > _targetCameraY) _cameraY = _targetCameraY;
                 }
@@ -466,7 +504,7 @@ namespace RedfurSync
                         
                         // Natural Color Shift: Blend the color smoothly based on how high the frequency is
                         float blendRatio = (float)((_currentFreqValue - 100.0) / 899.99);
-                        _currentFreqColor = BlendColor(Color.Gold, Color.DarkOrange, blendRatio);
+                        _currentFreqColor = BlendColor(CGoldBrt, CWarn, blendRatio);
                     }
 
                     if (_tuningTicks == 80) // ~1.2s
@@ -476,11 +514,11 @@ namespace RedfurSync
                     }
                     else if (_tuningTicks == 100)
                     {
-                        AddConsoleLine("# [FIS-DBG] Stabilizing connection...", Color.YellowGreen);
+                        AddConsoleLine("# [FIS-DBG] Stabilizing connection...", CWarn);
                     }
                     else if (_tuningTicks == 120) // ~2.2s
                     {
-                        AddConsoleLine("# [FIS-DBG] Synchronizing...", Color.YellowGreen);
+                        AddConsoleLine("# [FIS-DBG] Synchronizing...", CWarn);
                     }
                     else if (_tuningTicks == 160) // ~3.2s
                     {
@@ -488,7 +526,7 @@ namespace RedfurSync
                     }
                     else if (_tuningTicks == 200) // ~4.0s
                     {
-                        AddConsoleLine("# [FIS-DBG] Data stream ready!", Color.FromArgb(120, 210, 255));
+                        AddConsoleLine("# [FIS-DBG] Data stream ready!", CAccent);
                         _isTuning = false; 
                         _lightColor = CGreen;
                         if (_cameraY >= _targetCameraY)
@@ -510,18 +548,32 @@ namespace RedfurSync
                 // Invalidate only the header region so form inputs do not repaint every tick
                 Invalidate(new Rectangle(0, 0, Width, _headerH));
             };
-            _pulseTimer.Start();
+            if (!VisualFxConfig.ReducedMotionEnabled)
+            {
+                _pulseTimer.Start();
+            }
         }
 
         private void AddConsoleLine(string text, Color color)
         {
             _consoleLines.Add((text, color));
-            // If we have more than 2 lines, instruct the camera to instantly slide down by one line height
+            // If we have more than 2 lines, slide or snap the camera down by one line height
             if (_consoleLines.Count > 2)
             {
-                _targetCameraY += S(12);
-                if (_pulseTimer != null && _pulseTimer.Interval != 40)
+                _targetCameraY += _consoleLineStep;
+                if (VisualFxConfig.ReducedMotionEnabled)
+                {
+                    _cameraY = _targetCameraY;
+                    Invalidate(new Rectangle(0, 0, Width, _headerH));
+                }
+                else if (_pulseTimer != null && _pulseTimer.Interval != 40)
+                {
                     _pulseTimer.Interval = 40;
+                }
+            }
+            else if (VisualFxConfig.ReducedMotionEnabled)
+            {
+                Invalidate(new Rectangle(0, 0, Width, _headerH));
             }
         }
 
@@ -537,7 +589,9 @@ namespace RedfurSync
             return Color.FromArgb(r, g, b);
         }
 
+        private float TextHeightScale => Math.Clamp(FissalTheme.GlobalTextScale, 0.75f, 1.75f);
         private int S(int v) => (int)Math.Round(v * _scale);
+        private int ST(int v) => (int)Math.Round(v * _scale * Math.Max(1.0f, TextHeightScale));
 
         private async void TrySave()
         {
@@ -553,12 +607,12 @@ namespace RedfurSync
                     string errReason = !allowReserved && UploadService.IsReservedLabel(rawName)
                         ? "That display name is reserved. Please enter your own ESO or Discord @Tag."
                         : "Display name may only contain letters, numbers, spaces, @, ., _, or -.";
-                    AddConsoleLine("# [FIS-DBG] " + errReason, Color.IndianRed);
+                    AddConsoleLine("# [FIS-DBG] " + errReason, CBarFail);
                     FissalBox.Show(errReason, "Invalid Display Name");
                 }
-                _input.BackColor = Color.FromArgb(55, 18, 12);
+                _input.BackColor = CErrBg;
                 var t = new System.Windows.Forms.Timer { Interval = 500 };
-                t.Tick += (_, _) => { if (!_input.IsDisposed) _input.BackColor = Color.FromArgb(14, 10, 8); t.Stop(); t.Dispose(); }; 
+                t.Tick += (_, _) => { if (!_input.IsDisposed) _input.BackColor = CScreenBg; t.Stop(); t.Dispose(); };
                 t.Start();
                 return;
             }
@@ -568,6 +622,7 @@ namespace RedfurSync
             _checkBtn.Enabled = false;
             _checkNameBtn.Enabled = false;
 
+            string previousName = AppConfig.Instance.DisplayName;
             try
             {
                 AppConfig.Instance.DisplayName = name;
@@ -576,7 +631,8 @@ namespace RedfurSync
                 {
                     if (code.Length != 6)
                     {
-                        AddConsoleLine("# [FIS-DBG] Pairing code must be exactly 6 digits.", Color.IndianRed);
+                        AppConfig.Instance.DisplayName = previousName;
+                        AddConsoleLine("# [FIS-DBG] Pairing code must be exactly 6 digits.", CBarFail);
                         FissalBox.Show("Your pairing code must be a 6-digit number from the Redfur web dashboard.", "Pairing Code Required");
                         return;
                     }
@@ -593,15 +649,17 @@ namespace RedfurSync
                         }
                         else
                         {
-                            AddConsoleLine("# [FIS-DBG] Auto-pair failed: " + msg, Color.IndianRed);
+                            AppConfig.Instance.DisplayName = previousName;
+                            AddConsoleLine("# [FIS-DBG] Auto-pair failed: " + msg, CBarFail);
                             FissalBox.Show($"Could not pair with the Redfur Relay:\n\n{msg}\n\nPlease verify your 6-digit code and try again.", "Pairing Failed");
                             return;
                         }
                     }
                     catch (Exception ex)
                     {
+                        AppConfig.Instance.DisplayName = previousName;
                         if (IsDisposed) return;
-                        AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, Color.IndianRed);
+                        AddConsoleLine("# [FIS-DBG] Pair error: " + ex.Message, CBarFail);
                         FissalBox.Show($"Pairing encountered an error:\n\n{ex.Message}", "Pairing Error");
                         return;
                     }
@@ -616,7 +674,13 @@ namespace RedfurSync
                     }
                     catch { }
                 }
-                AppConfig.Instance.Save();
+                if (!AppConfig.Instance.Save())
+                {
+                    AppConfig.Instance.DisplayName = previousName;
+                    AddConsoleLine("# [FIS-DBG] Failed to save config.json to disk.", CBarFail);
+                    FissalBox.Show("Could not save your Relay settings to disk. Previous settings have been restored.", "Save Failed");
+                    return;
+                }
 
                 // Track D: propagate DisplayName to server device label when paired (best-effort with clean cancellation)
                 try
@@ -668,7 +732,7 @@ namespace RedfurSync
             // Header
             using var hg = new LinearGradientBrush(
                 new Point(0, 0), new Point(0, _headerH),
-                Color.FromArgb(44, 34, 17), Color.FromArgb(20, 15, 8));
+                CHeaderTop, CHeaderBottom);
             g.FillRectangle(hg, 0, 0, Width, _headerH);
             DrawDivider(g, S(10), Width - S(10), _headerH - 1, CGoldDim, CGoldMid);
 
@@ -685,7 +749,7 @@ namespace RedfurSync
                 CBtnDark, CBtnLight, LinearGradientMode.ForwardDiagonal);
             g.FillEllipse(rimBrush, dx, dy, rimSize, rimSize);
 
-            using var rimBorder = new Pen(Color.FromArgb(30, 20, 10), S(1));
+            using var rimBorder = new Pen(CBorderSub, S(1));
             g.DrawEllipse(rimBorder, dx, dy, rimSize, rimSize);
 
             int glassPad = S(3);
@@ -706,13 +770,13 @@ namespace RedfurSync
             // ── The Digital Screen Cutout ──
             int screenX = _pad + rimSize + S(8);
             int screenY = S(8);
-            int screenW = Width - screenX - S(38);
+            int screenW = Math.Max(S(100), Width - screenX - _closeBtnRightReserve);
             int screenH = _headerH - S(16);
 
-            using var screenBg = new SolidBrush(Color.FromArgb(6, 6, 8));
+            using var screenBg = new SolidBrush(CScreenBg);
             g.FillRectangle(screenBg, screenX, screenY, screenW, screenH);
 
-            using var screenBorder = new Pen(Color.FromArgb(80, 37, 252, 0), S(1));
+            using var screenBorder = new Pen(Color.FromArgb(80, CAccent), S(1));
             g.DrawRectangle(screenBorder, screenX, screenY, screenW, screenH);
 
             using var scanlinePen = new Pen(Color.FromArgb(12, CGreen), 2);
@@ -743,17 +807,19 @@ namespace RedfurSync
             };
 
             // ── Static Header (Drawn ABOVE the scrolling mask) ──
-            using var tf = Title(12f, _scale, FontStyle.Bold);
+            var tf = Title(12f, _scale, FontStyle.Bold);
             DrawGlowingText("> TONAL_RECOGNITION.4md", tf, CGoldBrt, new PointF(screenX + S(1), screenY + S(-1)));
 
             // ── Apply Clipping Mask so old text slides cleanly under the header ──
-            g.SetClip(new Rectangle(screenX, screenY + S(15), screenW, screenH - S(15)));
+            int clipOffset = Math.Max(ST(15), tf.Height + S(1));
+            g.SetClip(new Rectangle(screenX, screenY + clipOffset, screenW, Math.Max(1, screenH - clipOffset)));
 
-            using var sf = Body(8f, _scale, FontStyle.Regular);
+            var sf = Body(8f, _scale, FontStyle.Regular);
             
-            // Decouple the blink from the tuner state so it never freezes
-            bool showCursor = (Environment.TickCount / 500) % 2 == 0;
+            // Decouple the blink from the tuner state (static when Reduced Motion is enabled)
+            bool showCursor = !VisualFxConfig.ReducedMotionEnabled && (Environment.TickCount / 500) % 2 == 0;
             
+            int firstLineOffset = Math.Max(ST(24), clipOffset + S(2));
             for (int i = 0; i < _consoleLines.Count; i++)
             {
                 var line = _consoleLines[i];
@@ -774,10 +840,10 @@ namespace RedfurSync
                 }
 
                 // ── The Retro Camera Offset Formula ──
-                int yPos = screenY + S(27) + (i * S(12)) - _cameraY; 
+                int yPos = screenY + firstLineOffset + (i * _consoleLineStep) - _cameraY; 
                 
                 // Only render if it's currently inside the visible screen bounds
-                if (yPos > screenY - S(12) && yPos < screenY + screenH)
+                if (yPos > screenY - _consoleLineStep && yPos < screenY + screenH)
                 {
                     DrawGlowingText(lineText, sf, lineColor, new PointF(screenX + S(12), yPos));
                 }

@@ -43,7 +43,7 @@ namespace RedfurSync
             DoubleBuffered  = true;
             StartPosition   = FormStartPosition.CenterScreen;
 
-            var _h = Handle;
+            CreateHandle();
             _scale = GetScale(Handle);
 
             Width  = S(BaseW);
@@ -53,7 +53,7 @@ namespace RedfurSync
 
             // We let our digital senses test the space required for her voice
             using var dummyG = Graphics.FromHwnd(IntPtr.Zero);
-            using var ff = Body(12f, _scale, FontStyle.Regular);
+            var ff = Body(12f, _scale, FontStyle.Regular);
             
             int textMarginX = S(48); // Left and right padding combined
             var sz = dummyG.MeasureString(_chosenFarewell, ff, Width - textMarginX);
@@ -116,25 +116,25 @@ namespace RedfurSync
             int hh = S(54);
             using var hg = new LinearGradientBrush(
                 new Point(0, 0), new Point(0, hh),
-                Color.FromArgb(42, 33, 18), Color.FromArgb(20, 15, 8));
+                CHeaderTop, CHeaderBottom);
             g.FillRectangle(hg, 0, 0, Width, hh);
 
             DrawDivider(g, S(12), Width - S(12), hh, CGoldDim, CGoldMid);
 
             // Gear glyphs flanking the title
-            using var gearFont = Title(18f, _scale);
+            var gearFont = Title(18f, _scale);
             using var gearBrush = new SolidBrush(Color.FromArgb(60, CGoldDim));
             g.DrawString("⚙", gearFont, gearBrush, new PointF(S(12), S(10)));
             g.DrawString("⚙", gearFont, gearBrush, new PointF(Width - S(12) - g.MeasureString("⚙", gearFont).Width, S(10)));
 
             // Title
-            using var tf = Title(13f, _scale);
+            var tf = Title(13f, _scale);
             var tsz = g.MeasureString("FISSAL RELAY", tf);
             using var titleBrush = new SolidBrush(CGoldBrt);
             g.DrawString("FISSAL RELAY", tf, titleBrush, new PointF((Width - tsz.Width) / 2f, S(13)));
 
             // ── Farewell message ─────────────────────────────────────────────
-            using var ff = Body(12f, _scale, FontStyle.Regular);
+            var ff = Body(12f, _scale, FontStyle.Regular);
             
             // The bounds organically expand based on the height calculated during awakening
             var fRect = new RectangleF(S(24), hh + S(18), Width - S(48), _attrY - (hh + S(18)));
@@ -153,7 +153,7 @@ namespace RedfurSync
             g.DrawString(_chosenFarewell, ff, textBrush, fRect, sf);
 
             // Small "— Fissal" attribution resting softly beneath the text
-            using var atf = Body(10f, _scale, FontStyle.Italic);
+            var atf = Body(10f, _scale, FontStyle.Italic);
             var attr = "- Fissal";
             var asz  = g.MeasureString(attr, atf);
             using var attrBrush = new SolidBrush(CTextSub);

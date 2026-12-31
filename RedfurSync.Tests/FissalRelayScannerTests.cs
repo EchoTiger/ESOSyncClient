@@ -336,7 +336,7 @@ FissalRelay_SavedVariables = {
         var minified = "FissalRelay_SavedVariables={[\"Default\"]={[\"@EchoTiger\"]={[\"$AccountWide\"]={[\"kiosks\"]={[\"Nelvon Galen\"]={[\"trader\"]=\"Nelvon Galen\",[\"guildId\"]=788815,[\"guildName\"]=\"Redfur Trading Post\",[\"zone\"]=\"CRAGLORN\",[\"city\"]=\"Belkarth\",[\"timestamp\"]=1797966100,[\"source\"]=\"Chatter Recon\",},},[\"knownTradingGuilds\"]={[788815]=\"Redfur Trading Post\",[555111]=\"Tamriel Merchants Guild\",},[\"postFlipVacancies\"]={[\"1797966000|Rubyn Denile\"]={[\"weekStart\"]=1797966000,[\"trader\"]=\"Rubyn Denile\",[\"city\"]=\"Alinor\",[\"zone\"]=\"SUMMERSET\",[\"status\"]=\"vacant\",[\"firstVacantAt\"]=1797966100,[\"lastVacantAt\"]=1797966200,[\"displacedFromTrader\"]=\"OldTrader\",},},},},},}";
         var filePath = tempDir.WriteFile("FissalRelay.lua", minified);
 
-        var (kiosks, known, vacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(filePath);
+        var (kiosks, known, vacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(filePath, TestContext.Current.CancellationToken);
         var k = Assert.Single(kiosks);
         Assert.Equal("Nelvon Galen", k.Trader);
         Assert.Equal("Redfur Trading Post", k.GuildName);
@@ -497,7 +497,7 @@ FissalRelay_SavedVariables = {{
             var deadline = DateTime.UtcNow.AddSeconds(10);
             while (DateTime.UtcNow < deadline)
             {
-                var snap = svc.Jobs.ToArray();
+                var snap = svc.GetJobsSnapshot();
                 if (snap.Length == expectedCount && snap.All(j => j.Status == UploadStatus.Done))
                     return;
                 await Task.Delay(25);

@@ -22,18 +22,8 @@ local ARRIVAL_DIST_M  = 3.5
 FR.wayfinderMode = FR.wayfinderMode or "status"
 FR.zoneNavTarget = FR.zoneNavTarget or nil
 
-local function CleanEsoStr(str)
-    if not str or type(str) ~= "string" then return "" end
-    return str:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function NormKey(str)
-    if not str or type(str) ~= "string" then return "" end
-    local s = CleanEsoStr(str):lower()
-    s = s:gsub("['\226\128\153`%-]", "")
-    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return s
-end
+local CleanEsoStr = FR.CleanEsoStr
+local NormKey = FR.NormKey
 
 local function SanitizeMapPinTooltipName(raw)
     local s = CleanEsoStr(raw or "")
@@ -43,11 +33,7 @@ local function SanitizeMapPinTooltipName(raw)
     return s
 end
 
-local function TruncateLabel(str, maxLen)
-    str = tostring(str or "")
-    if #str <= maxLen then return str end
-    return str:sub(1, math.max(1, maxLen - 2)) .. ".."
-end
+local TruncateLabel = FR.TruncateLabel
 
 local function TitleCaseZone(rawZone)
     local s = tostring(rawZone or ""):lower()
@@ -1706,28 +1692,7 @@ FR.UpdateSpeedrunGPS = FR.UpdateWayfinderGPS
      UNIFIED FISSAL WAYFINDER HUD (Speedrun | Bid Trail | Zone Nav)
 ========================================================================= ]]--
 
-local function StyleWayfinderToggleBtn(self, btn, isOn, onColorRgb)
-    if not btn or not self.UpdateTactileTheme then return end
-    if isOn then
-        self:UpdateTactileTheme(btn, {
-            normalBg = { onColorRgb[1] * 0.16, onColorRgb[2] * 0.16, onColorRgb[3] * 0.16, 0.95 },
-            hoverBg = { onColorRgb[1] * 0.26, onColorRgb[2] * 0.26, onColorRgb[3] * 0.26, 1.0 },
-            normalEdge = { onColorRgb[1], onColorRgb[2], onColorRgb[3], 0.95 },
-            hoverEdge = { math.min(1, onColorRgb[1] + 0.15), math.min(1, onColorRgb[2] + 0.15), math.min(1, onColorRgb[3] + 0.15), 1.0 },
-            normalTextColor = { math.min(1, onColorRgb[1] + 0.25), math.min(1, onColorRgb[2] + 0.25), math.min(1, onColorRgb[3] + 0.25), 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    else
-        self:UpdateTactileTheme(btn, {
-            normalBg = { 0.06, 0.06, 0.09, 0.88 },
-            hoverBg = { 0.11, 0.12, 0.16, 0.95 },
-            normalEdge = { 0.28, 0.28, 0.34, 0.65 },
-            hoverEdge = { 0.55, 0.55, 0.65, 0.90 },
-            normalTextColor = { 0.65, 0.68, 0.72, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    end
-end
+local StyleWayfinderToggleBtn = FR.StyleHudToggleButton
 
 function FR:SetWayfinderMode(mode, forceShow)
     if mode ~= "status" and mode ~= "speedrun" and mode ~= "bidtrail" and mode ~= "zonenav" then

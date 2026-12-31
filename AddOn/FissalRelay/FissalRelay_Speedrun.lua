@@ -314,18 +314,9 @@ FR.STATIC_KIOSK_INTEL = {
     ["Zuugozag"] = { churn = 0.33, vac = 1, pres = 87, tier = "chapter_hub" },
 }
 
-local function CleanEsoStr(str)
-    if not str or type(str) ~= "string" then return "" end
-    return str:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function NormKey(str)
-    if not str or type(str) ~= "string" then return "" end
-    local s = CleanEsoStr(str):lower()
-    s = s:gsub("['\226\128\153`%-]", "")
-    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return s
-end
+local CleanEsoStr = FR.CleanEsoStr
+local NormKey = FR.NormKey
+local TROLL_GUILD_ID = FR.TROLL_GUILD_ID or 536021
 
 FR.ZONE_ESO_ALIASES = {
     ["ALIK'R DESERT"]      = { "Alik'r Desert" },
@@ -1828,7 +1819,7 @@ function FR:CollectSpeedrunData()
             if gLower ~= "" and gLower ~= "available trader kiosk" and gLower ~= "unverified" then
                 curWeekGuildToTrader[gLower] = k.trader
             end
-            if k.guildId and tonumber(k.guildId) > 0 and tonumber(k.guildId) ~= 536021 then
+            if k.guildId and tonumber(k.guildId) > 0 and tonumber(k.guildId) ~= TROLL_GUILD_ID then
                 curWeekGuildIdToTrader[tonumber(k.guildId)] = k.trader
             end
         end
@@ -2950,11 +2941,7 @@ function FR:ComputeSpeedrunBearing(dx, dy, playerHeading)
     return worldAngle, relAngle
 end
 
-local function TruncateGpsLabel(str, maxLen)
-    str = tostring(str or "")
-    if #str <= maxLen then return str end
-    return str:sub(1, math.max(1, maxLen - 2)) .. ".."
-end
+local TruncateGpsLabel = FR.TruncateLabel
 
 function FR:StartSpeedrunGPSLoop()
     self._wayfinderGpsLastState = nil
@@ -2986,28 +2973,7 @@ end
      UNIFIED HUD SPEEDRUN CONTENT RENDERER & LIFECYCLE ADAPTERS
 ========================================================================= ]]--
 
-local function StyleHudToggleButton(self, btn, isOn, onColorRgb)
-    if not btn or not self.UpdateTactileTheme then return end
-    if isOn then
-        self:UpdateTactileTheme(btn, {
-            normalBg = { onColorRgb[1] * 0.16, onColorRgb[2] * 0.16, onColorRgb[3] * 0.16, 0.95 },
-            hoverBg = { onColorRgb[1] * 0.26, onColorRgb[2] * 0.26, onColorRgb[3] * 0.26, 1.0 },
-            normalEdge = { onColorRgb[1], onColorRgb[2], onColorRgb[3], 0.95 },
-            hoverEdge = { math.min(1, onColorRgb[1] + 0.15), math.min(1, onColorRgb[2] + 0.15), math.min(1, onColorRgb[3] + 0.15), 1.0 },
-            normalTextColor = { math.min(1, onColorRgb[1] + 0.25), math.min(1, onColorRgb[2] + 0.25), math.min(1, onColorRgb[3] + 0.25), 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    else
-        self:UpdateTactileTheme(btn, {
-            normalBg = { 0.06, 0.06, 0.09, 0.88 },
-            hoverBg = { 0.11, 0.12, 0.16, 0.95 },
-            normalEdge = { 0.28, 0.28, 0.34, 0.65 },
-            hoverEdge = { 0.55, 0.55, 0.65, 0.90 },
-            normalTextColor = { 0.65, 0.68, 0.72, 1 },
-            hoverTextColor = { 1, 1, 1, 1 },
-        })
-    end
-end
+local StyleHudToggleButton = FR.StyleHudToggleButton
 
 function FR:CreateSpeedrunHUD()
     if self.CreateHUD then

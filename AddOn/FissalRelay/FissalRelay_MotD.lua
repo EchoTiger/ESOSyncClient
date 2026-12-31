@@ -25,16 +25,6 @@ local function GetEsoMotDLimit()
 end
 local MAX_MOTD_CHARS = GetEsoMotDLimit()
 
--- Lightweight fallback only if canonical FR:TruncateUtf8 (defined in FissalRelay.lua) is unavailable
-if not FR.TruncateUtf8 then
-    function FR:TruncateUtf8(str, maxBytes)
-        if not str then return "" end
-        maxBytes = tonumber(maxBytes) or MAX_MOTD_CHARS
-        if #str <= maxBytes then return str end
-        return string.sub(str, 1, maxBytes)
-    end
-end
-
 local function GetGuildKeySafe(guildId)
     if FR.GetGuildKey then
         return FR:GetGuildKey(guildId)
@@ -46,69 +36,11 @@ local function GetGuildKeySafe(guildId)
     return nil
 end
 
-local function IsRaffleGuildSafe(guildKeyOrId)
-    if FR.IsRaffleGuild then
-        return FR:IsRaffleGuild(guildKeyOrId)
-    end
-    local k = guildKeyOrId
-    if type(k) == "number" then
-        k = GetGuildKeySafe(k)
-    end
-    return k == "post" or k == "dealers"
-end
-
-local function GetRaffleSplitsSafe(guildKeyOrId)
-    if FR.GetRaffleSplits then
-        return FR:GetRaffleSplits(guildKeyOrId)
-    end
-    local k = guildKeyOrId
-    if type(k) == "number" then
-        k = GetGuildKeySafe(k)
-    end
-    if k == "post" then
-        return { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
-    elseif k == "dealers" then
-        return { first = 0.25, second = 0.15, third = 0.10, guild = 0.50 }
-    end
-    return nil
-end
-
--- ESO color tags (|cRRGGBB) do NOT nest: each new |c replaces the active color and a single |r resets it.
--- Walk the string sequentially (skipping escaped || pipes) so we emit at most ONE trailing |r.
-local function BalanceColorTags(str)
-    if not str or str == "" then return "" end
-    local inColor = false
-    local i = 1
-    local len = #str
-    while i <= len do
-        if string.sub(str, i, i) == "|" then
-            local nxt = string.sub(str, i + 1, i + 1)
-            if nxt == "|" then
-                i = i + 2
-            elseif (nxt == "c" or nxt == "C") and string.match(string.sub(str, i + 2, i + 7), "^%x%x%x%x%x%x$") then
-                inColor = true
-                i = i + 8
-            elseif nxt == "r" or nxt == "R" then
-                inColor = false
-                i = i + 2
-            else
-                i = i + 1
-            end
-        else
-            i = i + 1
-        end
-    end
-    local trailing = #(string.match(str, "|*$") or "")
-    if trailing % 2 == 1 then
-        str = string.sub(str, 1, -2)
-    end
-    if inColor then
-        str = str .. "|r"
-    end
-    return str
-end
-
-FR.BalanceEsoColorTags = BalanceColorTags
+local IsRaffleGuildSafe = FR.IsRaffleGuildSafe
+local GetRaffleSplitsSafe = FR.GetRaffleSplitsSafe
+local BalanceColorTags = FR.BalanceEsoColorTags
+local SanitizeFiniteNonNeg = FR.SanitizeFiniteNonNeg
+local FormatGoldVal = FR.FormatGold
 
 local function GetRaffleDataForCycle(gKey, cycle)
     if not gKey or not IsRaffleGuildSafe(gKey) or not FR.GetRaffleData then
@@ -529,25 +461,6 @@ function FR:ResolveMotDTokens(rawText, guildId)
 
     -- Kiosk lookup: prefer live GetGuildOwnedKioskInfo(guildId), falling back only to current-week savedVars.kiosks
     local kioskStr = ResolveLiveKioskLocation(guildId, guildName)
-
-    local function FormatGoldVal(n)
-        n = tonumber(n)
-        if not n or n ~= n or n == math.huge or n == -math.huge then
-            n = 0
-        end
-        if ZO_LocalizeDecimalNumber then return ZO_LocalizeDecimalNumber(n) end
-        return tostring(n)
-    end
-    local function SanitizeFiniteNonNeg(raw, maxVal)
-        local n = tonumber(raw)
-        if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
-            return 0
-        end
-        if maxVal and n > maxVal then
-            return maxVal
-        end
-        return n
-    end
 
     local potStr, tixStr, entStr, entriesStr
     local firstStr, secondStr, thirdStr, prizesStr, winnersStr, dateWeekStr, drawingTokenVal

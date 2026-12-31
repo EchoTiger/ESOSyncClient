@@ -111,6 +111,74 @@ var exeSize = (long)exeBytes.Length;
 
 Console.WriteLine($"RedfurSync.exe size: {exeSize}, sha256: {exeHash}");
 
+var privateKeyBytes = Convert.FromBase64String(signingKeyB64.Trim());
+var alg = SignatureAlgorithm.Ed25519;
+using var key = Key.Import(alg, privateKeyBytes, KeyBlobFormat.RawPrivateKey);
+var pubKeyBytes = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+var keyId = UpdateTrustVerifier.ComputeKeyId(pubKeyBytes);
+
+var fileEntries = new List<object>
+{
+    new
+    {
+        path = "RedfurSync.exe",
+        sha256 = exeHash,
+        size = exeSize,
+        url = downloadUrl
+    }
+};
+
+var extraSigsToWrite = new List<(string OutPath, byte[] SigBytes, string Label)>();
+
+void AddOptionalSignedArtifact(string flag, string defaultUrl)
+{
+    var artifactPath = GetArg(args, flag);
+    if (string.IsNullOrWhiteSpace(artifactPath)) return;
+    if (!File.Exists(artifactPath))
+    {
+        Console.Error.WriteLine($"Artifact not found for {flag}: {artifactPath}");
+        Environment.Exit(1);
+    }
+
+    var urlFlag = flag + "-url";
+    var artifactUrl = GetArg(args, urlFlag) ?? defaultUrl;
+    var artifactBytes = File.ReadAllBytes(artifactPath);
+    var artifactHash = Convert.ToHexString(SHA256.HashData(artifactBytes)).ToLowerInvariant();
+    var artifactSize = (long)artifactBytes.Length;
+    var artifactSig = alg.Sign(key, artifactBytes);
+    var artifactSigB64 = Convert.ToBase64String(artifactSig);
+
+    var (sigOk, sigErr) = UpdateTrustVerifier.VerifyRawSignature(
+        artifactBytes,
+        artifactSigB64,
+        extraTrustedKeys: new[] { pubKeyBytes });
+    if (!sigOk)
+    {
+        Console.Error.WriteLine($"Self-verification failed for {artifactPath} (keyId={keyId}): {sigErr}");
+        Environment.Exit(1);
+    }
+
+    var fileName = Path.GetFileName(artifactPath);
+    var sigOutPath = Path.Combine(outDir, fileName + ".sig");
+    extraSigsToWrite.Add((sigOutPath, artifactSig, fileName));
+
+    fileEntries.Add(new
+    {
+        path = fileName,
+        sha256 = artifactHash,
+        size = artifactSize,
+        url = artifactUrl,
+        sigFile = fileName + ".sig",
+        signature = artifactSigB64
+    });
+
+    Console.WriteLine($"Signed {fileName}: size={artifactSize}, sha256={artifactHash}");
+}
+
+AddOptionalSignedArtifact("--addon-zip", "https://redfur.ech-o.net/api/relay/v1/download-addon");
+AddOptionalSignedArtifact("--dep-lam2", "https://redfur.ech-o.net/api/relay/v1/download-dep/lam2");
+AddOptionalSignedArtifact("--dep-libhistoire", "https://redfur.ech-o.net/api/relay/v1/download-dep/libhistoire");
+
 var manifestObj = new Dictionary<string, object?>
 {
     ["schema"] = 1,
@@ -121,16 +189,7 @@ var manifestObj = new Dictionary<string, object?>
     ["issued_at"] = DateTimeOffset.UtcNow.ToString("O"),
     ["expires_at"] = DateTimeOffset.UtcNow.AddDays(expiryDays).ToString("O"),
     ["min_updater_version"] = minUpdaterVersion,
-    ["files"] = new[]
-    {
-        new
-        {
-            path = "RedfurSync.exe",
-            sha256 = exeHash,
-            size = exeSize,
-            url = downloadUrl
-        }
-    },
+    ["files"] = fileEntries,
     ["downloadUrl"] = downloadUrl,
     ["sizeBytes"] = exeSize,
     ["sha256"] = exeHash,
@@ -155,14 +214,13 @@ var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
 var json = JsonSerializer.Serialize(manifestObj, jsonOpts);
 var manifestBytes = Encoding.UTF8.GetBytes(json);
 
-var privateKeyBytes = Convert.FromBase64String(signingKeyB64.Trim());
-var alg = SignatureAlgorithm.Ed25519;
-using var key = Key.Import(alg, privateKeyBytes, KeyBlobFormat.RawPrivateKey);
-var pubKeyBytes = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-var keyId = UpdateTrustVerifier.ComputeKeyId(pubKeyBytes);
 var signature = alg.Sign(key, manifestBytes);
 
-var (ok, parsed, err) = UpdateTrustVerifier.VerifyAndParse(manifestBytes, signature, lastVerifiedSequence: sequence);
+var (ok, parsed, err) = UpdateTrustVerifier.VerifyAndParse(
+    manifestBytes,
+    signature,
+    extraTrustedKeys: new[] { pubKeyBytes },
+    lastVerifiedSequence: sequence);
 if (!ok || parsed == null)
 {
     Console.Error.WriteLine($"Verification failed (signer keyId={keyId}): {err}");
@@ -172,6 +230,11 @@ if (!ok || parsed == null)
 Console.WriteLine($"✓ Cryptographic verification passed! Signer keyId: {keyId}, Version: {parsed.Version}, Sequence: {parsed.Sequence}");
 
 Directory.CreateDirectory(outDir);
+foreach (var (sigOutPath, sigBytes, label) in extraSigsToWrite)
+{
+    File.WriteAllBytes(sigOutPath, sigBytes);
+    Console.WriteLine($"✓ Wrote {sigOutPath} ({sigBytes.Length} bytes) for {label}");
+}
 var outManifestPath = Path.Combine(outDir, "update-manifest.json");
 var outSigPath = Path.Combine(outDir, "update-manifest.sig");
 File.WriteAllBytes(outManifestPath, manifestBytes);

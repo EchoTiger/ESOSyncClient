@@ -358,6 +358,13 @@ namespace RedfurSync
                     pending.Reason = "Crashed during previous update commit";
                     fs.WriteAllText(pendingPath, JsonSerializer.Serialize(pending));
                 }
+                else if (fs.FileExists(healthyPath))
+                {
+                    // New instance already confirmed HEALTHY before old instance finished cleanup;
+                    // remove stale pending.json and HEALTHY sentinel so future boots stay clean.
+                    try { fs.DeleteFile(pendingPath); } catch { }
+                    try { fs.DeleteFile(healthyPath); } catch { }
+                }
             }
             catch (Exception ex)
             {

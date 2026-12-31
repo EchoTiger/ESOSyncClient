@@ -38,7 +38,7 @@ public sealed class UploadCancellationTests
         for (var i = 0; i < 3; i++) inFlight.Add(await requests.NextAsync());
         Assert.Equal(3, requests.Count);
 
-        var parked = watcher.Jobs.Single(job => job.SourcePath == sources[3]);
+        var parked = watcher.GetJobsSnapshot().Single(job => job.SourcePath == sources[3]);
         watcher.CancelJob(parked);
 
         foreach (var request in inFlight)
@@ -85,11 +85,11 @@ public sealed class UploadCancellationTests
 
     private static async Task WaitForJobsAsync(FileWatcherService watcher, Func<IReadOnlyList<UploadJob>, bool> predicate)
     {
-        if (predicate(watcher.Jobs.ToArray())) return;
+        if (predicate(watcher.GetJobsSnapshot())) return;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnChanged()
         {
-            if (predicate(watcher.Jobs.ToArray())) completion.TrySetResult();
+            if (predicate(watcher.GetJobsSnapshot())) completion.TrySetResult();
         }
         watcher.JobsChanged += OnChanged;
         try

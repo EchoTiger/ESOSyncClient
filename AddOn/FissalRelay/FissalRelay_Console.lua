@@ -4,17 +4,18 @@
     Crafted by Echo & Fissal for Fissal Relay and the Redfur Guilds.
 
     Features:
-      • Unified 720x560 administrative bridge housing all staff tools
-      • Draggable obsidian/brass bezel frame with persistent screen coordinates
-      • Multi-Guild switcher tabs (Post, Dealers, Caravan, etc.)
-      • High-signal Navigation Tab Bar:
+      - Unified 960x650 administrative bridge housing all staff tools
+      - Draggable obsidian/brass bezel frame with persistent screen coordinates
+      - Multi-Guild switcher tabs (All Redfur, Post, Dealers, Caravan, etc.)
+      - High-signal Navigation Tab Bar (6 tabs):
           1. Guild Overview & Telemetry
           2. MotD Broadcast Studio
           3. Inactivity & Dues Auditor
           4. Kiosk Recon & Bids Vault
           5. TTC Guild Bumper
-      • Quick action footer with real-time LibHistoire link status & instant synchronization
-      • Keyboard shortcuts (ESC to close) and slash command navigation (/fr, /fissal)
+          6. Auto-Ranks & Auto-Welcome
+      - Quick action footer with real-time LibHistoire link status & instant synchronization
+      - Keyboard shortcuts (ESC to close) and slash command navigation (/fr, /fissal)
 ]]--
 
 FissalRelay = FissalRelay or {}
@@ -32,23 +33,8 @@ FR._nextPopupDrawLevel = 0
      UTILITY & COLOR HELPERS
 ========================================================================= ]]--
 
-local function ColorText(text, hexColor)
-    return string.format("|c%s%s|r", hexColor, tostring(text or ""))
-end
-
-local function FormatGold(amount)
-    amount = tonumber(amount) or 0
-    if ZO_LocalizeDecimalNumber then
-        return ZO_LocalizeDecimalNumber(amount)
-    end
-    local formatted = tostring(amount)
-    while true do
-        local k
-        formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", '%1,%2')
-        if k == 0 then break end
-    end
-    return formatted
-end
+local ColorText = FR.ColorText
+local FormatGold = FR.FormatGold
 
 --[[ =========================================================================
      POPUP Z-ORDER & CLOCKWORK MODAL ENGINE
@@ -326,8 +312,12 @@ local function EnsureEscCloseHook()
                 return true
             end
             if FR.raffleMailWindow and not FR.raffleMailWindow:IsHidden() then
-                FR.raffleMailWindow:SetHidden(true)
-                return true
+                local isDockedOnMail = SCENE_MANAGER and SCENE_MANAGER.IsShowing and SCENE_MANAGER:IsShowing("mailSend")
+                if not isDockedOnMail then
+                    FR.raffleMailWindow:SetHidden(true)
+                    return true
+                end
+                -- When docked on MAIL_SEND_SCENE, let ESC close ESO's Mail scene cleanly in one tap
             end
             if FR.bumperWindow and not FR.bumperWindow:IsHidden() then
                 if FR.isBumping and ZO_Dialogs_IsShowing and ZO_Dialogs_IsShowing("FISSAL_TTC_BUMP_LOCK_DIALOG") then
@@ -356,6 +346,17 @@ local function EnsureEscCloseHook()
                 if FR.auditExclusionsDrawer and not FR.auditExclusionsDrawer:IsHidden() then
                     if FR.CloseAuditExclusionsDrawer then FR:CloseAuditExclusionsDrawer() end
                     return true
+                end
+                if FR.auditBatchProgressPanel and not FR.auditBatchProgressPanel:IsHidden() then
+                    if not FR.isAuditBatchRunning then
+                        if FR.SetAuditBatchPanelVisible then
+                            FR:SetAuditBatchPanelVisible(false)
+                        else
+                            FR.auditBatchProgressPanel:SetHidden(true)
+                        end
+                        return true
+                    end
+                    -- Active kick batch running: do not abort on ESC; let Console close cleanly while batch continues
                 end
                 FR:ToggleConsole(false)
                 return true
@@ -867,7 +868,7 @@ function FR:CreateConsoleUI()
     topDiv:SetHeight(1)
     topDiv:SetColor(0.8, 0.5, 0.1, 0.4)
 
-    -- 8. Guild Switcher Tabs (Row 1 under title: [★ All Redfur] + Guilds 1..5, 8px spacing)
+    -- 8. Guild Switcher Tabs (Row 1 under title: [* All Redfur] + Guilds 1..5, 8px spacing)
     self.guildButtons = {}
     local guildGap = 8
     local allBtnWidth = 128
@@ -1223,6 +1224,8 @@ function FR:BuildOverviewTab(parent)
     syncStateLbl:SetAnchor(TOPLEFT, card2, TOPLEFT, 10, 32)
     syncStateLbl:SetAnchor(TOPRIGHT, card2, TOPRIGHT, -10, 32)
     syncStateLbl:SetFont("ZoFontGame")
+    syncStateLbl:SetMaxLineCount(1)
+    syncStateLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     syncStateLbl:SetText("Histoire Status: Checking...")
     self.overviewSyncStateLbl = syncStateLbl
 
@@ -1230,6 +1233,8 @@ function FR:BuildOverviewTab(parent)
     pendingLbl:SetAnchor(TOPLEFT, card2, TOPLEFT, 10, 56)
     pendingLbl:SetAnchor(TOPRIGHT, card2, TOPRIGHT, -10, 56)
     pendingLbl:SetFont("ZoFontGame")
+    pendingLbl:SetMaxLineCount(1)
+    pendingLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     pendingLbl:SetText("Pending Ingestion: 0 events")
     self.overviewPendingLbl = pendingLbl
 
@@ -1237,6 +1242,8 @@ function FR:BuildOverviewTab(parent)
     speedLbl:SetAnchor(TOPLEFT, card2, TOPLEFT, 10, 80)
     speedLbl:SetAnchor(TOPRIGHT, card2, TOPRIGHT, -10, 80)
     speedLbl:SetFont("ZoFontGameSmall")
+    speedLbl:SetMaxLineCount(1)
+    speedLbl:SetWrapMode(TEXT_WRAP_MODE_ELLIPSIS)
     speedLbl:SetText("Ingestion Speed: 0 events/sec")
     self.overviewSpeedLbl = speedLbl
 
@@ -1504,7 +1511,7 @@ function FR:BuildTTCBumperTab(parent)
     -- Automation Options Section
     local autoBumpBtn = wm:CreateControl("$(parent)_AutoBumpBtn", card, CT_BUTTON)
     autoBumpBtn:SetAnchor(TOPLEFT, card, TOPLEFT, 14, 135)
-    autoBumpBtn:SetDimensions(320, 26)
+    autoBumpBtn:SetDimensions(430, 26)
     autoBumpBtn:SetFont("ZoFontGame")
 
     local function UpdateAutoBumpBtn()
@@ -1531,17 +1538,17 @@ function FR:BuildTTCBumperTab(parent)
 
     local autoReloadBtn = wm:CreateControl("$(parent)_AutoReloadBtn", card, CT_BUTTON)
     autoReloadBtn:SetAnchor(TOPLEFT, card, TOPLEFT, 14, 168)
-    autoReloadBtn:SetDimensions(320, 26)
+    autoReloadBtn:SetDimensions(430, 26)
     autoReloadBtn:SetFont("ZoFontGame")
 
     local waitLHBtn = wm:CreateControl("$(parent)_WaitLHBtn", card, CT_BUTTON)
     waitLHBtn:SetAnchor(TOPLEFT, card, TOPLEFT, 14, 201)
-    waitLHBtn:SetDimensions(320, 26)
+    waitLHBtn:SetDimensions(430, 26)
     waitLHBtn:SetFont("ZoFontGame")
 
     local borderlessBtn = wm:CreateControl("$(parent)_BorderlessBtn", card, CT_BUTTON)
     borderlessBtn:SetAnchor(TOPLEFT, card, TOPLEFT, 14, 234)
-    borderlessBtn:SetDimensions(320, 26)
+    borderlessBtn:SetDimensions(430, 26)
     borderlessBtn:SetFont("ZoFontGame")
 
     local function UpdateAutoReloadBtn()
@@ -1670,7 +1677,7 @@ function FR:SelectConsoleGuild(guildIndex, skipTabRefresh)
     local allBtnWidth = 128
     local tabSlot = math.floor((CONSOLE_WIDTH - 24 - (allBtnWidth + guildGap) + guildGap) / numGuilds)
 
-    -- Style [★ All Redfur] button (slot 0)
+    -- Style [* All Redfur] button (slot 0)
     local allBtn = self.guildButtons and self.guildButtons[0]
     if allBtn then
         allBtn:ClearAnchors()
@@ -1819,17 +1826,23 @@ local function ResolveOverviewGuildKiosk(self, guildId, guildName, curWeekStart)
         if res and res.matchedDirectory then
             return res.trader, res.city
         end
-        local tPart, cPart = owned:match("^(.-)%s+in%s+(.+)$")
+        local tPart, cPart = FR.ParseKioskLocation(owned)
         return tPart or owned, cPart or "Tamriel"
     end
     if self.savedVars and self.savedVars.kiosks then
+        local bestTrader, bestLoc, bestTs = nil, nil, -1
         for trader, data in pairs(self.savedVars.kiosks) do
-            if data and (data.guildId == guildId or data.guildName == guildName)
-                and (tonumber(data.timestamp) or 0) >= (curWeekStart or 0)
-            then
-                local loc = (data.city and data.city ~= "") and data.city or (data.zone or "Tamriel")
-                return data.trader or trader, loc
+            if data and not data.isOpen and (data.guildId == guildId or data.guildName == guildName) then
+                local ts = tonumber(data.timestamp) or 0
+                if ts >= (curWeekStart or 0) and ts > bestTs then
+                    bestTs = ts
+                    bestTrader = data.trader or trader
+                    bestLoc = (data.city and data.city ~= "") and data.city or (data.zone or "Tamriel")
+                end
             end
+        end
+        if bestTrader then
+            return bestTrader, bestLoc
         end
     end
     return nil, nil

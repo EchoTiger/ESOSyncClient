@@ -42,6 +42,16 @@ namespace RedfurSync
         public bool WasKiosk { get; set; }
     }
 
+    public sealed class FissalSyncMetadata
+    {
+        public IReadOnlyList<KioskObservation> Kiosks { get; init; } = Array.Empty<KioskObservation>();
+        public IReadOnlyDictionary<int, string> KnownGuilds { get; init; } = new Dictionary<int, string>();
+        public IReadOnlyList<PostFlipVacancyRecord> PostFlipVacancies { get; init; } = Array.Empty<PostFlipVacancyRecord>();
+        public IReadOnlyList<string> SaleIds { get; init; } = Array.Empty<string>();
+        public bool HasStaffContent { get; init; }
+        public string StaffDigest { get; init; } = string.Empty;
+    }
+
     public static class FissalRelayScanner
     {
         private static readonly Dictionary<int, string> CanonicalGuildNames = new()
@@ -125,6 +135,12 @@ namespace RedfurSync
 
             while (tok.CurrentKind != LuaTokenKind.Eof)
             {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    pathStack.Push(string.Empty);
+                    tok.NextToken();
+                    continue;
+                }
                 if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
                     if (pathStack.Count > 0) pathStack.Pop();
@@ -256,6 +272,12 @@ namespace RedfurSync
 
             while (tok.CurrentKind != LuaTokenKind.Eof)
             {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    pathStack.Push(string.Empty);
+                    tok.NextToken();
+                    continue;
+                }
                 if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
                     if (pathStack.Count > 0) pathStack.Pop();
@@ -274,14 +296,14 @@ namespace RedfurSync
                                 tok.NextToken();
                                 continue;
                             }
-                            if (string.Equals(key, "knownTradingGuilds", StringComparison.Ordinal))
+                            if (string.Equals(key, "knownTradingGuilds", StringComparison.Ordinal) && !IsInsideMetadataParent(pathStack))
                             {
                                 HarvestKnownTradingGuilds(tok, guildNamesById);
                                 tok.NextToken();
                                 continue;
                             }
-                            if (string.Equals(key, "categorySync", StringComparison.Ordinal) ||
-                                string.Equals(key, "rosterSnapshots", StringComparison.Ordinal))
+                            if ((string.Equals(key, "categorySync", StringComparison.Ordinal) ||
+                                string.Equals(key, "rosterSnapshots", StringComparison.Ordinal)) && !IsInsideMetadataParent(pathStack))
                             {
                                 HarvestGuildNamesFromGuildMap(tok, guildNamesById);
                                 tok.NextToken();
@@ -524,6 +546,118 @@ namespace RedfurSync
         }
 
         /// <summary>
+        /// Reads kiosks, known trading guilds, post-flip vacancies, sale IDs, and the deterministic
+        /// non-sales sync digest in a single streaming pass over <paramref name="filePath"/>.
+        /// </summary>
+        public static FissalSyncMetadata ScanSyncMetadata(
+            string filePath,
+            int maxSaleIds = 500_000,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!File.Exists(filePath))
+                return new FissalSyncMetadata();
+
+            var byTrader = new Dictionary<string, KioskObservation>(StringComparer.OrdinalIgnoreCase);
+            var byVacancyKey = new Dictionary<string, PostFlipVacancyRecord>(StringComparer.OrdinalIgnoreCase);
+            var guilds = new Dictionary<int, string>();
+            var saleIds = new HashSet<string>(StringComparer.Ordinal);
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var pathStack = new Stack<string>();
+            var hasherBuf = new StringBuilder(256);
+            bool hasStaffContent = false;
+
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
+            tok.NextToken();
+
+            while (tok.CurrentKind != LuaTokenKind.Eof)
+            {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    pathStack.Push(string.Empty);
+                    tok.NextToken();
+                    continue;
+                }
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                {
+                    if (pathStack.Count > 0) pathStack.Pop();
+                    tok.NextToken();
+                    continue;
+                }
+                if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
+                {
+                    if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
+                    {
+                        if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
+                        {
+                            if (string.Equals(key, "kiosks", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
+                            {
+                                LuaStreamingReader.ParseKiosksTable(tok, fields, byTrader);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (string.Equals(key, "postFlipVacancies", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
+                            {
+                                LuaStreamingReader.ParseVacanciesTable(tok, fields, byVacancyKey);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (string.Equals(key, "knownTradingGuilds", StringComparison.OrdinalIgnoreCase) && !IsInsideMetadataParent(pathStack))
+                            {
+                                LuaStreamingReader.ParseKnownGuildsTable(tok, guilds);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (string.Equals(key, "sales", StringComparison.Ordinal) && !IsInsideMetadataParent(pathStack))
+                            {
+                                ReadSaleIdsFromSalesTable(tok, saleIds, maxSaleIds, cancellationToken);
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (NonSalesSyncSections.Contains(key) && !IsInsideMetadataParent(pathStack))
+                            {
+                                bool isCategorySync = string.Equals(key, "categorySync", StringComparison.Ordinal);
+                                AppendUtf8(hasher, $"\n##{key}\n");
+                                if (HashTableCanonical(tok, hasher, hasherBuf, isCategorySync, cancellationToken))
+                                {
+                                    hasStaffContent = true;
+                                }
+                                tok.NextToken();
+                                continue;
+                            }
+                            if (SkippedDigestSections.Contains(key))
+                            {
+                                tok.SkipTableBody();
+                                tok.NextToken();
+                                continue;
+                            }
+                            pathStack.Push(key);
+                            tok.NextToken();
+                            continue;
+                        }
+                        tok.SkipValue();
+                    }
+                }
+                tok.NextToken();
+            }
+
+            string digest = hasStaffContent
+                ? Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant()
+                : string.Empty;
+
+            return new FissalSyncMetadata
+            {
+                Kiosks = new List<KioskObservation>(byTrader.Values),
+                KnownGuilds = guilds,
+                PostFlipVacancies = new List<PostFlipVacancyRecord>(byVacancyKey.Values),
+                SaleIds = new List<string>(saleIds),
+                HasStaffContent = hasStaffContent,
+                StaffDigest = digest,
+            };
+        }
+
+        /// <summary>
         /// Computes a deterministic SHA-256 digest of server-ingested non-sales/non-kiosk sections
         /// (bankDeposits, bids, bidRefunds, rosterSnapshots, rosterEvents, memberJoinDates,
         /// bidTemplates, bidTemplateDeleted, autoRanks, autoWelcome, categorySync, navCorridors,
@@ -539,24 +673,31 @@ namespace RedfurSync
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var tok = new LuaSavedVarsTokenizer(filePath, cancellationToken);
             var hasherBuf = new StringBuilder(256);
+            var pathStack = new Stack<string>();
             bool hasContent = false;
             tok.NextToken();
 
             while (tok.CurrentKind != LuaTokenKind.Eof)
             {
+                if (tok.CurrentKind == LuaTokenKind.LeftBrace)
+                {
+                    pathStack.Push(string.Empty);
+                    tok.NextToken();
+                    continue;
+                }
+                if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                {
+                    if (pathStack.Count > 0) pathStack.Pop();
+                    tok.NextToken();
+                    continue;
+                }
                 if (tok.CurrentKind == LuaTokenKind.LeftBracket || tok.CurrentKind == LuaTokenKind.Identifier)
                 {
                     if (tok.TryReadEntryKeyAndEquals(out var key, out var isNumKey))
                     {
                         if (!isNumKey && tok.CurrentKind == LuaTokenKind.LeftBrace)
                         {
-                            if (SkippedDigestSections.Contains(key))
-                            {
-                                tok.SkipTableBody();
-                                tok.NextToken();
-                                continue;
-                            }
-                            if (NonSalesSyncSections.Contains(key))
+                            if (NonSalesSyncSections.Contains(key) && !IsInsideMetadataParent(pathStack))
                             {
                                 bool isCategorySync = string.Equals(key, "categorySync", StringComparison.Ordinal);
                                 AppendUtf8(hasher, $"\n##{key}\n");
@@ -567,7 +708,14 @@ namespace RedfurSync
                                 tok.NextToken();
                                 continue;
                             }
-                            // Continue recursing into account wrapper tables
+                            if (SkippedDigestSections.Contains(key))
+                            {
+                                tok.SkipTableBody();
+                                tok.NextToken();
+                                continue;
+                            }
+                            pathStack.Push(key);
+                            tok.NextToken();
                             continue;
                         }
                         tok.SkipValue();
@@ -597,7 +745,8 @@ namespace RedfurSync
                 if (tok.CurrentKind == LuaTokenKind.RightBrace)
                 {
                     depth--;
-                    if (depth > 0) AppendUtf8(hasher, "}");
+                    if (depth == 0) break; // Leave CurrentKind on matching RightBrace for caller
+                    AppendUtf8(hasher, "}");
                     tok.NextToken();
                     continue;
                 }
@@ -613,6 +762,14 @@ namespace RedfurSync
                         if (!isNum && string.Equals(k, "updatedAt", StringComparison.Ordinal) &&
                             tok.CurrentKind != LuaTokenKind.LeftBrace)
                         {
+                            if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                            {
+                                depth--;
+                                if (depth == 0) break;
+                                AppendUtf8(hasher, "}");
+                                tok.NextToken();
+                                continue;
+                            }
                             tok.SkipValue();
                             tok.NextToken();
                             continue;
@@ -625,6 +782,12 @@ namespace RedfurSync
                         {
                             AppendUtf8(hasher, "{");
                             depth++;
+                        }
+                        else if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                        {
+                            depth--;
+                            if (depth == 0) break;
+                            AppendUtf8(hasher, "}");
                         }
                         else
                         {
@@ -640,6 +803,12 @@ namespace RedfurSync
                     anyEntry = true;
                     depth++;
                     AppendUtf8(hasher, "{");
+                }
+                else if (tok.CurrentKind == LuaTokenKind.RightBrace)
+                {
+                    depth--;
+                    if (depth == 0) break;
+                    AppendUtf8(hasher, "}");
                 }
                 else
                 {

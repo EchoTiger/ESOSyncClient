@@ -19,9 +19,7 @@
 FissalRelay = FissalRelay or {}
 local FR = FissalRelay
 
-local function ColorText(text, hexColor)
-    return string.format("|c%s%s|r", hexColor, tostring(text or ""))
-end
+local ColorText = FR.ColorText
 
 FR.auditFilterDays = 14
 FR.auditStatusFilter = "all"
@@ -37,13 +35,7 @@ FR._auditDetailedSalesCache = FR._auditDetailedSalesCache or {}
 FR._auditScans = FR._auditScans or {}
 
 local function StripNoteColorCodes(note)
-    if not note or note == "" then return "" end
-    local s = string.lower(tostring(note))
-    s = string.gsub(s, "|c%x%x%x%x%x%x", "")
-    s = string.gsub(s, "|r", "")
-    s = string.gsub(s, "|t[%d%.%%]+:[%d%.%%]+:[^|]-|t", " ")
-    s = string.gsub(s, "|h%d+:[^|]-|h([^|]*)|h", "%1")
-    return s
+    return string.lower(FR.StripColorCodes(note, " "))
 end
 
 local function IsAuditPermNote(note)
@@ -2409,16 +2401,36 @@ local FRAME_BUDGET_MS = 2.0
 local MAX_PER_TICK    = 2000
 
 function FR:CancelAuditRebuild(domain)
+    local domains = self.savedVars and self.savedVars.audit and self.savedVars.audit.domains
     if domain then
+        local a = domains and domains[domain]
+        if a and a.scan ~= nil then
+            a.scan = nil
+        end
         EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. tostring(domain))
+        local wasActive = (self._auditScans and self._auditScans[domain] ~= nil) or false
         if self._auditScans then
             self._auditScans[domain] = nil
         end
+        if wasActive and a then
+            a.valid = false
+            a.generation = (a.generation or 0) + 1
+        end
+        return wasActive
     else
+        local anyActive = false
         for d in pairs(self._auditScans or {}) do
             EVENT_MANAGER:UnregisterForUpdate("FissalAuditRebuild_" .. tostring(d))
+            local a = domains and domains[d]
+            if a then
+                a.scan = nil
+                a.valid = false
+                a.generation = (a.generation or 0) + 1
+            end
+            anyActive = true
         end
         self._auditScans = {}
+        return anyActive
     end
 end
 
@@ -2495,13 +2507,7 @@ function FR:RebuildTick(domain)
             s.iter = k
             return
         end
-        local okNext
-        okNext, k, v = pcall(next, records, k)
-        if not okNext then
-            EVENT_MANAGER:UnregisterForUpdate(updateEventName)
-            self._auditScans[domain] = nil
-            return self:BeginRebuild(domain)
-        end
+        k, v = next(records, k)
     end
 
     -- Scan complete

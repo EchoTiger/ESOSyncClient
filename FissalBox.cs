@@ -58,7 +58,7 @@ namespace RedfurSync
             StartPosition   = FormStartPosition.CenterScreen;
             KeyPreview      = true;
 
-            var _h = Handle; // Force handle creation
+            CreateHandle();
             _scale   = GetScale(Handle);
             _pad     = S(BasePad);
             _headerH = S(BaseHeaderH);
@@ -67,7 +67,7 @@ namespace RedfurSync
 
             // ── Dynamically measure the height of the text ──
             using var g = Graphics.FromHwnd(IntPtr.Zero);
-            using var f = Body(11f, _scale); // The font used for the message
+            var f = Body(11f, _scale); // Pooled font used for the message
             
             int boxX = _pad;
             int boxY = _headerH + S(15);
@@ -95,7 +95,7 @@ namespace RedfurSync
                     ReadOnly = true,
                     ScrollBars = ScrollBars.Vertical,
                     BorderStyle = BorderStyle.None,
-                    BackColor = Color.FromArgb(8, 8, 10),
+                    BackColor = CScreenBg,
                     ForeColor = CText,
                     Font = Body(10.5f, _scale),
                     Text = _message.Replace("\r\n", "\n").Replace("\n", Environment.NewLine),
@@ -210,12 +210,12 @@ namespace RedfurSync
             // Header
             using var hg = new LinearGradientBrush(
                 new Point(0, 0), new Point(0, _headerH),
-                Color.FromArgb(44, 34, 17), Color.FromArgb(20, 15, 8));
+                CHeaderTop, CHeaderBottom);
             g.FillRectangle(hg, 0, 0, Width, _headerH);
             DrawDivider(g, S(10), Width - S(10), _headerH - 1, CGoldDim, CGoldMid);
 
             // ── The Hazy, Glowing Title ──
-            using var tf = Title(12f, _scale, FontStyle.Bold);
+            var tf = Title(12f, _scale, FontStyle.Bold);
             string titleText = $"> {_title.ToUpper()}";
             
             using var glowBrush = new SolidBrush(Color.FromArgb(60, CGoldMid));
@@ -235,7 +235,7 @@ namespace RedfurSync
             g.DrawString(titleText, tf, titleBrush, new PointF(tx, ty));
 
             // ── The CRT Screen Body ──
-            using var crtBg = new SolidBrush(Color.FromArgb(8, 8, 10)); // Deep screen void
+            using var crtBg = new SolidBrush(CScreenBg);
             g.FillRectangle(crtBg, _crtRect.X, _crtRect.Y, _crtRect.Width, _crtRect.Height);
 
             using var crtBorder = new Pen(Color.FromArgb(40, CGoldDim), S(1));
@@ -251,7 +251,7 @@ namespace RedfurSync
             // ── Message Text ──
             if (!_useScrollBox)
             {
-                using var ff = Body(11f, _scale);
+                var ff = Body(11f, _scale);
                 using var textBrush = new SolidBrush(CText);
                 var textRenderRect = new RectangleF(_crtRect.X + S(12), _crtRect.Y + S(12), _crtRect.Width - S(24), _crtRect.Height - S(24));
                 g.DrawString(_message, ff, textBrush, textRenderRect);

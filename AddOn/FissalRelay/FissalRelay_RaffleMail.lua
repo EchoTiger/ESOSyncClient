@@ -60,32 +60,9 @@ local DEFAULT_RAFFLE_CACHE = {
 FR.DEFAULT_RAFFLE_CACHE = DEFAULT_RAFFLE_CACHE
 FR.currentRaffleWeekIdxByGuild = FR.currentRaffleWeekIdxByGuild or {}
 
-local function IsRaffleGuildSafe(guildKeyOrId)
-    if FR.IsRaffleGuild then
-        return FR:IsRaffleGuild(guildKeyOrId)
-    end
-    local k = guildKeyOrId
-    if type(k) == "number" and FR.GetGuildKey then
-        k = FR:GetGuildKey(k)
-    end
-    return k == "post" or k == "dealers"
-end
-
-local function GetRaffleSplitsSafe(guildKeyOrId)
-    if FR.GetRaffleSplits then
-        return FR:GetRaffleSplits(guildKeyOrId)
-    end
-    local k = guildKeyOrId
-    if type(k) == "number" and FR.GetGuildKey then
-        k = FR:GetGuildKey(k)
-    end
-    if k == "post" then
-        return { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
-    elseif k == "dealers" then
-        return { first = 0.25, second = 0.15, third = 0.10, guild = 0.50 }
-    end
-    return nil
-end
+local IsRaffleGuildSafe = FR.IsRaffleGuildSafe
+local GetRaffleSplitsSafe = FR.GetRaffleSplitsSafe
+local SanitizeFiniteNonNeg = FR.SanitizeFiniteNonNeg
 
 local function ResolveGuildLabel(guildKey)
     if guildKey == "post" then return "Redfur Trading Post" end
@@ -186,17 +163,6 @@ function FR:GetRaffleWeeks(guildKey)
         local weeks = {}
         local seenKeys = {}
         local splits = GetRaffleSplitsSafe(guildKey) or { first = 0.30, second = 0.20, third = 0.10, guild = 0.40 }
-
-        local function SanitizeFiniteNonNeg(raw, maxVal)
-            local n = tonumber(raw)
-            if not n or n ~= n or n == math.huge or n == -math.huge or n < 0 then
-                return 0
-            end
-            if maxVal and n > maxVal then
-                return maxVal
-            end
-            return n
-        end
 
         local function ResolveEntrantCount(tbl)
             if not tbl then return 0 end
@@ -525,38 +491,8 @@ function FR:PushRaffleToMotD(guildKey, skipConfirm, verifiedResolved)
         end
         resolved = resVal
 
-        -- Auto-balance non-nested ESO color tags (at most 1 trailing |r)
-        if self.BalanceEsoColorTags then
-            resolved = self.BalanceEsoColorTags(resolved)
-        else
-            local inColor = false
-            local i, len = 1, #resolved
-            while i <= len do
-                if string.sub(resolved, i, i) == "|" then
-                    local nxt = string.sub(resolved, i + 1, i + 1)
-                    if nxt == "|" then
-                        i = i + 2
-                    elseif (nxt == "c" or nxt == "C") and string.match(string.sub(resolved, i + 2, i + 7), "^%x%x%x%x%x%x$") then
-                        inColor = true
-                        i = i + 8
-                    elseif nxt == "r" or nxt == "R" then
-                        inColor = false
-                        i = i + 2
-                    else
-                        i = i + 1
-                    end
-                else
-                    i = i + 1
-                end
-            end
-            local trailing = #(string.match(resolved, "|*$") or "")
-            if trailing % 2 == 1 then
-                resolved = string.sub(resolved, 1, -2)
-            end
-            if inColor then
-                resolved = resolved .. "|r"
-            end
-        end
+        -- Auto-balance non-nested ESO color tags via canonical FissalRelay_Util.lua helper
+        resolved = FR.BalanceEsoColorTags(resolved)
     end
 
     local charCount = (zo_strlen and zo_strlen(resolved))
@@ -844,7 +780,7 @@ function FR:BuildMailBody(winner, guildLabel, placeIndex)
         "|t22:22:/esoui/art/currency/currency_eventticket.dds|t |cF2F6F8Weekly Raffle Winner|r\n" ..
         "|cB7C1C9%s|r\n\n" ..
         "|t22:22:/esoui/art/currency/currency_gold.dds|t |cF2F6F8Winner & Payout|r\n" ..
-        "|cB7C1C9Fissal gives a pleased chirr, %s - your ticket landed |cFF7A2E%s|r.|r\n" ..
+        "|cB7C1C9Fissal gives a pleased chirr, %s - your ticket landed|r |cFF7A2E%s|r|cB7C1C9.|r\n" ..
         "|cB7C1C9Prize:|r |cFF7A2E%sg|r  |cB7C1C9Ticket:|r |c58E08A#%s|r%s\n\n" ..
         "|cB7C1C9Fissal says: the ledger smiled on you this week.|r\n" ..
         "|cB7C1C9Results:|r https://redfur.ech-o.net\n\n" ..
@@ -1065,8 +1001,8 @@ function FR:AutoFillRaffleMail(guildKey, winner, weekData, _retryCount)
         ))
     end
 
-    if self.savedVars and self.savedVars.settings and self.savedVars.settings.raffleMail and self.savedVars.settings.raffleMail.soundEffects then
-        if self.PlayFissalSound then self:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED) end
+    if self.PlayFissalSound then
+        self:PlayFissalSound(SOUNDS and SOUNDS.LOCKPICKING_UNLOCKED)
     end
 
     self.PrintChat(string.format(
@@ -1222,7 +1158,7 @@ function FR:StageInactivityWarning(memberName, guildName, daysOffline)
         local body = string.format(
             "|cF2F6F8Greetings %s,|r\n\n" ..
             "|cB7C1C9This is a friendly check-in from the staff of %s!|r\n" ..
-            "|cB7C1C9We noticed you haven't been online in |cFF7A2E%d days|r.|r\n\n" ..
+            "|cB7C1C9We noticed you haven't been online in|r |cFF7A2E%d days|r|cB7C1C9.|r\n\n" ..
             "|cB7C1C9If you're taking a temporary break or need an LOA, please send a quick reply to let an officer know so we can safeguard your guild membership.|r\n\n" ..
             "|cFF521FRedfur|r |cB7C1C9wishes you safe travels!|r",
             memberName, guildName, daysOffline

@@ -40,7 +40,7 @@ FissalRelay_SavedVariables = {
 }
 ";
         var filePath = tempDir.WriteFile("FissalRelay.lua", sampleLua);
-        var kiosks = KioskReconScanner.ReadKiosks(filePath);
+        var kiosks = KioskReconScanner.ReadKiosks(filePath, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, kiosks.Count);
         var k1 = kiosks.Find(k => k.Trader == "Shuzug");
@@ -107,8 +107,8 @@ FissalRelay_SavedVariables =
 }
 ";
         var filePath = tempDir.WriteFile("FissalRelay.lua", sampleLua);
-        var kiosks = KioskReconScanner.ReadKiosks(filePath);
-        var knownGuilds = KioskReconScanner.ReadKnownTradingGuilds(filePath);
+        var kiosks = KioskReconScanner.ReadKiosks(filePath, TestContext.Current.CancellationToken);
+        var knownGuilds = KioskReconScanner.ReadKnownTradingGuilds(filePath, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, kiosks.Count);
         var k1 = kiosks.Find(k => k.Trader == "Shakh");
@@ -153,7 +153,7 @@ FissalRelay_SavedVariables = {
 }
 ";
         var filePath = tempDir.WriteFile("FissalRelay.lua", sampleLua);
-        var kiosks = KioskReconScanner.ReadKiosks(filePath);
+        var kiosks = KioskReconScanner.ReadKiosks(filePath, TestContext.Current.CancellationToken);
 
         Assert.Single(kiosks);
         var k = kiosks[0];
@@ -241,7 +241,7 @@ FissalRelay_SavedVariables = {
     }
 }";
         var forwardPath = tempDir.WriteFile("forward.lua", forwardLua);
-        var (kiosks1, guilds1) = KioskReconScanner.ReadKiosksAndKnownGuilds(forwardPath);
+        var (kiosks1, guilds1) = KioskReconScanner.ReadKiosksAndKnownGuilds(forwardPath, TestContext.Current.CancellationToken);
 
         Assert.Single(kiosks1);
         Assert.Equal("Shuzug", kiosks1[0].Trader);
@@ -268,7 +268,7 @@ FissalRelay_SavedVariables = {
     }
 }";
         var reversePath = tempDir.WriteFile("reverse.lua", reverseLua);
-        var (kiosks2, guilds2) = KioskReconScanner.ReadKiosksAndKnownGuilds(reversePath);
+        var (kiosks2, guilds2) = KioskReconScanner.ReadKiosksAndKnownGuilds(reversePath, TestContext.Current.CancellationToken);
 
         Assert.Single(kiosks2);
         Assert.Equal("Lhotahir", kiosks2[0].Trader);
@@ -327,7 +327,7 @@ FissalRelay_SavedVariables = {
     }
 }";
         var filePath = tempDir.WriteFile("vacancies.lua", sampleLua);
-        var (kiosks, guilds, vacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(filePath);
+        var (kiosks, guilds, vacancies) = KioskReconScanner.ReadKiosksKnownGuildsAndVacancies(filePath, TestContext.Current.CancellationToken);
 
         Assert.Single(kiosks);
         Assert.Equal("Qanliz", kiosks[0].Trader);

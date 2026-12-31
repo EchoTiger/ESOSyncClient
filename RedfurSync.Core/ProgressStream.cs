@@ -80,11 +80,32 @@ namespace RedfurSync
         public override long Position
         {
             get => _inner.Position;
-            set => _inner.Position = value;
+            set
+            {
+                _inner.Position = value;
+                SyncReadCounterToPosition(_inner.Position);
+            }
         }
 
         public override void Flush() => _inner.Flush();
-        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            long pos = _inner.Seek(offset, origin);
+            SyncReadCounterToPosition(pos);
+            return pos;
+        }
+
+        private void SyncReadCounterToPosition(long pos)
+        {
+            _bytesRead = Math.Max(0, pos);
+            _bytesSinceLastReport = 0;
+            _sw.Restart();
+            if (_totalLength > 0)
+            {
+                _onProgress(Math.Clamp((float)_bytesRead / _totalLength, 0f, 1f));
+            }
+        }
         public override void SetLength(long value) => _inner.SetLength(value);
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 

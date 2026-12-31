@@ -985,12 +985,8 @@ FR.KIOSK_DIRECTORY_COUNT = (NonContiguousCount and NonContiguousCount(FR.KIOSK_D
      CANONICAL KIOSK RESOLUTION & BANKER QUARANTINE
 ========================================================================= ]]--
 
-local function CleanEsoString(str)
-    if not str or type(str) ~= "string" then return "" end
-    -- Strip ESO gender/grammar control codes (^M, ^F, ^n, etc.) and trim
-    local cleaned = str:gsub("%^[A-Za-z]+", ""):gsub("^%s+", ""):gsub("%s+$", "")
-    return cleaned
-end
+local CleanEsoString = FR.CleanEsoStr
+local TROLL_GUILD_ID = FR.TROLL_GUILD_ID or 536021
 
 function FR:ResolveCanonicalKiosk(rawTrader, rawCity, rawZone)
     local cleanTrader = CleanEsoString(rawTrader)
@@ -1006,15 +1002,12 @@ function FR:ResolveCanonicalKiosk(rawTrader, rawCity, rawZone)
         parsedCity = ""
     end
 
-    -- Split "<Trader> in <City>" (EN/DE) or "<Trader> à <City>" (FR)
-    local tPart, cPart = string.match(cleanTrader, "^(.-)%s+in%s+(.+)$")
-    if not tPart then
-        tPart, cPart = string.match(cleanTrader, "^(.-)%s+\195\160%s+(.+)$")
-    end
+    -- Split "<Trader> in <City>", "<Trader> on <Island>", or French "<Trader> a-grave <City>" via canonical helper
+    local tPart, cPart = FR.ParseKioskLocation(cleanTrader)
     if tPart and tPart ~= "" then
-        cleanTrader = CleanEsoString(tPart)
-        if parsedCity == "" and cPart then
-            parsedCity = CleanEsoString(cPart)
+        cleanTrader = tPart
+        if parsedCity == "" and cPart and cPart ~= "" then
+            parsedCity = cPart
         end
     end
 
@@ -1050,8 +1043,8 @@ function FR:ResolveCanonicalKiosk(rawTrader, rawCity, rawZone)
         }
     end
 
-    -- 3. Unambiguous Prefix / First-Name match in 291 Directory (e.g. "Muz-Shah" -> "Muz-Shah the Broker")
-    if #lowerTrader >= 4 and self.KIOSK_DIRECTORY then
+    -- 3. Unambiguous Prefix / First-Name match in 291 Directory (threshold >= 3 to match FR.KioskNamesMatch)
+    if #lowerTrader >= 3 and self.KIOSK_DIRECTORY then
         local prefixHit = nil
         local prefixCount = 0
         for _, entry in pairs(self.KIOSK_DIRECTORY) do
@@ -1126,7 +1119,7 @@ function FR:LookupPriorWeekHolderForTrader(canonicalTrader, curWeekStart)
     local rIntel = (self.KioskResetIntel and self.KioskResetIntel[canonicalTrader]) or nil
     if rIntel and type(rIntel.pg) == "string" and rIntel.pg ~= "" then
         local pgLower = string.lower(rIntel.pg)
-        if pgLower ~= "vacant" and pgLower ~= "none" and pgLower ~= "available trader kiosk" and tonumber(rIntel.pgId) ~= 536021 then
+        if pgLower ~= "vacant" and pgLower ~= "none" and pgLower ~= "available trader kiosk" and tonumber(rIntel.pgId) ~= TROLL_GUILD_ID then
             return rIntel.pg, tonumber(rIntel.pgId) or 0
         end
     end
@@ -1135,7 +1128,7 @@ function FR:LookupPriorWeekHolderForTrader(canonicalTrader, curWeekStart)
         local ts = tonumber(obs.timestamp) or 0
         if curWeekStart > 0 and ts > 0 and ts < curWeekStart and ts >= (curWeekStart - 10 * 86400) then
             local gLower = string.lower(obs.guildName or "")
-            if gLower ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and tonumber(obs.guildId) ~= 536021 then
+            if gLower ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and tonumber(obs.guildId) ~= TROLL_GUILD_ID then
                 return obs.guildName, tonumber(obs.guildId) or 0
             end
         end
@@ -1228,7 +1221,7 @@ function FR:RecordPostFlipVacancyClaimed(resolved, guildId, guildName, obsTs, so
     if not resolved or not resolved.trader then return nil, false end
     local cleanName = CleanEsoString(guildName or "")
     local numId = tonumber(guildId) or 0
-    if cleanName == "" or string.lower(cleanName) == "vacant" or string.lower(cleanName) == "available trader kiosk" or numId == 536021 then
+    if cleanName == "" or string.lower(cleanName) == "vacant" or string.lower(cleanName) == "available trader kiosk" or numId == TROLL_GUILD_ID then
         return nil, false
     end
 
@@ -1312,7 +1305,7 @@ function FR:GetCurrentWeekVacancySummary()
                 local gName = CleanEsoString(liveObs.guildName or "")
                 local gLower = string.lower(gName)
                 local gId = tonumber(liveObs.guildId) or 0
-                if gName ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and gId ~= 536021 then
+                if gName ~= "" and gLower ~= "vacant" and gLower ~= "none" and gLower ~= "available trader kiosk" and gId ~= TROLL_GUILD_ID then
                     local dir = (self.KIOSK_DIRECTORY and self.KIOSK_DIRECTORY[rec.trader]) or {}
                     self:RecordPostFlipVacancyClaimed(
                         { trader = rec.trader, city = rec.city or dir.city, zone = rec.zone or dir.zone, isOutlaw = rec.isOutlaw },
@@ -1434,7 +1427,7 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
     local guildName = self:NormalizeKioskGuildName(rawGuildName, guildId, sourceTag)
     local cleanGuildId = (guildName == "Vacant") and 0 or (tonumber(guildId) or 0)
     if cleanGuildId == 0 and string.lower(guildName) == "available trader kiosk" then
-        cleanGuildId = 536021
+        cleanGuildId = TROLL_GUILD_ID
     end
 
     -- Update KnownTradingGuilds registry whenever a valid guildId is observed
@@ -1542,7 +1535,7 @@ function FR:RecordCanonicalKiosk(rawTrader, guildId, rawGuildName, sourceTag, xC
 
         if guildName ~= "Vacant"
             and guildName ~= "Available Trader Kiosk"
-            and cleanGuildId ~= 536021
+            and cleanGuildId ~= TROLL_GUILD_ID
         then
             local prevTrader = self._weekGuildToTrader[guildName]
             if prevTrader and prevTrader ~= resolved.trader then
@@ -3242,7 +3235,7 @@ function FR:InitializeKioskReconEngine()
             elseif obs.guildName == "Vacant" and (obs.source == "Guild Finder Sweep" or obs.source == "Guild ID Probe") then
                 -- Repair guild 536021 ("Available Trader Kiosk") previously misflagged as Vacant during sweep
                 local gNum = tonumber(obs.guildId)
-                obs.guildId = (gNum and gNum == gNum and gNum > 0 and gNum < math.huge) and math.floor(gNum) or 536021
+                obs.guildId = (gNum and gNum == gNum and gNum > 0 and gNum < math.huge) and math.floor(gNum) or TROLL_GUILD_ID
                 obs.guildName = self:NormalizeKioskGuildName(obs.guildName, obs.guildId, obs.source)
             elseif k ~= resolved.trader or obs.zone == "Owned Guild Stall" or obs.city == "Guild Ledger" or obs.city ~= resolved.city then
                 -- Upgrade "<Trader> in <City>" or outdated city/spelling to canonical TraderKiosks entry

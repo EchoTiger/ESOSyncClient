@@ -60,7 +60,7 @@ public sealed class StartAsyncIdempotencyTests
             await Task.Delay(25, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, updateHandler.ManifestRequests);                 // discriminator
-        Assert.Single(watcher.Jobs, job => job.IsUpdate);                // one update job
+        Assert.Single(watcher.GetJobsSnapshot(), job => job.IsUpdate);   // one update job
     }
 
     private sealed class ManifestCountingHandler : HttpMessageHandler

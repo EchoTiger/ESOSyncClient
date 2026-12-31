@@ -31,28 +31,38 @@ namespace RedfurSync
         private readonly float _scale;
         private readonly List<(string role, string text)> _history = new();
         private CancellationTokenSource? _activeRequestCts;
+        private bool _suppressHarnessCheckEvents;
 
         private int S(int v) => (int)Math.Round(v * _scale);
 
         public RelayAssistantForm(FileWatcherService watcher)
-            : this(watcher.AskFissalStreamAsync, watcher.GetAssistantContext)
+            : this(
+                watcher.AskFissalStreamAsync,
+                watcher.GetAssistantContext,
+                async label =>
+                {
+                    using var cts = new CancellationTokenSource(3000);
+                    var (ok, _) = await watcher.UpdateDeviceLabelAsync(label, cts.Token).ConfigureAwait(false);
+                    return ok;
+                })
         {
         }
 
         public RelayAssistantForm(
             Func<string, Task<(bool ok, string message, string model)>> ask,
             Func<string> getHarnessContext)
-            : this((prompt, _, _) => ask(prompt), getHarnessContext)
+            : this((prompt, _, _) => ask(prompt), getHarnessContext, null)
         {
         }
 
         public RelayAssistantForm(
             Func<string, Action<string>?, CancellationToken, Task<(bool ok, string message, string model)>> askStream,
-            Func<string> getHarnessContext)
+            Func<string> getHarnessContext,
+            Func<string, Task<bool>>? propagateDisplayNameAsync = null)
         {
             _askStream = askStream;
             _getHarnessContext = getHarnessContext;
-            _harnessService = new FissalHarnessService(AppConfig.Instance);
+            _harnessService = new FissalHarnessService(AppConfig.Instance, StartupHelper.SetStartup, propagateDisplayNameAsync);
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
@@ -60,8 +70,9 @@ namespace RedfurSync
             ForeColor = CText;
             Text = "Ask Fissal - Relay Assistant";
             KeyPreview = true;
-            var _ = Handle;
+            CreateHandle();
             _scale = GetScale(Handle);
+            FissalTheme.ApplyWindowDarkMode(Handle);
 
             var wa = Screen.FromHandle(Handle)?.WorkingArea ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
             MinimumSize = new Size(Math.Min(S(680), wa.Width - 32), Math.Min(S(540), wa.Height - 40));
@@ -98,6 +109,7 @@ namespace RedfurSync
                 Margin = new Padding(0, S(10), 0, S(10)),
                 AccessibleName = "Conversation with Fissal",
             };
+            _transcript.HandleCreated += (_, _) => FissalTheme.ApplyDarkScrollbars(_transcript.Handle);
             _transcript.Resize += (_, _) => ResizeMessageCards();
             shell.Controls.Add(_transcript, 0, 3);
 
@@ -174,11 +186,11 @@ namespace RedfurSync
 
         private void CancelActiveRequest()
         {
-            var cts = Interlocked.Exchange(ref _activeRequestCts, null);
+            // Only signal cancellation here; SendAsync owns disposing its CancellationTokenSource in finally.
+            var cts = Volatile.Read(ref _activeRequestCts);
             if (cts != null)
             {
-                try { cts.Cancel(); } catch { }
-                try { cts.Dispose(); } catch { }
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
 
@@ -212,14 +224,14 @@ namespace RedfurSync
             var bar = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Height = 34,
+                Height = S(34),
                 ColumnCount = 3,
-                Margin = new Padding(0, 0, 0, 12),
+                Margin = new Padding(0, 0, 0, S(12)),
                 BackColor = CBarBg,
             };
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(42)));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(42)));
             var title = new Label
             {
                 Dock = DockStyle.Fill,
@@ -316,11 +328,35 @@ namespace RedfurSync
             };
             _harness.CheckedChanged += (_, _) =>
             {
-                AppConfig.Instance.FissalHarnessEnabled = _harness.Checked;
-                if (!_harness.Checked) _writePermissions.Checked = false;
-                AppConfig.Instance.Save();
-                _writePermissions.Enabled = _harness.Checked;
-                _status.Text = _harness.Checked
+                if (_suppressHarnessCheckEvents) return;
+                bool nextHarness = _harness.Checked;
+                bool prevHarness = AppConfig.Instance.FissalHarnessEnabled;
+                bool prevWrite = AppConfig.Instance.FissalWritePermissions;
+                AppConfig.Instance.FissalHarnessEnabled = nextHarness;
+                if (!nextHarness) AppConfig.Instance.FissalWritePermissions = false;
+                if (!AppConfig.Instance.Save())
+                {
+                    AppConfig.Instance.FissalHarnessEnabled = prevHarness;
+                    AppConfig.Instance.FissalWritePermissions = prevWrite;
+                    _suppressHarnessCheckEvents = true;
+                    try
+                    {
+                        _harness.Checked = prevHarness;
+                        _writePermissions.Checked = prevHarness && prevWrite;
+                        _writePermissions.Enabled = prevHarness;
+                    }
+                    finally { _suppressHarnessCheckEvents = false; }
+                    _status.Text = "Could not save Harness setting to disk; reverted.";
+                    return;
+                }
+                if (!nextHarness)
+                {
+                    _suppressHarnessCheckEvents = true;
+                    try { _writePermissions.Checked = false; }
+                    finally { _suppressHarnessCheckEvents = false; }
+                }
+                _writePermissions.Enabled = nextHarness;
+                _status.Text = nextHarness
                     ? "Harness enabled. Read-only Relay diagnostics will accompany requests."
                     : "Harness disabled. No local diagnostics will be shared.";
             };
@@ -337,9 +373,20 @@ namespace RedfurSync
             };
             _writePermissions.CheckedChanged += (_, _) =>
             {
-                AppConfig.Instance.FissalWritePermissions = _writePermissions.Checked;
-                AppConfig.Instance.Save();
-                _status.Text = _writePermissions.Checked
+                if (_suppressHarnessCheckEvents) return;
+                bool nextWrite = _writePermissions.Checked;
+                bool prevWrite = AppConfig.Instance.FissalWritePermissions;
+                AppConfig.Instance.FissalWritePermissions = nextWrite;
+                if (!AppConfig.Instance.Save())
+                {
+                    AppConfig.Instance.FissalWritePermissions = prevWrite;
+                    _suppressHarnessCheckEvents = true;
+                    try { _writePermissions.Checked = prevWrite; }
+                    finally { _suppressHarnessCheckEvents = false; }
+                    _status.Text = "Could not save write permission setting to disk; reverted.";
+                    return;
+                }
+                _status.Text = nextWrite
                     ? "Write permission enabled for approved Relay settings only. Changes still require confirmation."
                     : "Write permission disabled. Fissal cannot change local settings.";
             };
@@ -351,11 +398,11 @@ namespace RedfurSync
             var explanation = new Label
             {
                 AutoSize = true,
-                MaximumSize = new Size(390, 0),
+                MaximumSize = new Size(S(390), 0),
                 Text = "Harness means a controlled connection to this Relay. Read mode shares file names, sizes, dates, sync state, and errors, never file contents. Write mode can only change approved Relay settings and creates a recovery backup.",
                 ForeColor = CTextSub,
                 Font = Body(7.5f, _scale),
-                Margin = new Padding(0, 8, 0, 0),
+                Margin = new Padding(0, S(8), 0, 0),
             };
             controls.Controls.Add(explanation);
             return header;
@@ -368,7 +415,7 @@ namespace RedfurSync
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 WrapContents = true,
-                Margin = new Padding(0, 12, 0, 0),
+                Margin = new Padding(0, S(12), 0, 0),
             };
             AddQuickAction(actions, "Check my data files", "Check whether the Relay can see my ESO data files and explain anything missing.");
             AddQuickAction(actions, "Why is sync idle?", "Review my Relay state and tell me why no files may be syncing.");
@@ -414,8 +461,8 @@ namespace RedfurSync
                 FlatStyle = FlatStyle.Flat,
                 Font = Body(8.5f, _scale, FontStyle.Bold),
                 Cursor = Cursors.Hand,
-                Padding = new Padding(8, 4, 8, 4),
-                Margin = new Padding(0, 0, 8, 0),
+                Padding = new Padding(S(8), S(4), S(8), S(4)),
+                Margin = new Padding(0, 0, S(8), 0),
             };
             button.FlatAppearance.BorderColor = CBtnBorder;
             button.FlatAppearance.MouseOverBackColor = CBarBg;
@@ -442,7 +489,12 @@ namespace RedfurSync
 
             CancelActiveRequest();
             var requestCts = new CancellationTokenSource();
-            _activeRequestCts = requestCts;
+            var token = requestCts.Token;
+            var prev = Interlocked.Exchange(ref _activeRequestCts, requestCts);
+            if (prev != null)
+            {
+                try { prev.Cancel(); } catch (ObjectDisposedException) { }
+            }
 
             var (streamCard, streamContent, streamHeader, streamCopy) = AddMessage(false, "…", isError: false);
             var streamBuffer = new StringBuilder();
@@ -461,7 +513,7 @@ namespace RedfurSync
 
                 var result = await _askStream(request, chunk =>
                 {
-                    if (string.IsNullOrEmpty(chunk) || requestCts.IsCancellationRequested) return;
+                    if (string.IsNullOrEmpty(chunk) || token.IsCancellationRequested) return;
                     string snapshot;
                     lock (streamBuffer)
                     {
@@ -470,15 +522,16 @@ namespace RedfurSync
                     }
 
                     long now = Environment.TickCount64;
-                    if (now - lastUiUpdateTick < 65) return;
-                    lastUiUpdateTick = now;
+                    long prevTick = Interlocked.Read(ref lastUiUpdateTick);
+                    if (now - prevTick < 65) return;
+                    if (Interlocked.CompareExchange(ref lastUiUpdateTick, now, prevTick) != prevTick) return;
 
                     if (IsDisposed || Disposing || !IsHandleCreated) return;
                     try
                     {
                         BeginInvoke(() =>
                         {
-                            if (IsDisposed || streamContent.IsDisposed) return;
+                            if (IsDisposed || streamContent.IsDisposed || token.IsCancellationRequested) return;
                             // Strip partial <fissal-action> tags from live view
                             var display = Regex.Replace(snapshot, @"<fissal-action>.*", string.Empty, RegexOptions.Singleline | RegexOptions.IgnoreCase).TrimEnd();
                             streamContent.Text = string.IsNullOrWhiteSpace(display) ? "…" : display;
@@ -487,9 +540,15 @@ namespace RedfurSync
                         });
                     }
                     catch { }
-                }, requestCts.Token);
+                }, token);
 
-                if (IsDisposed || Disposing || requestCts.IsCancellationRequested) return;
+                if (IsDisposed || Disposing) return;
+                if (token.IsCancellationRequested)
+                {
+                    if (!streamCard.IsDisposed) { _transcript.Controls.Remove(streamCard); streamCard.Dispose(); }
+                    _status.Text = "Request cancelled.";
+                    return;
+                }
 
                 // Render the visible message FIRST so the user can read Fissal's explanation before any action modal
                 const string actionPattern = @"<fissal-action>(.*?)</fissal-action>";
@@ -516,7 +575,7 @@ namespace RedfurSync
 
                 if (actionMatch.Success)
                 {
-                    var finalResponse = ProcessHarnessAction(visibleResponse, actionMatch.Groups[1].Value);
+                    var finalResponse = await ProcessHarnessActionAsync(visibleResponse, actionMatch.Groups[1].Value, token);
                     if (!IsDisposed && !streamContent.IsDisposed)
                     {
                         ApplyMarkdown(streamContent, finalResponse);
@@ -557,8 +616,7 @@ namespace RedfurSync
             }
             finally
             {
-                if (ReferenceEquals(_activeRequestCts, requestCts))
-                    _activeRequestCts = null;
+                Interlocked.CompareExchange(ref _activeRequestCts, null, requestCts);
                 requestCts.Dispose();
                 if (!IsDisposed && !Disposing)
                 {
@@ -568,7 +626,7 @@ namespace RedfurSync
             }
         }
 
-        private string ProcessHarnessAction(string visibleResponse, string actionJson)
+        private async Task<string> ProcessHarnessActionAsync(string visibleResponse, string actionJson, CancellationToken cancellationToken)
         {
             if (!_harness.Checked || !_writePermissions.Checked)
                 return visibleResponse + "\n\n**Local action blocked:** Write permission is disabled.";
@@ -590,7 +648,7 @@ namespace RedfurSync
             if (confirmation != DialogResult.Yes)
                 return visibleResponse + "\n\n**Local action cancelled:** No settings were changed.";
 
-            var execution = _harnessService.Execute(actionJson);
+            var execution = await _harnessService.ExecuteAsync(actionJson, cancellationToken);
             return visibleResponse + $"\n\n**Local action {(execution.ok ? "complete" : "failed")}:** {execution.message}";
         }
 
@@ -707,7 +765,7 @@ namespace RedfurSync
 
         private void ResizeMessageCards()
         {
-            var width = Math.Max(400, _transcript.ClientSize.Width - 32);
+            var width = Math.Max(S(400), _transcript.ClientSize.Width - S(32));
             foreach (Control control in _transcript.Controls)
             {
                 if (!Equals(control.Tag, "message-card")) continue;
@@ -729,26 +787,26 @@ namespace RedfurSync
 
         private int MeasureRichTextHeight(RichTextBox rich, int width)
         {
-            if (rich.TextLength == 0) return (int)(28 * _scale);
+            if (rich.TextLength == 0) return S(28);
 
-            using var measureFont = new Font(rich.Font.FontFamily, rich.Font.SizeInPoints, FontStyle.Bold);
+            var measureFont = Body(9f, _scale, FontStyle.Bold);
             var size = TextRenderer.MeasureText(
                 rich.Text + "\n\n  ",
                 measureFont,
-                new Size(Math.Max(100, width - (int)(16 * _scale)), int.MaxValue),
+                new Size(Math.Max(S(100), width - S(16)), int.MaxValue),
                 TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
 
-            int gdiH = size.Height + (int)(24 * _scale);
+            int gdiH = size.Height + S(24);
 
             int rtbH = 0;
             if (rich.IsHandleCreated && rich.TextLength > 0)
             {
                 var pt = rich.GetPositionFromCharIndex(rich.TextLength - 1);
                 int lineH = (int)(rich.Font.GetHeight() * 1.8f);
-                rtbH = pt.Y + lineH + (int)(22 * _scale);
+                rtbH = pt.Y + lineH + S(22);
             }
 
-            return Math.Max(Math.Max((int)(28 * _scale), gdiH), rtbH);
+            return Math.Max(Math.Max(S(28), gdiH), rtbH);
         }
 
         private void ApplyMarkdown(RichTextBox box, string raw)
@@ -782,7 +840,7 @@ namespace RedfurSync
                     box.SelectedText = match.Groups[1].Value;
                 }
                 box.Select(match.Index, match.Groups[1].Value.Length);
-                using var selectionFont = monospace ? Mono(8.5f, _scale, style) : Body(9f, _scale, style);
+                var selectionFont = monospace ? Mono(8.5f, _scale, style) : Body(9f, _scale, style);
                 box.SelectionFont = selectionFont;
                 box.SelectionColor = color;
             }

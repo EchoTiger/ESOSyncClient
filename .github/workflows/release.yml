@@ -28,8 +28,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Build solution with warnings as errors
+        run: dotnet build ESOSyncClient.sln -c Release -warnaserror
+
       - name: Run relay tests
-        run: dotnet test RedfurSync.Tests/RedfurSync.Tests.csproj -c Release
+        run: dotnet test RedfurSync.Tests/RedfurSync.Tests.csproj -c Release --no-build -p:TreatWarningsAsErrors=true
 
       - name: Verify the core library stays WinForms-free
         run: |
@@ -37,6 +40,56 @@ jobs:
             echo "::error::RedfurSync.Core must stay cross-platform so tests can run off Windows."
             exit 1
           fi
+
+      - name: Verify Lua 5.1 syntax and 22-file AddOn EmbeddedResource parity
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          lua_count=0
+          for f in AddOn/FissalRelay/*.lua; do
+            luac5.1 -p "$f"
+            lua_count=$((lua_count + 1))
+          done
+          echo "Verified Lua 5.1 syntax for $lua_count .lua files."
+          if [ "$lua_count" -ne 18 ]; then
+            echo "::error::Expected 18 AddOn .lua files, found $lua_count."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET, sys
+
+          addon_dir = pathlib.Path("AddOn/FissalRelay")
+          disk_files = sorted(
+              p.name for p in addon_dir.iterdir()
+              if p.is_file() and p.suffix.lower() in {".lua", ".txt", ".addon", ".xml"}
+          )
+          if len(disk_files) != 22:
+              sys.exit(f"Expected 22 AddOn files on disk, found {len(disk_files)}: {disk_files}")
+
+          csproj = ET.parse("RedfurSync.Core/RedfurSync.Core.csproj").getroot()
+          embedded = sorted(
+              pathlib.Path(el.attrib["Include"].replace("\\", "/")).name
+              for el in csproj.iter("EmbeddedResource")
+              if "AddOn/FissalRelay/" in el.attrib.get("Include", "").replace("\\", "/")
+          )
+          if embedded != disk_files:
+              sys.exit(f"EmbeddedResource mismatch!\nDisk:     {disk_files}\nEmbedded: {embedded}")
+
+          def parse_manifest(name):
+              lines = (addon_dir / name).read_text(encoding="utf-8").splitlines()
+              return [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+
+          txt_files = parse_manifest("FissalRelay.txt")
+          addon_files = parse_manifest("FissalRelay.addon")
+          if txt_files != addon_files:
+              sys.exit(f"FissalRelay.txt and FissalRelay.addon file lists differ!\ntxt:   {txt_files}\naddon: {addon_files}")
+
+          expected_loaded = sorted(f for f in disk_files if f not in {"FissalRelay.txt", "FissalRelay.addon"})
+          if sorted(txt_files) != expected_loaded:
+              sys.exit(f"Manifest file list mismatch!\nExpected: {expected_loaded}\nManifest: {sorted(txt_files)}")
+
+          print(f"Verified 22-file AddOn parity across disk, RedfurSync.Core.csproj, FissalRelay.txt, and FissalRelay.addon.")
+          PY
 
   release:
     needs: test
@@ -137,13 +190,18 @@ jobs:
             exit 0
           }
           $seqArg = if ([string]::IsNullOrWhiteSpace($env:RELAY_SEQUENCE)) { @("--sequence", "$(([int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))") } else { @("--sequence", $env:RELAY_SEQUENCE) }
-          $releaseTag = "v$($env:RELEASE_VERSION)"
-          $downloadUrl = "https://github.com/EchoTiger/ESOSyncClient/releases/download/$releaseTag/RedfurSync.exe"
+          $downloadUrl = "https://redfur.ech-o.net/api/relay/v1/update-download"
+          $addonZipName = "FissalRelay-v$($env:RELEASE_VERSION).zip"
+          # GitHub Releases signs RedfurSync.exe + FissalRelay-vX.Y.Z.zip only.
+          # Third-party dependency mirrors (--dep-lam2, --dep-libhistoire) live in gitignored
+          # RedfurBot/updates/ and are hosted and signed by redfur.ech-o.net, not staged in this repo.
           dotnet run --project tools/SignManifest/SignManifest.csproj --configuration Release -- `
             --exe RedfurSync.exe `
             --out-dir . `
             --version $env:RELEASE_VERSION `
             --download-url $downloadUrl `
+            --rotate-add "QX+yG8dCSgNAIG/nhX73/pbas+LPsNGgP+t5Auq74gI=" `
+            --addon-zip $addonZipName `
             --changelog-file changelog.txt `
             @seqArg
           if ($LASTEXITCODE -ne 0) { throw "SignManifest failed with exit code $LASTEXITCODE" }
@@ -167,11 +225,14 @@ jobs:
           if (Get-ChildItem verify-addon -Recurse -Include '*.exe','*.dll') {
             throw 'Addon archive must never contain binaries.'
           }
-          if (-not (Test-Path "verify-addon/FissalRelay/FissalRelay.txt")) {
-            throw 'Addon archive is missing FissalRelay/FissalRelay.txt.'
+          $addonFiles = Get-ChildItem "verify-addon/FissalRelay" -File
+          if ($addonFiles.Count -ne 22) {
+            throw "Addon archive must contain all 22 FissalRelay files, found $($addonFiles.Count)."
           }
-          if (-not (Test-Path "verify-addon/FissalRelay/FissalRelay_Templates.xml") -or -not (Test-Path "verify-addon/FissalRelay/Bindings.xml")) {
-            throw 'Addon archive is missing required XML files.'
+          foreach ($required in @('FissalRelay.txt','FissalRelay.addon','FissalRelay_Templates.xml','Bindings.xml','FissalRelay_Util.lua','FissalRelay_AutoWelcome.lua')) {
+            if (-not (Test-Path "verify-addon/FissalRelay/$required")) {
+              throw "Addon archive is missing FissalRelay/$required."
+            }
           }
 
           $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe.FullName).FileVersion
@@ -195,14 +256,28 @@ jobs:
             if ($sigItem.Length -ne 64) {
               throw "update-manifest.sig must be 64 bytes, found $($sigItem.Length)."
             }
+            $addonSigName = "$addonZipName.sig"
+            if (-not (Test-Path $addonSigName)) {
+              throw "Signed release must emit $addonSigName."
+            }
+            $addonSigItem = Get-Item $addonSigName
+            if ($addonSigItem.Length -ne 64) {
+              throw "$addonSigName must be 64 bytes, found $($addonSigItem.Length)."
+            }
             $manifest = Get-Content update-manifest.json -Raw | ConvertFrom-Json
             if ($manifest.version -ne $env:RELEASE_VERSION) { throw 'Manifest version does not match release version.' }
             if ([int64]$manifest.sizeBytes -ne $exe.Length) { throw 'Manifest size does not match RedfurSync.exe.' }
             if ($manifest.sha256 -ne $exeHash) { throw 'Manifest SHA-256 does not match RedfurSync.exe.' }
+            $addonManifestEntry = $manifest.files | Where-Object { $_.path -eq $addonZipName } | Select-Object -First 1
+            if (-not $addonManifestEntry) { throw "Manifest files[] is missing entry for $addonZipName." }
+            if ($addonManifestEntry.sha256 -ne $addonHashValue) { throw "Manifest files[] SHA-256 for $addonZipName does not match zip." }
+            if ([string]::IsNullOrWhiteSpace($addonManifestEntry.signature)) { throw "Manifest files[] signature for $addonZipName is missing." }
             $manifestHash = (Get-FileHash update-manifest.json -Algorithm SHA256).Hash.ToLowerInvariant()
             $sigHash = (Get-FileHash update-manifest.sig -Algorithm SHA256).Hash.ToLowerInvariant()
+            $addonSigHash = (Get-FileHash $addonSigName -Algorithm SHA256).Hash.ToLowerInvariant()
             $sumLines += "$manifestHash  update-manifest.json"
             $sumLines += "$sigHash  update-manifest.sig"
+            $sumLines += "$addonSigHash  $addonSigName"
           }
 
           $sumLines | Set-Content -Path SHA256SUMS.txt -Encoding ascii
@@ -217,6 +292,7 @@ jobs:
             RedfurSync.exe
             RedfurSync-win-x64.zip
             FissalRelay-v${{ steps.version.outputs.version }}.zip
+            FissalRelay-v${{ steps.version.outputs.version }}.zip.sig
             update-manifest.json
             update-manifest.sig
             SHA256SUMS.txt
@@ -232,6 +308,7 @@ jobs:
             RedfurSync.exe
             RedfurSync-win-x64.zip
             FissalRelay-v${{ steps.version.outputs.version }}.zip
+            FissalRelay-v${{ steps.version.outputs.version }}.zip.sig
             update-manifest.json
             update-manifest.sig
             SHA256SUMS.txt

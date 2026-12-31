@@ -40,7 +40,7 @@ public sealed class AuditHardeningTests
         cfg.NormalizeValues();
         Assert.Equal(500, cfg.DebounceMs);
         Assert.Equal(100, cfg.MaxLogsKept);
-        Assert.Equal(2.0f, cfg.AppScale);
+        Assert.Equal(1.75f, cfg.AppScale);
         Assert.True(cfg.Save());
 
         string rawJson = File.ReadAllText(cfgPath);
@@ -384,7 +384,7 @@ public sealed class AuditHardeningTests
             """;
         var path = tmp.WriteFile("FissalRelay.lua", lua);
 
-        var kiosks = LuaStreamingReader.ReadKioskObservations(path);
+        var kiosks = LuaStreamingReader.ReadKioskObservations(path, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, kiosks.Count);
         var alpha = kiosks.Single(k => k.Trader == "Kiosk \"Alpha\" \\ East");
@@ -425,57 +425,46 @@ public sealed class AuditHardeningTests
     // ── AddonInstallerService Validation Hardening ──────────────────────────
 
     [Fact]
-    public async Task AddonInstallerService_SyncRaffleManifest_RejectsBadHashAndUnexpectedPayload()
+    public async Task AddonInstallerService_SyncRaffleManifest_RejectsBadHashAndUnsignedLuaAndEscapesInjection()
     {
         using var tmp = new TemporaryDirectory();
         var liveDir = tmp.CreateDirectory("ESO/live");
         var cfg = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_token" };
 
-        // 1. Bad SHA-256 hash
-        var badHashJson = JsonSerializer.Serialize(new
+        // 1. Unsigned raw Lua (even with valid SHA-256 hash and FR.OfficialRaffleLedger marker) MUST fail closed
+        const string unsignedLua = "-- FR.OfficialRaffleLedger\nos.execute('calc.exe')";
+        var unsignedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(unsignedLua))).ToLowerInvariant();
+        var unsignedJson = JsonSerializer.Serialize(new
         {
             ok = true,
             weekLabel = "Week 42",
-            hash = new string('0', 64),
-            lua = "FR.OfficialRaffleLedger = { sealed = true }"
+            hash = unsignedHash,
+            lua = unsignedLua
         });
+        using var unsignedUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(unsignedJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        Assert.False(await AddonInstallerService.SyncRaffleManifestAsync(unsignedUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(Path.Combine(liveDir, "AddOns", "FissalRelay", "FissalRelay_RaffleData.lua")));
+
+        // 2. Typed JSON data with bad dataHash MUST fail closed
+        const string sampleData = "{\"officialRaffleLedger\":{\"sealed\":true,\"weekStart\":1797206400,\"weekLabel\":\"Week 42\",\"sealedAt\":1797292800}}";
+        var badDataHashJson = $"{{\"ok\":true,\"weekLabel\":\"Week 42\",\"dataHash\":\"{new string('0', 64)}\",\"data\":{sampleData}}}";
         using var badHashUploader = new UploadService(cfg,
             new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(badHashJson, Encoding.UTF8, "application/json")
+                Content = new StringContent(badDataHashJson, Encoding.UTF8, "application/json")
             })),
             FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        bool okBadHash = await AddonInstallerService.SyncRaffleManifestAsync(badHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.False(okBadHash);
+        Assert.False(await AddonInstallerService.SyncRaffleManifestAsync(badHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
 
-        // 2. Valid SHA-256 hash, but missing FR.OfficialRaffleLedger structure
-        const string badLua = "os.execute('calc.exe')";
-        var actualHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(badLua))).ToLowerInvariant();
-        var badStructJson = JsonSerializer.Serialize(new
-        {
-            ok = true,
-            weekLabel = "Week 42",
-            hash = actualHash,
-            lua = badLua
-        });
-        using var badStructUploader = new UploadService(cfg,
-            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(badStructJson, Encoding.UTF8, "application/json")
-            })),
-            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
-
-        bool okBadStruct = await AddonInstallerService.SyncRaffleManifestAsync(badStructUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.False(okBadStruct);
-
-        // 3. Missing/empty SHA-256 hash MUST fail closed (never skip hash check)
-        var missingHashJson = JsonSerializer.Serialize(new
-        {
-            ok = true,
-            weekLabel = "Week 42",
-            lua = "FR.OfficialRaffleLedger = { sealed = true }"
-        });
+        // 3. Typed JSON data missing dataHash MUST fail closed
+        var missingHashJson = $"{{\"ok\":true,\"weekLabel\":\"Week 42\",\"data\":{sampleData}}}";
         using var missingHashUploader = new UploadService(cfg,
             new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -483,20 +472,11 @@ public sealed class AuditHardeningTests
             })),
             FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        bool okMissingHash = await AddonInstallerService.SyncRaffleManifestAsync(missingHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.False(okMissingHash);
+        Assert.False(await AddonInstallerService.SyncRaffleManifestAsync(missingHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
 
-        // 4. Valid SHA-256 hash but invalid Ed25519 signature MUST fail closed
-        const string signedLua = "FR.OfficialRaffleLedger = { sealed = true }";
-        var signedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signedLua))).ToLowerInvariant();
-        var badSigJson = JsonSerializer.Serialize(new
-        {
-            ok = true,
-            weekLabel = "Week 42",
-            hash = signedHash,
-            signature = Convert.ToBase64String(new byte[64]),
-            lua = signedLua
-        });
+        // 4. Valid dataHash + invalid Ed25519 signature MUST fail closed (never fall back to unsigned data)
+        var validDataHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sampleData))).ToLowerInvariant();
+        var badSigJson = $"{{\"ok\":true,\"weekLabel\":\"Week 42\",\"dataHash\":\"{validDataHash}\",\"signature\":\"{Convert.ToBase64String(new byte[64])}\",\"data\":{sampleData}}}";
         using var badSigUploader = new UploadService(cfg,
             new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -504,24 +484,63 @@ public sealed class AuditHardeningTests
             })),
             FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
 
-        bool okBadSig = await AddonInstallerService.SyncRaffleManifestAsync(badSigUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.False(okBadSig);
+        Assert.False(await AddonInstallerService.SyncRaffleManifestAsync(badSigUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+
+        // 5. Typed JSON data attempting Lua breakout in string fields MUST be safely escaped inside string literals
+        var injectedData = JsonSerializer.Serialize(new
+        {
+            officialRaffleLedger = new
+            {
+                @sealed = true,
+                weekStart = 1797206400L,
+                weekLabel = "Week 42\" }; os.execute(\"calc.exe\"); --\n]] os.execute('x') [[",
+                sealedAt = 1797292800L
+            }
+        });
+        var injectedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(injectedData))).ToLowerInvariant();
+        var injectedJson = $"{{\"ok\":true,\"weekLabel\":\"Week 42\",\"dataHash\":\"{injectedHash}\",\"data\":{injectedData}}}";
+        using var injectedUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(injectedJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        Assert.True(await AddonInstallerService.SyncRaffleManifestAsync(injectedUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+        var writtenLua = File.ReadAllText(Path.Combine(liveDir, "AddOns", "FissalRelay", "FissalRelay_RaffleData.lua"));
+        Assert.DoesNotContain("\nos.execute", writtenLua, StringComparison.Ordinal);
+        Assert.Contains("weekLabel = \"Week 42\\\" }; os.execute(\\\"calc.exe\\\"); --\\n]] os.execute('x') [[\"", writtenLua, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task AddonInstallerService_SyncBidPlanManifest_FailsClosedOnMissingHashOrBadSignature()
+    public async Task AddonInstallerService_SyncBidPlanManifest_FailsClosedOnMissingHashOrUnsignedLuaOrBadSignature()
     {
         using var tmp = new TemporaryDirectory();
         var liveDir = tmp.CreateDirectory("ESO/live");
         var cfg = new AppConfig { ServerUrl = "https://relay.invalid/upload", DeviceToken = "rfr_token" };
 
-        // 1. Missing hash -> fail closed
-        var noHashJson = JsonSerializer.Serialize(new
+        // 1. Unsigned raw Lua (even with matching hash) -> fail closed
+        const string unsignedPlanLua = "FR.ActiveBidPlan = { stops = {} }\nos.execute('calc.exe')";
+        var unsignedPlanHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(unsignedPlanLua))).ToLowerInvariant();
+        var unsignedPlanJson = JsonSerializer.Serialize(new
         {
             ok = true,
             label = "Plan A",
-            lua = "FR.ActiveBidPlan = { stops = {} }"
+            hash = unsignedPlanHash,
+            lua = unsignedPlanLua
         });
+        using var unsignedUploader = new UploadService(cfg,
+            new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(unsignedPlanJson, Encoding.UTF8, "application/json")
+            })),
+            FakeHttpMessageHandler.Returning(HttpStatusCode.OK));
+
+        Assert.False(await AddonInstallerService.SyncBidPlanManifestAsync(unsignedUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
+
+        // 2. Typed JSON missing dataHash -> fail closed
+        const string samplePlanData = "{\"activeBidPlan\":{\"version\":1,\"weekStart\":1797206400,\"targetFlipTs\":1797811200,\"label\":\"Plan A\",\"entries\":[]}}";
+        var noHashJson = $"{{\"ok\":true,\"label\":\"Plan A\",\"data\":{samplePlanData}}}";
         using var noHashUploader = new UploadService(cfg,
             new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -531,17 +550,9 @@ public sealed class AuditHardeningTests
 
         Assert.False(await AddonInstallerService.SyncBidPlanManifestAsync(noHashUploader, liveDir, cancellationToken: TestContext.Current.CancellationToken));
 
-        // 2. Valid hash + invalid signature -> fail closed
-        const string planLua = "FR.ActiveBidPlan = { stops = {} }";
-        var planHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(planLua))).ToLowerInvariant();
-        var badSigJson = JsonSerializer.Serialize(new
-        {
-            ok = true,
-            label = "Plan A",
-            hash = planHash,
-            signature = Convert.ToBase64String(new byte[64]),
-            lua = planLua
-        });
+        // 3. Valid dataHash + invalid signature -> fail closed
+        var planDataHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(samplePlanData))).ToLowerInvariant();
+        var badSigJson = $"{{\"ok\":true,\"label\":\"Plan A\",\"dataHash\":\"{planDataHash}\",\"signature\":\"{Convert.ToBase64String(new byte[64])}\",\"data\":{samplePlanData}}}";
         using var badSigUploader = new UploadService(cfg,
             new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
